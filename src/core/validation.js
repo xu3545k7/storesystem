@@ -1,0 +1,94 @@
+/**
+ * 資料驗證（前端即時提示 + 後端強制檢查，共用同一套規則）
+ */
+import { ASSIGNABLE_ROLES } from '../domain/constants.js';
+import { normalizeLines, ITEMLIST_MAX_LINES, ITEMLIST_DEFAULT_MAX, coerceLines } from '../domain/item-lines.js';
+
+export const MAX_NOTE_LENGTH = 500;
+
+/**
+ * 依流程配方的 fields 驗證表單
+ * @returns {{ ok: boolean, data: object, errors: Record<string,string> }}
+ */
+export function validateFormData(workflow, input = {}) {
+  const data = {};
+  const errors = {};
+  for (const f of workflow.fields) {
+    let v = input[f.key];
+    if (f.type === 'itemlist') {
+      // 品項清單：[{ item, qty, warehouseId }]；一樣都沒選＝空白
+      const lines = coerceLines(f, v, input); // 舊的寫法（品名＋數量欄位）也當成一行
+      data[f.key] = lines;
+      const max = f.max ?? ITEMLIST_DEFAULT_MAX;
+      if (!lines.length) { if (f.required) errors[f.key] = `請選擇「${f.label}」（至少一樣）`; continue; }
+      if (lines.length > ITEMLIST_MAX_LINES) errors[f.key] = `「${f.label}」一張單最多 ${ITEMLIST_MAX_LINES} 樣，請分成兩張申請`;
+      else if (lines.some((l) => !f.options.includes(l.item))) errors[f.key] = `「${lines.find((l) => !f.options.includes(l.item)).item}」目前不能申請，請重新選擇`;
+      else if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 1 || l.qty > max)) errors[f.key] = `「${lines.find((l) => !Number.isInteger(l.qty) || l.qty < 1 || l.qty > max).item}」的數量需為 1–${max} 的整數`;
+      continue;
+    }
+    if (typeof v === 'string') v = v.trim();
+    const empty = v === undefined || v === null || v === '';
+
+    if (empty) {
+      if (f.required) errors[f.key] = `請填寫「${f.label}」`;
+      data[f.key] = '';
+      continue;
+    }
+    if (f.type === 'select') {
+      if (!f.options.includes(v)) errors[f.key] = `「${f.label}」的選項無效`;
+    } else if (f.type === 'stepper') {
+      const n = Number(v), min = f.min ?? 0, max = f.max ?? 999;
+      if (!Number.isInteger(n) || n < min || n > max) errors[f.key] = `「${f.label}」需為 ${min}–${max} 的整數`;
+      else v = n;
+    } else if (String(v).length > (f.maxLength ?? 500)) {
+      errors[f.key] = `「${f.label}」最多 ${f.maxLength ?? 500} 字`;
+    }
+    data[f.key] = v;
+  }
+  return { ok: Object.keys(errors).length === 0, data, errors };
+}
+
+export const validatePassword = (pw) => (String(pw ?? '').length >= 4 ? '' : '密碼至少 4 碼');
+
+/** 帳號：3–20 個英文、數字或 . _ -（不分大小寫，不能重複） */
+export const validateAccount = (account) => (/^[A-Za-z0-9._-]{3,20}$/.test(String(account ?? '')) ? '' : '帳號需為 3–20 個英文、數字或 . _ -');
+
+/** 暫時密碼有效多久（忘記密碼 → 系統管理員同意後發給本人） */
+export const TEMP_PASSWORD_HOURS = 24;
+
+/** 暫時密碼：8 碼，不用容易看錯的字（0/O、1/l/I） */
+export function makeTempPassword(rand = Math.random) {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const pick = () => {
+    const r = rand();
+    if (!(r >= 0 && r < 1)) throw new Error('random() must return 0 <= x < 1'); // 亂數來源有問題就不要產生（避免少字）
+    return chars[Math.floor(r * chars.length)];
+  };
+  return Array.from({ length: 8 }, pick).join('');
+}
+
+/** 職稱（選填，例如：主任、組長、堂長、照服員） */
+export const validateTitle = (title) => (String(title ?? '').trim().length > 10 ? '職稱最多 10 字' : '');
+
+/** 新增帳號 */
+export function validateNewUser(input = {}) {
+  const data = {
+    name: String(input.name ?? '').trim(),
+    title: String(input.title ?? '').trim(),
+    unitId: String(input.unitId ?? '').trim(),
+    account: String(input.account ?? '').trim(),
+    password: String(input.password ?? ''),
+    role: input.role,
+  };
+  const errors = {};
+  if (!data.name) errors.name = '請輸入姓名';
+  else if (data.name.length > 20) errors.name = '姓名最多 20 字';
+  const titleErr = validateTitle(data.title);
+  if (titleErr) errors.title = titleErr;
+  const accountErr = validateAccount(data.account);
+  if (accountErr) errors.account = accountErr;
+  const pwErr = validatePassword(data.password);
+  if (pwErr) errors.password = pwErr;
+  if (!ASSIGNABLE_ROLES.includes(data.role)) errors.role = '請選擇角色';
+  return { ok: Object.keys(errors).length === 0, data, errors };
+}

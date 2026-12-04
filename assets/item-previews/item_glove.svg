@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240"><rect width="240" height="240" rx="28" fill="#dcfce7"/>
+  <path d="M95 112 C93 84 96 58 104 58 C111 58 111 80 112 92 C112 68 114 44 122 44 C130 44 130 70 130 92 C131 70 134 52 141 53 C149 54 147 80 146 96 C149 86 155 78 161 81 C168 85 156 104 150 118 Z"
+    fill="#93c5fd" stroke="#1d4ed8" stroke-width="3" stroke-linejoin="round"/>
+  <rect x="28" y="104" width="184" height="104" rx="14" fill="#ffffff" stroke="#3b82f6" stroke-width="4"/>
+  <ellipse cx="120" cy="122" rx="54" ry="10" fill="#1e3a8a" opacity="0.18"/>
+  <path d="M28 168 h184 v26 a14 14 0 0 1 -14 14 h-156 a14 14 0 0 1 -14 -14 z" fill="#2563eb"/>
+  <text x="120" y="156" font-size="20" font-weight="800" fill="#1e3a8a" font-family="PingFang TC, Noto Sans TC, Microsoft JhengHei, sans-serif" text-anchor="middle">醫療手套</text>
+  <text x="120" y="196" font-size="15" font-weight="700" fill="#ffffff" font-family="PingFang TC, Noto Sans TC, Microsoft JhengHei, sans-serif" text-anchor="middle">NITRILE・M・100 入</text><text x="228" y="232" font-size="12" font-family="sans-serif" fill="#64748b" text-anchor="end">示意圖</text></svg>

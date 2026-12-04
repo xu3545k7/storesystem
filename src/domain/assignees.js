@@ -1,0 +1,163 @@
+/**
+ * 「對象」（slot）：流程中用來指定「誰」的字串
+ *
+ *   'user:u2'          指定人員
+ *   'pos:unit_ga:水電師傅' 某單位的某職稱（顯示「秘書室水電師傅」；各單位常有同名職稱，所以要連單位一起指定）
+ *   'title:水電師傅'    （舊）所有單位裡這個職稱的人
+ *   'applicant'        申請人本人
+ *   'unit_supervisor'  申請人的單位主管（依申請人所屬單位的設定；不含申請人自己）
+ *   'warehouse_managers' 倉庫管理人員（流程「庫存連動」所選倉庫的管理人；建立單據時記在 record.warehouseManagers）
+ *   'everyone'         所有人（「誰可以發起」、倉庫「誰可以查看」）
+ *   依單位與位階（位階見 domain/org.js；比對時要傳入 org）：
+ *   'unit:unit_3a'            「一堂」全體
+ *   'unit:unit_3a:rk_lead'    「一堂」組長以上
+ *   'rank:rk_lead'            各單位 組長以上
+ *   'applicant_unit'          申請人單位的同仁（不含申請人）
+ *   'applicant_unit:rk_lead'  申請人單位的 組長以上（不含申請人）
+ *
+ * 用在：誰可以發起（start_by）、通知誰（targets）、誰審核 / 處理（assignees）、
+ *       倉庫誰可以管理／查看、業務誰可以查看全部單據
+ */
+import { displayName } from './constants.js';
+import { atLeast } from './org.js';
+
+export const APPLICANT = 'applicant';
+export const EVERYONE = 'everyone';
+export const UNIT_SUPERVISOR = 'unit_supervisor';
+export const WAREHOUSE_MANAGERS = 'warehouse_managers';
+export const APPLICANT_UNIT = 'applicant_unit';
+export const userSlot = (id) => `user:${id}`;
+export const titleSlot = (title) => `title:${title}`;
+export const posSlot = (unitId, title) => `pos:${unitId}:${title}`;
+/** 依單位與位階：unitId 空白 = 各單位；unitId = 'applicant_unit' = 申請人的單位；rankId 空白 = 不限位階 */
+export function orgSlot(unitId, rankId = '') {
+  if (unitId === APPLICANT_UNIT) return rankId ? `${APPLICANT_UNIT}:${rankId}` : APPLICANT_UNIT;
+  if (!unitId) return rankId ? `rank:${rankId}` : EVERYONE;
+  return rankId ? `unit:${unitId}:${rankId}` : `unit:${unitId}`;
+}
+
+/**
+ * @returns {{ kind: string, value: string, unitId?: string, rankId?: string }}
+ */
+export function parseSlot(slot) {
+  const s = String(slot ?? '');
+  if (s === APPLICANT || s === EVERYONE || s === UNIT_SUPERVISOR || s === WAREHOUSE_MANAGERS || s === APPLICANT_UNIT) return { kind: s, value: '' };
+  const i = s.indexOf(':');
+  if (i <= 0) return { kind: 'invalid', value: '' };
+  const kind = s.slice(0, i);
+  const value = s.slice(i + 1);
+  if (kind === 'unit') { const [unitId, rankId = ''] = value.split(':'); return { kind, value, unitId, rankId }; }
+  if (kind === 'rank') return { kind, value, rankId: value };
+  if (kind === 'pos') { const j = value.indexOf(':'); return { kind, value, unitId: value.slice(0, j), title: value.slice(j + 1) }; }
+  if (kind === APPLICANT_UNIT) return { kind, value, rankId: value };
+  return { kind, value };
+}
+
+/** 是否為依單位／位階指定的對象（需要 org 才能比對） */
+export const isOrgSlot = (slot) => ['unit', 'rank', APPLICANT_UNIT].includes(parseSlot(slot).kind);
+
+/**
+ * 某人是否符合這個對象
+ * @param {object|null} [org] 組織（createOrg）；依單位／位階的對象沒有 org 時一律不符合
+ */
+export function slotMatches(slot, user, rec = null, org = null) {
+  if (!user) return false;
+  const { kind, value, unitId, rankId, title } = parseSlot(slot);
+  if (kind === 'pos') return !!title && user.unitId === unitId && user.title === title;
+  if (kind === 'unit') return !!org && user.unitId === unitId && (!rankId || atLeast(org, user, rankId));
+  if (kind === 'rank') return !!org && atLeast(org, user, rankId);
+  if (kind === APPLICANT_UNIT) {
+    return !!org && !!rec && !!rec.unitId && user.unitId === rec.unitId && user.id !== rec.applicantId && (!rankId || atLeast(org, user, rankId));
+  }
+  if (kind === EVERYONE) return true;
+  if (kind === APPLICANT) return !!rec && rec.applicantId === user.id;
+  if (kind === UNIT_SUPERVISOR) return !!rec && user.id !== rec.applicantId && (rec.unitSupervisors || []).includes(user.id);
+  if (kind === WAREHOUSE_MANAGERS) return !!rec && (rec.warehouseManagers || []).includes(user.id);
+  if (kind === 'user') return user.id === value;
+  if (kind === 'title') return !!user.title && user.title === value;
+  return false;
+}
+
+/** 把對象展開成啟用中的人員 */
+export function resolveSlot(slot, users, rec = null, org = null) {
+  const { kind, value } = parseSlot(slot);
+  const active = users.filter((u) => u.active);
+  if (isOrgSlot(slot) || kind === 'pos') return active.filter((u) => slotMatches(slot, u, rec, org));
+  if (kind === APPLICANT) return rec ? active.filter((u) => u.id === rec.applicantId) : [];
+  if (kind === UNIT_SUPERVISOR) {
+    return rec ? active.filter((u) => u.id !== rec.applicantId && (rec.unitSupervisors || []).includes(u.id)) : [];
+  }
+  if (kind === WAREHOUSE_MANAGERS) return rec ? active.filter((u) => (rec.warehouseManagers || []).includes(u.id)) : [];
+  if (kind === 'user') return active.filter((u) => u.id === value);
+  if (kind === 'title') return active.filter((u) => u.title === value);
+  if (kind === EVERYONE) return active;
+  return [];
+}
+
+/** 多個對象展開並去除重複 */
+export function resolveSlots(slots, users, rec = null, org = null) {
+  const map = new Map();
+  (slots || []).forEach((s) => resolveSlot(s, users, rec, org).forEach((u) => map.set(u.id, u)));
+  return [...map.values()];
+}
+
+/**
+ * 讓某一個人在這組對象裡「有／沒有」（🔐 資料權限 👤 依人員：只改這個人）
+ *   有：已經被包含（直接指定或整組帶到）就不動；沒有就加上 user:<id>
+ *   沒有：拿掉直接指定的 user:<id>；被整組（單位、職稱、位階、所有人…）帶到的，
+ *        把那一組拆成「其他人」逐一列出（之後新來的人不會自動有）——拆了哪幾組記在 split
+ * @returns {{ slots: string[], split: string[] }}
+ */
+export function setPersonIn(slots = [], user, on, users = [], org = null) {
+  const list = [...(slots || [])];
+  const has = (s) => slotMatches(s, user, null, org);
+  if (on) return { slots: list.some(has) ? list : [...list, userSlot(user.id)], split: [] };
+  const out = [];
+  const split = [];
+  const push = (s) => { if (!out.includes(s)) out.push(s); };
+  list.forEach((s) => {
+    if (!has(s)) return push(s);
+    if (parseSlot(s).kind === 'user') return;
+    split.push(s);
+    resolveSlot(s, users, null, org).filter((x) => x.id !== user.id).forEach((x) => push(userSlot(x.id)));
+  });
+  return { slots: out, split };
+}
+
+/**
+ * 顯示文字
+ * @param {string} slot
+ * @param {Record<string,string>} names 人員 id → 顯示名稱（單據上的 people，或管理員可見的成員表）
+ * @param {object|null} rec 有單據時，「申請人的單位主管」會顯示實際的人
+ */
+export function slotLabel(slot, names = {}, rec = null) {
+  const { kind, value, unitId, rankId, title } = parseSlot(slot);
+  if (kind === 'pos') return `${names[`unit:${unitId}`] || '（已刪除的單位）'}${title}`;
+  // 依單位與位階：names 要含 'unit:<id>'、'rank:<id>'（見 domain/org.js 的 orgNames）
+  const rk = (id) => names[`rank:${id}`] || '（已刪除的位階）';
+  if (kind === 'unit') return `「${names[`unit:${unitId}`] || '（已刪除的單位）'}」${rankId ? `${rk(rankId)}以上` : '全體'}`;
+  if (kind === 'rank') return `各單位 ${rk(rankId)}以上`;
+  if (kind === APPLICANT_UNIT) {
+    const unit = rec?.unitName ? `「${rec.unitName}」` : '申請人單位';
+    return rankId ? `${unit}的${rk(rankId)}以上` : `${unit}的同仁`;
+  }
+  if (kind === APPLICANT) return '申請人本人';
+  if (kind === UNIT_SUPERVISOR) {
+    if (!rec) return '申請人的單位主管';
+    const who = (rec.unitSupervisors || []).filter((id) => id !== rec.applicantId).map((id) => names[id] || '單位主管');
+    return who.length ? `${rec.unitName || '單位'}主管：${who.join('、')}` : `單位主管（${rec.unitName || '申請人未設定單位'}，無可審核的主管）`;
+  }
+  if (kind === WAREHOUSE_MANAGERS) {
+    // 沒有單據時（申請頁的流程說明）：流程清單會在 names 放好「○○管理人員：姓名」
+    if (!rec) return names[WAREHOUSE_MANAGERS] || '倉庫管理人員';
+    const who = (rec.warehouseManagers || []).map((id) => names[id] || '管理人員');
+    return who.length ? `${rec.warehouseName || '倉庫'}管理人員：${who.join('、')}` : `${rec.warehouseName || '倉庫'}管理人員（尚未設定，由管理員代理）`;
+  }
+  if (kind === EVERYONE) return '所有人';
+  if (kind === 'title') return `職稱「${value}」（所有單位）`;
+  if (kind === 'user') return names[value] || '指定人員';
+  return '（無效）';
+}
+
+/** 人員清單 → { id: 顯示名稱 } */
+export const namesOf = (users) => Object.fromEntries(users.map((u) => [u.id, displayName(u)]));

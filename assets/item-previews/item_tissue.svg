@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240"><rect width="240" height="240" rx="28" fill="#fef9c3"/>
+  <path d="M96 64 q24 -30 48 0" fill="none" stroke="#65a30d" stroke-width="7" stroke-linecap="round"/>
+  <rect x="40" y="62" width="160" height="44" rx="14" fill="#ffffff" stroke="#84cc16" stroke-width="3"/>
+  <rect x="92" y="78" width="56" height="10" rx="5" fill="#d9f99d"/>
+  <rect x="40" y="108" width="160" height="44" rx="14" fill="#ffffff" stroke="#84cc16" stroke-width="3"/>
+  <text x="120" y="137" font-size="17" font-weight="800" fill="#3f6212" font-family="PingFang TC, Noto Sans TC, Microsoft JhengHei, sans-serif" text-anchor="middle">抽取式衛生紙</text>
+  <rect x="40" y="154" width="160" height="44" rx="14" fill="#ffffff" stroke="#84cc16" stroke-width="3"/>
+  <rect x="92" y="170" width="56" height="10" rx="5" fill="#d9f99d"/>
+  <rect x="36" y="58" width="168" height="144" rx="18" fill="none" stroke="#a3a3a3" stroke-width="2" stroke-dasharray="6 5" opacity="0.6"/>
+  <text x="112" y="222" font-size="14" font-weight="700" fill="#3f6212" font-family="PingFang TC, Noto Sans TC, Microsoft JhengHei, sans-serif" text-anchor="middle">100 抽 × 6 包 / 串</text><text x="228" y="232" font-size="12" font-family="sans-serif" fill="#64748b" text-anchor="end">示意圖</text></svg>

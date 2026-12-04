@@ -1,0 +1,6 @@
+{
+  "name": "storesystem",
+  "private": true,
+  "description": "行政管理系統。type: module 讓 Node.js（Windows 跑後端時）把 src/ 的 .js 當成 ES 模組；不需要 npm install",
+  "type": "module"
+}

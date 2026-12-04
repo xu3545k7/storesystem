@@ -1,0 +1,77 @@
+# 安全與 HTTPS
+
+## 為什麼要 HTTPS
+
+用 `--lan` 開放給同一個網路的電腦、手機連線時，預設是 **HTTP**，有兩個問題：
+
+1. **沒有加密**：同一個網路的人有機會看到傳輸內容，包括登入密碼。
+2. **瀏覽器不給功能**：不是安全連線（https）的網頁，瀏覽器不讓它
+   - 跳出系統通知（手機、電腦都一樣），
+   - 註冊 service worker（`src/sw.js`，手機跳通知要靠它），
+   - 在 iPhone 上「加入主畫面」後收通知。
+
+在伺服器那台電腦用 `http://127.0.0.1:8090` 開不受影響（瀏覽器把本機視為安全連線）。
+
+「我的帳號 → 🔔 通知設定」會說明現在為什麼不能開通知（不是 https、iPhone 要先加入主畫面…）。
+
+## 開 HTTPS 的方法
+
+選一個就好。
+
+### A. 放在 NAS 的反向代理後面（建議，正式用）
+
+NAS（例如 Synology）通常有「反向代理」和免費的 Let's Encrypt 憑證：
+
+1. 伺服器照常啟動：`python3 server/server.py 8090 --lan`（或用 start-backend.command）。
+2. 在 NAS 設定反向代理：
+   - 來源：`https://（NAS 的網域）:443`
+   - 目的地：`http://（跑伺服器那台電腦的 IP）:8090`
+3. 代理要做到兩件事：
+   - **保留原本的 Host**（瀏覽器網址上的主機名稱），不然寫入動作會被擋下來，畫面顯示「不允許從其他網站送出請求」。
+   - **加上標頭 `X-Forwarded-Proto: https`**。有這個標頭，伺服器才會在登入 cookie 加上 `Secure`。
+4. 防火牆只開 NAS 的 443；8090 只讓 NAS 連。
+
+### B. 伺服器自己開 HTTPS（`--cert`／`--key`）
+
+```bash
+python3 server/server.py 8443 --lan --cert 憑證.pem --key 私鑰.pem
+```
+
+也可以用環境變數 `WF_CERT`／`WF_KEY` 指定憑證和私鑰（啟動捷徑不用改）。
+
+- 憑證要**手機信任**才算安全連線，自己簽的憑證（self-signed）在手機上不算。
+- 內網可以用 [mkcert](https://github.com/FiloSottile/mkcert)：
+  1. 在電腦上執行 `mkcert -install`，再執行 `mkcert 192.168.x.x`（伺服器的 IP）。
+  2. 把 mkcert 的根憑證（`mkcert -CAROOT` 那個資料夾裡的 `rootCA.pem`）裝到手機並設成信任。
+- 開了 https 之後，登入 cookie 自動加 `Secure`；用 `http://` 連這個 port 會連不上，請改用 `https://`。
+
+## 通知的範圍（現在做到哪）
+
+- **網頁開著時**：有新通知，就跳出畫面上的提示並播放提示音。視窗在背景時，還會跳出系統通知，點一下回到那一則。
+  - 電腦：http://127.0.0.1 或 https 都可以。
+  - 手機：要 https。iPhone 還要先「加入主畫面」（iOS 16.4 以上），從主畫面打開。
+- **網頁關掉、手機鎖定很久之後**：收不到。這要再做「Web Push」：
+  - 伺服器透過瀏覽器廠商的推播服務送通知，需要 https、VAPID 金鑰，以及加密套件。
+  - `src/sw.js` 已經預留位置（`push` 事件）。
+  - 等正式主機（NAS）和 https 設好再做。
+
+## 伺服器已經做的防護
+
+詳見 `server/server.py` 開頭的說明。
+
+- 登入 cookie：`HttpOnly`、`SameSite=Strict`；有 https 時加 `Secure`。
+- 登入保護：連續輸錯密碼會暫時鎖住。改密碼、停用帳號後，那個人的其他登入全部登出。
+- 寫入動作：要從同一個網站送出（擋跨站請求）。
+- 安全標頭：CSP、不能被嵌入其他網頁、nosniff、no-referrer。
+  - CSP 目前還有 `'unsafe-inline'`，因為畫面的按鈕用 `onclick` 屬性。改成事件委派之後就可以拿掉。
+- 操作紀錄：每個寫入動作都記在 `audit.log`，不記密碼與申請內容。在「📜 操作紀錄」查看。
+- 只提供 `index.html` 和 `src/` 底下的檔案；資料檔、伺服器程式不會被下載。
+
+## 正式上線前還要做的
+
+- HTTPS 之外再加 HSTS。
+- 系統管理員兩步驟驗證；敏感操作重新輸入密碼。
+- 備份加密。
+- 把 `onclick` 改成事件委派（拿掉 CSP 的 `'unsafe-inline'`）。
+- Tailwind 改成建置時產生（不用 CDN）。
+- 關掉「重置假資料」。

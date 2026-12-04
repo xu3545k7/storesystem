@@ -1,0 +1,258 @@
+/**
+ * API DataSource — 呼叫後端 REST API
+ *
+ * 後端完成後，把 src/config.js 的 DATA_SOURCE 改成 'api' 即可，UI 不需任何修改。
+ * 端點規格：docs/api.md；資料表：db/schema.sql。
+ */
+import { createHttp, toQueryString } from './http.js';
+
+/** @returns {import('../contracts.js').DataSource} */
+export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
+  const http = createHttp(baseUrl);
+  const enc = encodeURIComponent;
+
+  return {
+    auth: {
+      login: (account, password) => http.post('/auth/login', { account, password }),
+      logout: () => http.post('/auth/logout'),
+      async me() {
+        try { return await http.get('/auth/me'); }
+        catch (e) { if (e.status === 401) return null; throw e; }
+      },
+      updateMe: (input) => http.patch('/auth/me', input),
+      forgotPassword: (input) => http.post('/auth/forgot-password', input),
+      myAccess: () => http.get('/auth/me/access'),
+    },
+
+    passwordResets: {
+      list: () => http.get('/password-resets'),
+      approve: (id, { userId = '' } = {}) => http.post(`/password-resets/${enc(id)}/approve`, { userId }),
+      reject: (id) => http.post(`/password-resets/${enc(id)}/reject`),
+    },
+
+    workflows: {
+      list: () => http.get('/workflows'),
+      save: (def, { announce = null, asDraft = false } = {}) => (def.id
+        ? http.put(`/workflows/${enc(def.id)}`, { ...def, announce, asDraft })
+        : http.post('/workflows', { ...def, announce, asDraft })),
+      setViewers: (id, viewers) => http.put(`/workflows/${enc(id)}/viewers`, { viewers }),
+      remove: (id) => http.del(`/workflows/${enc(id)}`),
+      deleted: () => http.get('/workflows/deleted'),
+      restore: (id) => http.post(`/workflows/${enc(id)}/restore`),
+      purge: (id) => http.post(`/workflows/${enc(id)}/purge`),
+    },
+
+    support: {
+      request: (input) => http.post('/support/requests', input),
+    },
+
+    org: {
+      get: () => http.get('/org'),
+      save: (o) => http.put('/org', o),
+    },
+
+    warehouses: {
+      list: () => http.get('/warehouses'),
+      save: (wh, { createWorkflow = false, joinWorkflowId = '' } = {}) => (wh.id
+        ? http.put(`/warehouses/${enc(wh.id)}`, { ...wh, createWorkflow, joinWorkflowId })
+        : http.post('/warehouses', { ...wh, createWorkflow, joinWorkflowId })),
+      remove: (id, { withWorkflows = false } = {}) => http.del(`/warehouses/${enc(id)}${withWorkflows ? '?withWorkflows=1' : ''}`),
+      deleted: () => http.get('/warehouses/deleted'),
+      restore: (id) => http.post(`/warehouses/${enc(id)}/restore`),
+      purge: (id) => http.post(`/warehouses/${enc(id)}/purge`),
+    },
+
+    settings: {
+      terms: () => http.get('/settings/terms'),
+      saveTerms: (map) => http.put('/settings/terms', map),
+      trash: () => http.get('/settings/trash'),
+      saveTrash: (body) => http.put('/settings/trash', body),
+      stocktake: () => http.get('/settings/stocktake'),
+      saveStocktake: (body) => http.put('/settings/stocktake', body),
+    },
+
+    announcements: {
+      list: ({ all = false } = {}) => http.get(`/announcements${all ? '?all=1' : ''}`),
+      save: (a) => (a.id ? http.put(`/announcements/${enc(a.id)}`, a) : http.post('/announcements', a)),
+      remove: (id) => http.del(`/announcements/${enc(id)}`),
+      deleted: () => http.get('/announcements/deleted'),
+      restore: (id) => http.post(`/announcements/${enc(id)}/restore`),
+      purge: (id) => http.post(`/announcements/${enc(id)}/purge`),
+    },
+
+    workflowTemplates: {
+      list: () => http.get('/workflow-templates'),
+      save: (t) => (t.id ? http.put(`/workflow-templates/${enc(t.id)}`, t) : http.post('/workflow-templates', t)),
+      remove: (id) => http.del(`/workflow-templates/${enc(id)}`),
+      deleted: () => http.get('/workflow-templates/deleted'),
+      restore: (id) => http.post(`/workflow-templates/${enc(id)}/restore`),
+      purge: (id) => http.post(`/workflow-templates/${enc(id)}/purge`),
+    },
+
+    archives: {
+      list: () => http.get('/archive-targets'),
+      save: (t) => (t.id ? http.put(`/archive-targets/${enc(t.id)}`, t) : http.post('/archive-targets', t)),
+      remove: (id, { unlock = false } = {}) => http.del(`/archive-targets/${enc(id)}${unlock ? '?unlock=1' : ''}`),
+      deleted: () => http.get('/archive-targets/deleted'),
+      restore: (id) => http.post(`/archive-targets/${enc(id)}/restore`),
+      purge: (id) => http.post(`/archive-targets/${enc(id)}/purge`),
+      board: () => http.get('/archive-board'),
+      assign: (body) => http.post('/archive-board/assign', body),
+      place: (body) => http.post('/archive-board/place', body),
+      saveLocation: (body) => (body?.from ? http.put('/archive-locations', body) : http.post('/archive-locations', body)),
+      removeLocation: (body) => http.post('/archive-locations/remove', body),
+    },
+
+    records: {
+      search: (query = {}) => http.get(`/records/search${toQueryString(query)}`),
+      list: (query = {}) => http.get(`/records${toQueryString(query)}`),
+      get: (id) => http.get(`/records/${enc(id)}`),
+      create: (workflowId, data, { quotaReason = '', warehouseId = '' } = {}) => http.post('/records', { workflowId, data, quotaReason, warehouseId }),
+      act: (id, { taskId, decision, note = '' }) => http.post(`/records/${enc(id)}/actions`, { taskId, decision, note }),
+      withdraw: (id, { note = '' } = {}) => http.post(`/records/${enc(id)}/withdraw`, { note }),
+      remind: (id, { taskId, note = '' } = {}) => http.post(`/records/${enc(id)}/remind`, { taskId, note }),
+      resubmit: (id, data, { quotaReason = '', warehouseId = '' } = {}) => http.post(`/records/${enc(id)}/resubmit`, { data, quotaReason, warehouseId }),
+    },
+
+    reports: {
+      available: () => http.get('/reports/available'),
+      /** @param {{ from?: string, to?: string, warehouseId?: string, unitId?: string }} q */
+      get: (q = {}) => http.get(`/reports?from=${enc(q.from || '')}&to=${enc(q.to || '')}&warehouseId=${enc(q.warehouseId || '')}&unitId=${enc(q.unitId || '')}`),
+    },
+    audit: {
+      context: (ids) => http.get(`/audit/context?ids=${enc(JSON.stringify(ids || []))}`),
+      /** @param {{ from?: string, to?: string }} q 日期 YYYY-MM-DD（含當天） */
+      list: (q = {}) => http.get(`/audit?from=${enc(q.from || '')}&to=${enc(q.to || '')}`),
+    },
+    quota: {
+      check: (workflowId, data, { warehouseId = '' } = {}) => http.post('/quota/check', { workflowId, data, warehouseId }),
+      items: (workflowId) => http.get(`/quota/items?workflowId=${enc(workflowId)}`),
+    },
+
+    locations: {
+      list: () => http.get('/locations'),
+      save: (body) => (body?.from ? http.put('/locations', body) : http.post('/locations', body)),
+      remove: (body) => http.post('/locations/remove', body),
+      move: (body) => http.post('/locations/move', body),
+    },
+    inventory: {
+      catalog: () => http.get('/inventory/catalog'),
+      summary: ({ warehouseId } = {}) => http.get(`/warehouses/${enc(warehouseId)}/summary`),
+      movements: ({ warehouseId, ...query } = {}) => http.get(`/warehouses/${enc(warehouseId)}/movements${toQueryString(query)}`),
+      saveItem: (item) => (item.id ? http.put(`/inventory/items/${enc(item.id)}`, item) : http.post('/inventory/items', item)),
+      receive: (input) => http.post('/inventory/receipts', input),
+      adjust: (input) => http.post('/inventory/adjustments', input),
+      transfer: (input) => http.post('/inventory/transfers', input),
+      stocktake: ({ warehouseId, month = '' }) => http.get(`/warehouses/${enc(warehouseId)}/stocktake?month=${enc(month)}`),
+      importStocktake: ({ warehouseId, ...body }) => http.post(`/warehouses/${enc(warehouseId)}/stocktake`, body),
+      removeItem: (id) => http.del(`/inventory/items/${enc(id)}`),
+      deletedItems: ({ warehouseId }) => http.get(`/inventory/items/deleted?warehouseId=${enc(warehouseId)}`),
+      restoreItem: (id) => http.post(`/inventory/items/${enc(id)}/restore`),
+      purgeItem: (id) => http.post(`/inventory/items/${enc(id)}/purge`),
+    },
+
+    units: {
+      list: () => http.get('/units'),
+      save: (u) => (u.id ? http.put(`/units/${enc(u.id)}`, u) : http.post('/units', u)),
+      remove: (id) => http.del(`/units/${enc(id)}`),
+      deleted: () => http.get('/units/deleted'),
+      restore: (id) => http.post(`/units/${enc(id)}/restore`),
+      purge: (id) => http.post(`/units/${enc(id)}/purge`),
+      usage: (query = {}) => http.get(`/units/usage${toQueryString(query)}`),
+      quotaItems: () => http.get('/units/quota-items'),
+    },
+
+    assets: {
+      summary: () => http.get('/assets/summary'),
+      list: (query = {}) => http.get(`/assets${toQueryString(query)}`),
+      get: (id) => http.get(`/assets/${enc(id)}`),
+      nextNo: (category) => http.get(`/assets/next-no?category=${enc(category)}`),
+      save: (a) => (a.id ? http.put(`/assets/${enc(a.id)}`, a) : http.post('/assets', a)),
+      transfer: (id, input) => http.post(`/assets/${enc(id)}/transfer`, input),
+      respond: (id, input) => http.post(`/assets/${enc(id)}/respond`, input),
+      cancelTransfer: (id) => http.post(`/assets/${enc(id)}/cancel-transfer`),
+      setStatus: (id, input) => http.post(`/assets/${enc(id)}/status`, input),
+      report: (id, input) => http.post(`/assets/${enc(id)}/report`, input),
+      resolveReport: (id, input = {}) => http.post(`/assets/${enc(id)}/resolve-report`, input),
+      history: (query = {}) => http.get(`/assets/history${toQueryString(query)}`),
+      checks: () => http.get('/assets/checks'),
+      checkItems: (query = {}) => http.get(`/assets/check-items${toQueryString(query)}`),
+      startCheck: (input = {}) => http.post('/assets/checks', input),
+      confirm: (id, input) => http.post(`/assets/${enc(id)}/check`, input),
+      closeCheck: (checkId) => http.post(`/assets/checks/${enc(checkId)}/close`),
+      remove: (id) => http.del(`/assets/${enc(id)}`),
+      deleted: () => http.get('/assets/deleted'),
+      restore: (id) => http.post(`/assets/${enc(id)}/restore`),
+      purge: (id) => http.post(`/assets/${enc(id)}/purge`),
+      categories: () => http.get('/asset-categories'),
+      saveCategory: (c) => (c.existingCode ? http.put(`/asset-categories/${enc(c.existingCode)}`, c) : http.post('/asset-categories', c)),
+      removeCategory: (code) => http.del(`/asset-categories/${enc(code)}`),
+      deletedCategories: () => http.get('/asset-categories/deleted'),
+      restoreCategory: (code) => http.post(`/asset-categories/${enc(code)}/restore`),
+      purgeCategory: (code) => http.post(`/asset-categories/${enc(code)}/purge`),
+    },
+
+    notifications: {
+      list: () => http.get('/notifications'),
+      markRead: (ids = null) => http.post('/notifications/read', { ids }),
+    },
+
+    /**
+     * 即時更新：目前以輪詢實作（每 pollMs 毫秒、以及切回此分頁時）。
+     * 後端若提供 Server-Sent Events（GET /api/events），可改成：
+     *   const es = new EventSource(`${baseUrl}/events`, { withCredentials: true });
+     *   es.onmessage = () => onChange();  return () => es.close();
+     */
+    realtime: {
+      subscribe(onChange) {
+        const timer = setInterval(() => { if (document.visibilityState === 'visible') onChange(); }, pollMs);
+        const onVisible = () => { if (document.visibilityState === 'visible') onChange(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+      },
+    },
+
+    users: {
+      list: () => http.get('/users'),
+      reorder: (ids) => http.put('/users/order', { ids }),
+      create: (input) => http.post('/users', input),
+      update: (id, patch) => http.patch(`/users/${enc(id)}`, patch),
+      remove: (id) => http.del(`/users/${enc(id)}`),
+      deleted: () => http.get('/users/deleted'),
+      restore: (id, { account } = {}) => http.post(`/users/${enc(id)}/restore`, account ? { account } : {}),
+      purge: (id) => http.post(`/users/${enc(id)}/purge`),
+    },
+
+    permissions: {
+      get: () => http.get('/permissions'),
+      save: (map) => http.put('/permissions', map),
+    },
+
+    grants: {
+      list: (query = {}) => http.get(`/permission-grants${toQueryString(query)}`),
+      forUser: (userId) => http.get(`/users/${enc(userId)}/permissions`),
+      create: (input) => http.post('/permission-grants', input),
+      revoke: (id) => http.post(`/permission-grants/${enc(id)}/revoke`),
+    },
+
+    delegations: {
+      mine: () => http.get('/delegations/mine'),
+      list: (query = {}) => http.get(`/delegations${toQueryString(query)}`),
+      create: (input) => http.post('/delegations', input),
+      cancel: (id) => http.post(`/delegations/${enc(id)}/cancel`),
+    },
+
+    data: {
+      stats: () => http.get('/admin/stats'),
+      browse: (table, query = {}) => http.get(`/admin/tables/${enc(table)}${toQueryString(query)}`),
+      amendRecord: (id, patch) => http.post(`/admin/records/${enc(id)}/amend`, patch),
+      backup: () => http.get('/admin/backup'),
+      restore: (dump) => http.post('/admin/restore', dump),
+      purgeNotifications: (opts = {}) => http.post('/admin/notifications/purge', opts),
+    },
+
+    system: {
+      reset: () => http.post('/system/reset'),
+    },
+  };
+}

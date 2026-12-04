@@ -1,0 +1,15 @@
+{
+  "name": "行政管理系統",
+  "short_name": "行政管理",
+  "lang": "zh-Hant",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#1e3a8a",
+  "icons": [
+    { "src": "ui/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "ui/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "ui/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

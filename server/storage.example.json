@@ -1,0 +1,5 @@
+{
+  "說明": "資料（資料庫、電子歸檔、紀錄）放在哪裡。用法：複製成 storage.json 再改路徑；改之前先關掉伺服器。也可以用 python3 server/storage.py move <資料夾> 自動搬過去並寫好這個檔。Windows 路徑可以用 / 代替 \\（例如 Z:/行政系統）。",
+  "data": "/Volumes/行政NAS/行政系統",
+  "backups": ""
+}

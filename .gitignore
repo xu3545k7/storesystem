@@ -1,0 +1,24 @@
+# 真實資料：不要放上 GitHub
+server/data/
+server/trial-data/
+server/storage.json
+*.ods
+*.xlsx
+*.xls
+*.csv
+
+# 紀錄、備份、鎖
+*.log
+backups/
+*.lock
+
+# 系統、工具產生的
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
+.vscode/
+.idea/
+.env
+.env.*
+.claude/

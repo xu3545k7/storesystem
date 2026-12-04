@@ -1,0 +1,852 @@
+#!/usr/bin/env python3
+"""
+行政管理系統：本機後端（示範用）
+
+    python3 server/server.py [port]          # 預設 http://127.0.0.1:8090 （只有這台電腦連得到）
+    python3 server/server.py 8090 --lan      # 讓同一個網路的其他電腦、手機也能連（請先看 README 的安全說明）
+    python3 server/server.py 8091 --data /某個/資料夾   # 測試用：資料放在別的資料夾，不會動到平常用的資料
+    python3 server/storage.py                          # 資料放在哪（可以放 NAS：server/storage.json，見 server/storage.py）
+    python3 server/server.py 8092 --lan --keep-awake   # 開著的時候電腦不要自己睡著（試用版會加）
+    python3 server/server.py 8443 --lan --cert 憑證.pem --key 私鑰.pem   # https（手機跳出通知要 https，見 docs/security.md）
+
+需要：Python 3 標準函式庫 + 一個 JavaScript 引擎
+  * Mac：內建的 JavaScriptCore（/System/Library/Frameworks/JavaScriptCore.framework），不用另外裝
+  * Windows（或其他電腦）：Node.js 18 以上（https://nodejs.org 的 LTS 版）；--engine node 可以在 Mac 上指定用 Node.js
+商業規則（權限、驗證、流程、庫存…）在 server/engine.mjs，跑的是和原型同一份 src/ 程式碼；這個檔案負責：
+
+  * 網頁：只提供 index.html 與 src/ 底下的檔案（資料檔、伺服器程式不會被下載）
+  * 登入：HttpOnly + SameSite=Strict cookie；伺服器端記錄（閒置 30 分鐘、最長 12 小時失效）；登入時換新的 session
+  * 防暴力破解：同一帳號 15 分鐘內錯 5 次、同一 IP 錯 20 次 → 暫時鎖住；忘記密碼同一 IP 每小時 5 次
+  * 防跨站請求（CSRF）：寫入類請求要同一個來源（Origin / Sec-Fetch-Site）
+  * 安全標頭：CSP、不能被嵌入其他網頁、nosniff、no-referrer…
+  * 改密碼、發暫時密碼、刪除或停用帳號 → 那個人的其他登入全部登出
+  * 資料存在 server/data/db.json（只有自己讀得到；可以改放 NAS，見 server/storage.py）；每個寫入動作記在 audit.log（不記內容與密碼）
+  * 自動備份：啟動時、重置假資料前、還原備份前，先把 db.json 複製到 backups/（各留最近 30 份）；備份不了就不重置、不還原
+  * 讀寫資料：找不到資料夾（NAS 沒連上）不啟動、不建空的；同一份資料只給一個伺服器寫；存不進去那次動作不算（見 server/storage.py）
+
+這是「在這台電腦上試用後端」的版本；正式上線請看 docs/security.md（HTTPS、資料庫、備份…）。
+"""
+import hashlib
+import json
+import os
+import queue
+import re
+import secrets
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
+import storage  # noqa: E402  同一個資料夾：資料放哪裡、怎麼安全地讀寫
+from storage import StorageError, shown as _shown  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key')  # 後面接一個值的參數
+
+
+def _flag(name):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return None
+
+
+# 資料放在哪裡（--data、WF_DATA、server/storage.json 或預設 server/data）；設定有錯 → 啟動時說明（launch.py 只 import 也不會出錯）
+try:
+    LOC, LOC_ERROR = storage.resolve(), None
+except StorageError as e:
+    LOC, LOC_ERROR = storage.Locations(storage.DEFAULT_DATA, os.path.join(storage.DEFAULT_DATA, 'backups'), ''), str(e)
+DATA_DIR = LOC.data
+BACKUP_DIR = LOC.backups
+AUDIT_FILE = os.path.join(DATA_DIR, 'audit.log')
+ENGINE_LOG = os.path.join(DATA_DIR, 'engine.log')
+JSC = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc'
+ENGINE_FILE = os.path.join(ROOT, 'server', 'engine.mjs')
+NODE_MIN = 18
+# Windows 的 os.open 預設是「文字模式」（會偷改換行）；資料檔一律用二進位寫
+O_BIN = getattr(os, 'O_BINARY', 0)
+
+IDLE_SECONDS = 30 * 60            # 閒置多久登出（伺服器端；畫面上另有 30 分鐘沒操作自動登出）
+MAX_SESSION_SECONDS = 12 * 3600   # 最長登入時間
+COOKIE = 'wf_sid'
+MAX_BODY = 3 * 1024 * 1024        # 一般請求最大 3 MB（品項照片會先縮小）
+MAX_RESTORE = 20 * 1024 * 1024    # 還原備份最大 20 MB
+LOGIN_FAILS_PER_ACCOUNT = 5
+LOGIN_FAILS_PER_IP = 20
+LOGIN_WINDOW = 15 * 60
+FORGOT_PER_IP_PER_HOUR = 5
+TICK_SECONDS = int(os.environ.get('WF_TICK_SECONDS', 3600))  # 多久檢查一次過期的已刪除資料（測試可以改短）
+
+CSP = "; ".join([
+    "default-src 'self'",
+    # 'unsafe-inline'：畫面的按鈕目前用 onclick 屬性；改成事件委派後就可以拿掉（見 docs/security.md）
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "manifest-src 'self' blob:",
+    "font-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+])
+SECURITY_HEADERS = {
+    'Content-Security-Policy': CSP,
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+}
+MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+        '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json'}
+
+
+def now():
+    return time.time()
+
+
+def log(msg):
+    print(time.strftime('%H:%M:%S'), msg, flush=True)
+
+
+_append_warned = [0.0]
+
+
+def append(path, line):
+    """加一行紀錄；寫不進去（NAS 斷線）只在畫面上提醒，不影響使用"""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | O_BIN, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+    except OSError as e:
+        if now() - _append_warned[0] > 60:
+            _append_warned[0] = now()
+            log(f'⚠ 紀錄寫不進去：{_shown(path)}（{e.strerror or e}）')
+
+
+# ---------------------------------------------------------------------------
+# 商業規則引擎（一次處理一個請求）：Mac 用內建的 JavaScriptCore，其他電腦用 Node.js
+# ---------------------------------------------------------------------------
+def _node_version(path):
+    try:
+        out = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=15).stdout
+        m = re.match(r'v(\d+)', out.strip())
+        return int(m.group(1)) if m else 0
+    except Exception:
+        return 0
+
+
+# 雙擊 start-trial.bat／start-backend.bat 時自動下載的免安裝版 Python、Node.js 放這裡（WF_RUNTIME 可以改位置，測試用）
+RUNTIME_DIR = os.environ.get('WF_RUNTIME') or os.path.join(ROOT, 'runtime')
+RUNTIME_NODE = os.path.join(RUNTIME_DIR, 'node', 'node.exe' if os.name == 'nt' else 'node')
+
+
+def node_candidates():
+    """Node.js 可能在的地方：WF_NODE 環境變數 → PATH → Windows 預設安裝位置 → runtime/ 裡自動下載的"""
+    cands = [os.environ.get('WF_NODE'), shutil.which('node')]
+    if os.name == 'nt':
+        for base in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)'),
+                     os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs')):
+            if base:
+                cands.append(os.path.join(base, 'nodejs', 'node.exe'))
+    cands.append(RUNTIME_NODE)
+    seen = []
+    for c in cands:
+        if c and os.path.isfile(c) and c not in seen:
+            seen.append(c)
+    return seen
+
+
+def find_engine():
+    """→ ('jsc' 或 'node', 執行檔, None) 或 (None, 找到的舊版 Node.js 或 None, 'missing'／'old')"""
+    want = _flag('--engine') or os.environ.get('WF_ENGINE')  # WF_ENGINE=node：在 Mac 上模擬 Windows（launch.py 測試用）
+    if want != 'node' and os.path.exists(JSC):
+        return 'jsc', JSC, None
+    old = None
+    for node in node_candidates():
+        if _node_version(node) >= NODE_MIN:
+            return 'node', node, None
+        old = old or node
+    return None, old, 'old' if old else 'missing'
+
+
+def engine_help(reason, path=None):
+    head = (f'⚠ 這台電腦的 Node.js 太舊（{path}），需要 {NODE_MIN} 版以上。' if reason == 'old'
+            else '⚠ 找不到 Node.js（Windows 上跑後端需要它，免費）。')
+    return (head + '\n'
+            '  最簡單：雙擊 start-trial.bat 或 start-backend.bat，會自動下載免安裝版（要有網路）。\n'
+            '  或自己安裝：到 https://nodejs.org 下載「LTS」版，一路按「下一步」，裝好再開一次。')
+
+
+def report_purged(purged):
+    """自動永久刪除了哪些：畫面上列出來，稽核紀錄只記種類和數量（不記內容）"""
+    if not purged:
+        return
+    names = '、'.join(p.get('name', '') for p in purged[:10]) + ('…' if len(purged) > 10 else '')
+    log(f'🗑 已自動永久刪除 {len(purged)} 筆超過保留天數的已刪除資料：{names}')
+    kinds = {}
+    for p in purged:
+        kinds[p.get('kind', '')] = kinds.get(p.get('kind', ''), 0) + 1
+    append(AUDIT_FILE, json.dumps({'time': time.strftime('%F %T'), 'event': 'auto_purge', 'count': len(purged), 'kinds': kinds}, ensure_ascii=False))
+
+
+def _pump(stream, lines):
+    """Node.js 的輸出：一行一個回應，讀到就放進佇列"""
+    for line in iter(stream.readline, b''):
+        lines.put(line)
+    lines.put(None)
+
+
+class Engine:
+    def __init__(self, store, kind, path):
+        self.store = store
+        self.kind = kind
+        self.path = path
+        self.lock = threading.Lock()
+        self.proc = None
+        self.out = None    # jsc：虛擬終端機
+        self.lines = None  # Node.js：一行一行的回應
+
+    def start(self, strict=True):
+        """啟動引擎、載入檔案上的資料。strict=False：重新載入時存不進去（NAS 斷線）只記下來，不中斷"""
+        if self.out is not None:  # 重新啟動：關掉舊的
+            try:
+                os.close(self.out)
+            except OSError:
+                pass
+            self.out = None
+        try:
+            err = os.fdopen(os.open(ENGINE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | O_BIN, 0o600), 'a', encoding='utf-8')
+        except OSError:  # 資料夾暫時連不到（NAS）：引擎的錯誤訊息先丟掉，不影響使用
+            err = open(os.devnull, 'w')
+        if self.kind == 'jsc':
+            import pty, tty  # 只有 Mac／Linux 有
+            master, slave = pty.openpty()
+            tty.setraw(slave)  # 引擎的輸出走虛擬終端機，才會一行一行送出（不會卡在緩衝區）
+            self.proc = subprocess.Popen([self.path, '-m', ENGINE_FILE], cwd=ROOT,
+                                         stdin=subprocess.PIPE, stdout=slave, stderr=err)
+            os.close(slave)
+            self.out = master
+            self.lines = None
+        else:
+            # Node.js 寫到管道不會卡在緩衝區；Windows 沒有虛擬終端機，用一個執行緒讀
+            self.proc = subprocess.Popen([self.path, ENGINE_FILE], cwd=ROOT,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+            self.lines = queue.Queue()
+            threading.Thread(target=_pump, args=(self.proc.stdout, self.lines), daemon=True).start()
+        err.close()  # 引擎自己有一份
+        first = not self.store.data
+        if first:
+            log('第一次啟動：建立假資料、把密碼雜湊起來（約 5 秒）…')
+        res = self._send({'op': 'load', 'data': self.store.data, 'entropy': os.urandom(4096).hex()}, timeout=120)
+        try:
+            self.store.apply(res.get('changes'))
+        except StorageError as e:
+            if strict:
+                raise
+            log(str(e).splitlines()[0])
+        if res.get('hashed'):
+            log(f'已把 {res["hashed"]} 個明碼密碼改成雜湊')
+        report_purged(res.get('purged'))
+
+    def tick(self):
+        """每小時一次：過了保留天數的已刪除資料永久刪除（沒人用的時候也會清）"""
+        with self.lock:
+            try:
+                res = self._send({'op': 'tick', 'entropy': os.urandom(256).hex()})
+            except Exception as e:  # 引擎掛了：下一個請求會重新啟動它
+                append(ENGINE_LOG, f'{time.strftime("%F %T")} tick failed: {e!r}')
+                return
+            try:
+                self.store.apply(res.get('changes'))
+            except StorageError as e:  # 存不進去：這次清除不算，引擎回到檔案上的樣子，下次再清
+                log(str(e).splitlines()[0])
+                self.reload()
+                return
+        report_purged(res.get('purged'))
+
+    def reload(self):
+        """引擎回到檔案上存好的樣子（剛剛沒存進去的動作不算）"""
+        try:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        except Exception:
+            pass
+        self.start(strict=False)
+
+    def stop(self):
+        """關掉引擎（伺服器結束時一定要呼叫，不然引擎會留在背景）"""
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()  # 引擎讀到輸入結束就會自己離開
+                self.proc.wait(timeout=3)
+            except Exception:
+                self.proc.kill()
+
+    def _send(self, msg, timeout=60):
+        # 一律用 ASCII（\uXXXX）送：JavaScriptCore 的 readline 不是用 UTF-8 解讀，直接送中文會變亂碼
+        self.proc.stdin.write((json.dumps(msg, ensure_ascii=True) + '\n').encode('ascii'))
+        self.proc.stdin.flush()
+        if self.lines is not None:
+            try:
+                line = self.lines.get(timeout=timeout)
+            except queue.Empty:
+                raise TimeoutError('engine timeout')
+            if line is None:
+                raise RuntimeError('engine stopped')
+            return json.loads(line.decode('utf-8'))
+        buf = bytearray()
+        deadline = now() + timeout
+        while not buf.endswith(b'\n'):
+            left = deadline - now()
+            r, _, _ = select.select([self.out], [], [], max(left, 0))
+            if not r:
+                raise TimeoutError('engine timeout')
+            chunk = os.read(self.out, 1 << 20)
+            if not chunk:
+                raise RuntimeError('engine stopped')
+            buf += chunk
+        return json.loads(buf.decode('utf-8'))
+
+    def call(self, method, path, query, body, user_id):
+        with self.lock:
+            msg = {'op': 'call', 'method': method, 'path': path, 'query': query, 'body': body,
+                   'userId': user_id, 'entropy': os.urandom(256).hex()}
+            try:
+                res = self._send(msg)
+            except Exception as e:  # 引擎掛了：重新啟動（資料以檔案為準），這次回 500
+                append(ENGINE_LOG, f'{time.strftime("%F %T")} restart after: {e!r}')
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+                self.start(strict=False)
+                return {'status': 500, 'body': {'error': {'code': 'SERVER_ERROR', 'message': '伺服器忙碌，請再試一次', 'details': None}}}
+            if res.get('internal'):
+                append(ENGINE_LOG, f'{time.strftime("%F %T")} {method} {path}\n{res["internal"]}')
+            try:
+                self.store.apply(res.pop('changes', None))
+            except StorageError as e:
+                # 存不進去（NAS 斷線、被別的伺服器接手…）：引擎回到檔案上的樣子，這次的動作不算
+                log(f'{method} /api{path}：{str(e).splitlines()[0]}')
+                self.reload()
+                if method == 'GET':  # 讀資料順便更新的東西（例如已讀）沒存到，沒關係；畫面照常顯示
+                    return res
+                return {'status': 503, 'body': {'error': {'code': 'STORAGE_ERROR', 'message': str(e).replace('⚠ ', ''), 'details': None}}}
+            return res
+
+
+# ---------------------------------------------------------------------------
+# 登入狀態（伺服器端 session）與防暴力破解
+# ---------------------------------------------------------------------------
+class Sessions:
+    def __init__(self):
+        self.items = {}  # sha256(token) → { user, created, last }
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _key(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def get(self, token):
+        if not token:
+            return None
+        with self.lock:
+            s = self.items.get(self._key(token))
+            if not s:
+                return None
+            t = now()
+            if t - s['last'] > IDLE_SECONDS or t - s['created'] > MAX_SESSION_SECONDS:
+                self.items.pop(self._key(token), None)
+                return None
+            s['last'] = t
+            return s['user']
+
+    def create(self, user_id):
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.items[self._key(token)] = {'user': user_id, 'created': now(), 'last': now()}
+        return token
+
+    def drop(self, token):
+        if token:
+            with self.lock:
+                self.items.pop(self._key(token), None)
+
+    def drop_user(self, user_id):
+        with self.lock:
+            for k in [k for k, s in self.items.items() if user_id == '*' or s['user'] == user_id]:
+                self.items.pop(k, None)
+
+
+class Limiter:
+    def __init__(self):
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def count(self, key, window):
+        with self.lock:
+            t = now()
+            lst = [x for x in self.hits.get(key, []) if t - x < window]
+            self.hits[key] = lst
+            return len(lst)
+
+    def add(self, key):
+        with self.lock:
+            self.hits.setdefault(key, []).append(now())
+
+    def clear(self, key):
+        with self.lock:
+            self.hits.pop(key, None)
+
+
+STORE = None
+ENGINE = None
+SESSIONS = Sessions()
+LIMITER = Limiter()
+
+
+def err(code, message, status):
+    return status, {'error': {'code': code, 'message': message, 'details': None}}
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'storesystem'
+    sys_version = ''
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt, *args):  # 安靜一點：只記 API 寫入（見 audit.log）
+        pass
+
+    # ---- 共用 ----
+    def ip(self):
+        return self.client_address[0]
+
+    def cookie(self):
+        raw = self.headers.get('Cookie', '')
+        for part in raw.split(';'):
+            k, _, v = part.strip().partition('=')
+            if k == COOKIE:
+                return v
+        return None
+
+    def is_https(self):
+        # 自己開 https（--cert/--key），或放在 NAS 的反向代理後面（代理會帶 X-Forwarded-Proto）
+        return getattr(self.server, 'tls', False) or self.headers.get('X-Forwarded-Proto', '') == 'https'
+
+    def set_cookie(self, token):
+        attrs = 'HttpOnly; SameSite=Strict; Path=/' + ('; Secure' if self.is_https() else '')
+        if token:
+            return f'{COOKIE}={token}; {attrs}; Max-Age={MAX_SESSION_SECONDS}'
+        return f'{COOKIE}=; {attrs}; Max-Age=0'
+
+    def send(self, status, body=None, ctype='application/json; charset=utf-8', extra=None, raw=None):
+        payload = raw if raw is not None else (b'' if body is None else json.dumps(body, ensure_ascii=False).encode('utf-8'))
+        self.send_response(status)
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        if status != 204:
+            self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(payload)))
+        self.send_header('Cache-Control', 'no-store')
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != 'HEAD' and status != 204:
+            self.wfile.write(payload)
+
+    # ---- 網頁 ----
+    def static(self):
+        path = urlsplit(self.path).path
+        if path in ('/', '/index.html'):
+            with open(os.path.join(ROOT, 'index.html'), encoding='utf-8') as f:
+                html = f.read()
+            # 告訴前端：用後端（api）模式
+            html = html.replace('<head>', '<head>\n  <meta name="wf-data-source" content="api">', 1)
+            return self.send(200, ctype=MIME['.html'], raw=html.encode('utf-8'))
+        # 只開放 src/ 底下的前端檔案；server/、db/、docs/、隱藏檔一律 404
+        rel = os.path.normpath(path.lstrip('/'))
+        full = os.path.join(ROOT, rel)
+        ext = os.path.splitext(rel)[1].lower()
+        ok = (rel.startswith('src' + os.sep) and '..' not in rel.split(os.sep) and not any(p.startswith('.') for p in rel.split(os.sep))
+              and ext in MIME and os.path.isfile(full) and _inside(full, SRC_DIR))
+        if not ok:
+            return self.send(*err('NOT_FOUND', '找不到這個頁面', 404))
+        with open(full, 'rb') as f:
+            data = f.read()
+        self.send(200, ctype=MIME[ext], raw=data)
+
+    def do_GET(self):
+        if self.path.startswith('/api/'):
+            return self.api()
+        self.static()
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_POST(self):
+        self.api()
+
+    def do_PUT(self):
+        self.api()
+
+    def do_PATCH(self):
+        self.api()
+
+    def do_DELETE(self):
+        self.api()
+
+    # ---- API ----
+    def same_origin(self):
+        origin = self.headers.get('Origin')
+        host = self.headers.get('Host', '')
+        if origin:
+            return origin in (f'http://{host}', f'https://{host}')
+        site = self.headers.get('Sec-Fetch-Site')
+        return site in (None, 'same-origin', 'none')
+
+    def api(self):
+        started = now()
+        url = urlsplit(self.path)
+        path = url.path[len('/api'):]
+        method = self.command
+        if not self.path.startswith('/api/'):
+            return self.send(*err('NOT_FOUND', '找不到這個 API', 404))
+        query = dict(parse_qsl(url.query, keep_blank_values=True))
+        token = self.cookie()
+        user = SESSIONS.get(token)
+
+        # 寫入類請求：一定要從本系統的網頁發出（擋跨站請求偽造）
+        if method not in ('GET', 'HEAD') and not self.same_origin():
+            return self.finish_api(started, method, path, user, *err('FORBIDDEN', '不允許從其他網站送出請求', 403))
+
+        body = {}
+        if method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            length = int(self.headers.get('Content-Length') or 0)
+            limit = MAX_RESTORE if path == '/admin/restore' else MAX_BODY
+            if length > limit:
+                return self.finish_api(started, method, path, user, *err('TOO_LARGE', '資料太大', 413))
+            if length:
+                ctype = self.headers.get('Content-Type', '')
+                if not ctype.startswith('application/json'):
+                    return self.finish_api(started, method, path, user, *err('BAD_REQUEST', '請用 JSON 格式', 415))
+                try:
+                    body = json.loads(self.rfile.read(length).decode('utf-8'))
+                except Exception:
+                    return self.finish_api(started, method, path, user, *err('BAD_REQUEST', '資料格式不正確', 400))
+
+        # 防暴力破解：登入、忘記密碼
+        ip = self.ip()
+        account = str(body.get('account', '')).strip().lower() if isinstance(body, dict) else ''
+        if path == '/auth/login' and method == 'POST':
+            if LIMITER.count(('login', ip, account), LOGIN_WINDOW) >= LOGIN_FAILS_PER_ACCOUNT or LIMITER.count(('login-ip', ip), LOGIN_WINDOW) >= LOGIN_FAILS_PER_IP:
+                append(AUDIT_FILE, json.dumps({'time': time.strftime('%F %T'), 'ip': ip, 'event': 'login_locked', 'account': account}, ensure_ascii=False))
+                return self.finish_api(started, method, path, user, *err('TOO_MANY_ATTEMPTS', '登入失敗太多次，請 15 分鐘後再試，或請系統管理員協助', 429))
+        if path == '/auth/forgot-password' and method == 'POST':
+            if LIMITER.count(('forgot', ip), 3600) >= FORGOT_PER_IP_PER_HOUR:
+                return self.finish_api(started, method, path, user, *err('TOO_MANY_ATTEMPTS', '申請太多次了，請稍後再試，或直接聯絡系統管理員', 429))
+            LIMITER.add(('forgot', ip))
+
+        # 會蓋掉全部資料的動作：先自動備份（萬一按錯或被誤用，可以從 backups/ 找回來）；備份不了就不做
+        if method == 'POST' and path in ('/system/reset', '/admin/restore') and user:
+            try:
+                saved = STORE.backup('before-reset' if path == '/system/reset' else 'before-restore')
+            except StorageError as e:
+                log(str(e).splitlines()[0])
+                return self.finish_api(started, method, path, user, *err('STORAGE_ERROR', f'{str(e).replace("⚠ ", "")}。為了安全，沒辦法先備份就不執行。', 503))
+            if saved:
+                log(f'已自動備份：{_shown(saved)}')
+        # 📜 操作紀錄：紀錄在 audit.log（只有這裡讀得到）；權限檢查、代號換名稱交給引擎
+        if path == '/audit' and method == 'GET':
+            entries, truncated = read_audit(query.get('from', ''), query.get('to', ''))
+            ctx = ENGINE.call('GET', '/audit/context', {}, {'ids': audit_ids(entries)}, user)
+            if ctx.get('status') != 200:
+                return self.finish_api(started, method, path, user, ctx.get('status', 500), ctx.get('body'))
+            return self.finish_api(started, method, path, user, 200, {'items': entries, 'names': ctx.get('body') or {}, 'truncated': truncated})
+        res = ENGINE.call(method, path, query, body if isinstance(body, dict) else {'_': body}, user)
+        status, out = res.get('status', 500), res.get('body')
+        # 資料庫管理的總覽：加上資料放在哪、最近的備份（只有看得到總覽的人才有）
+        if path == '/admin/stats' and status == 200 and isinstance(out, dict):
+            out = {**out, 'server': STORE.info()}
+        cookies = []
+
+        if path == '/auth/login' and method == 'POST':
+            if status == 401:
+                LIMITER.add(('login', ip, account))
+                LIMITER.add(('login-ip', ip))
+            elif status == 200:
+                LIMITER.clear(('login', ip, account))
+
+        # 登入／登出：換新的 session（避免 session 固定攻擊）
+        sess = res.get('session') or {}
+        current = user
+        if sess.get('changed'):
+            SESSIONS.drop(token)
+            current = sess.get('userId')
+            token = SESSIONS.create(current) if current else None
+            cookies.append(self.set_cookie(token))
+        # 改密碼、發暫時密碼、刪除或停用帳號、還原備份：相關的人全部重新登入
+        for uid in res.get('revoke') or []:
+            SESSIONS.drop_user(uid)
+            if uid == '*' or uid == current:
+                if res.get('rotate') and uid == current and current:
+                    token = SESSIONS.create(current)
+                    cookies.append(self.set_cookie(token))
+                else:
+                    cookies.append(self.set_cookie(None))
+                    current = None
+        self.finish_api(started, method, path, current or user, status, out, cookies, audit_detail(body), audit_ref(method, status, out))
+
+    def finish_api(self, started, method, path, user, status, out, cookies=(), detail=None, ref=None):
+        # 下載完整備份（整份資料）也記下來：誰、什麼時候拿走了
+        if method not in ('GET', 'HEAD') or status in (401, 403, 429) or path == '/admin/backup':
+            entry = {'time': time.strftime('%F %T'), 'ip': self.ip(), 'user': user, 'method': method, 'path': path, 'status': status}
+            if detail:
+                entry['detail'] = detail
+            if ref:
+                entry['ref'] = ref
+            append(AUDIT_FILE, json.dumps(entry, ensure_ascii=False))
+        if method != 'GET':
+            log(f'{method} /api{path} → {status}（{int((now() - started) * 1000)} ms）')
+        self.send(status, None if status == 204 else out, extra=[('Set-Cookie', c) for c in cookies])
+
+
+SRC_DIR = os.path.join(ROOT, 'src')
+
+# ---------------------------------------------------------------------------
+# 📜 操作紀錄（audit.log）
+# ---------------------------------------------------------------------------
+# 記「改了什麼」的欄位：只有這些短的設定值（不記密碼、申請內容等）
+AUDIT_FIELDS = ('unitId', 'title', 'role', 'active', 'decision', 'warehouseId', 'location', 'status')
+AUDIT_MAX_ITEMS = 5000          # 一次最多回傳幾筆（新的在前）
+AUDIT_MAX_BYTES = 8 * 1024 * 1024  # 只讀檔案最後這麼多（很舊的請用日期範圍以外的方式查檔案）
+
+
+def audit_detail(body):
+    if not isinstance(body, dict):
+        return None
+    out = {k: body[k] for k in AUDIT_FIELDS
+           if k in body and isinstance(body[k], (str, int, float, bool)) and len(str(body[k])) <= 60}
+    return out or None
+
+
+def audit_ref(method, status, out):
+    """新增的東西是哪一筆（例如送出的單號）"""
+    if method != 'POST' or not (200 <= status < 300) or not isinstance(out, dict):
+        return None
+    for v in (out.get('id'), (out.get('record') or {}).get('id') if isinstance(out.get('record'), dict) else None):
+        if isinstance(v, str) and len(v) <= 60:
+            return v
+    return None
+
+
+def read_audit(date_from='', date_to=''):
+    """讀 audit.log：日期範圍內（YYYY-MM-DD，含當天），新的在前；回傳 (清單, 是否截斷)"""
+    try:
+        size = os.path.getsize(AUDIT_FILE)
+        with open(AUDIT_FILE, 'rb') as f:
+            if size > AUDIT_MAX_BYTES:
+                f.seek(size - AUDIT_MAX_BYTES)
+                f.readline()  # 丟掉讀到一半的那行
+            raw = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return [], False
+    items = []
+    for line in reversed(raw.splitlines()):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        day = str(e.get('time', ''))[:10]
+        if date_from and day < date_from:
+            break  # 新到舊：更早的不用再看
+        if date_to and day > date_to:
+            continue
+        items.append(e)
+        if len(items) >= AUDIT_MAX_ITEMS:
+            return items, True
+    return items, size > AUDIT_MAX_BYTES
+
+
+def audit_ids(entries):
+    """紀錄裡出現的代號（人、路徑裡的 id、新增的單號）：拿去問引擎叫什麼名字"""
+    ids = set()
+    for e in entries:
+        if e.get('user'):
+            ids.add(str(e['user']))
+        if e.get('ref'):
+            ids.add(str(e['ref']))
+        for part in str(e.get('path', '')).split('/')[2:]:
+            if part:
+                ids.add(unquote(part))
+        for k in ('unitId', 'warehouseId'):
+            v = (e.get('detail') or {}).get(k)
+            if v:
+                ids.add(str(v))
+    return sorted(ids)[:5000]
+
+
+def _inside(path, folder):
+    """path 真的在 folder 裡面（解開捷徑；Windows 不分大小寫）"""
+    real = os.path.normcase(os.path.realpath(path))
+    base = os.path.normcase(os.path.realpath(folder))
+    return real.startswith(base + os.sep)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    tls = False  # --cert/--key：https
+
+    def handle_error(self, request, client_address):
+        # https 時有人用 http:// 連、或連線中途斷掉：不是伺服器的錯，不印一大串錯誤
+        err = sys.exc_info()[1]
+        if self.tls and isinstance(err, (OSError, EOFError)) and (err.__class__.__module__ == 'ssl' or isinstance(err, ConnectionError)):
+            return
+        super().handle_error(request, client_address)
+
+    def server_bind(self):
+        if os.name == 'nt':
+            # Windows 的 SO_REUSEADDR 會讓第二個伺服器也佔到同一個 port（兩個同時寫資料檔）→ 改成獨佔
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def enable_tls(httpd):
+    """
+    https（選用）：--cert 憑證.pem --key 私鑰.pem，或環境變數 WF_CERT / WF_KEY
+    手機要「跳出通知」、加到主畫面，瀏覽器規定要 https；做法見 docs/security.md
+    """
+    cert = _flag('--cert') or os.environ.get('WF_CERT')
+    key = _flag('--key') or os.environ.get('WF_KEY')
+    if not cert and not key:
+        return False
+    if not (cert and key):
+        sys.exit('⚠ https 要同時給 --cert（憑證）和 --key（私鑰）')
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        ctx.load_cert_chain(cert, key)
+    except (OSError, ssl.SSLError) as e:
+        sys.exit(f'⚠ 讀不到 https 憑證：{e}\n  憑證：{cert}\n  私鑰：{key}')
+    # 握手放到各自的連線執行緒做（do_handshake_on_connect=False）：一個慢的連線不會卡住其他人
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+    httpd.tls = True
+    return True
+
+
+def keep_awake():
+    """開著的時候電腦不要自己睡著（伺服器關掉就恢復；筆電闔上還是會睡）"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+            return True
+        if sys.platform == 'darwin' and shutil.which('caffeinate'):
+            subprocess.Popen(['caffeinate', '-i', '-w', str(os.getpid())])
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def main():
+    global STORE, ENGINE
+    args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and sys.argv[i - 1] not in VALUE_FLAGS]
+    port = int(args[0]) if args else 8090
+    host = '0.0.0.0' if '--lan' in sys.argv else '127.0.0.1'
+    if LOC_ERROR:
+        sys.exit(LOC_ERROR)
+    kind, engine_path, problem = find_engine()
+    if not kind:
+        sys.exit(engine_help(problem, engine_path))
+    # 先佔住 port：已經有一個在跑（例如之前開的視窗）就直接說清楚，不要再備份、啟動一次
+    try:
+        httpd = Server((host, port), Handler)
+    except OSError:
+        sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗）。\n'
+                 f'  直接打開 http://127.0.0.1:{port} 就可以用；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
+    try:
+        tls = enable_tls(httpd)
+    except SystemExit:
+        httpd.server_close()
+        raise
+    # 資料：確認找得到、沒有別的伺服器在用，才讀進來（有問題就停在這裡，什麼都不改）
+    lock = None
+    try:
+        lock, fresh = storage.prepare(LOC, port, log)
+        STORE = storage.Store(LOC, lock)
+        try:
+            started = STORE.backup('startup')
+            if started:
+                log(f'啟動前已備份：{_shown(started)}')
+        except StorageError as e:
+            log(f'{e}（伺服器照常啟動；重置、還原會先擋下來，等備份資料夾可以用）')
+        if fresh and LOC.source not in ('', '--data'):
+            log(f'第一次使用這個資料夾：{DATA_DIR}')
+        ENGINE = Engine(STORE, kind, engine_path)
+        ENGINE.start()
+    except StorageError as e:
+        if ENGINE:
+            ENGINE.stop()
+        if lock:
+            lock.release()
+        httpd.server_close()
+        sys.exit(str(e))
+    if LOC.source not in ('', '--data'):
+        storage.remember(DATA_DIR)  # 自訂位置（NAS）：記下來，之後沒接上時認得出來
+    if kind == 'node':
+        log(f'商業規則引擎：Node.js（{engine_path}）')
+    if '--keep-awake' in sys.argv and keep_awake():
+        log('開著的時候這台電腦不會自己睡著（筆電闔上還是會睡）')
+    scheme = 'https' if tls else 'http'
+    log(f'後端已啟動：{scheme}://{"這台電腦的 IP" if host == "0.0.0.0" else "127.0.0.1"}:{port}  （資料：{_shown(DATA_DIR)}）')
+    if LOC.source not in ('', '--data') or LOC.custom_backups:
+        log(f'資料位置設定在 {LOC.source or "預設"}；備份：{_shown(BACKUP_DIR)}')
+    if host == '0.0.0.0' and not tls:
+        log('⚠ 同一個網路的人都連得到；這是 HTTP（沒有加密），只在信任的內網試用；手機也收不到跳出的通知（要 https，見 docs/security.md）')
+    # 關掉終端機視窗（SIGHUP）或被結束（SIGTERM）時，也要好好收尾、關掉引擎
+    def _quit(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # Ctrl + C（從別的程式啟動時也要有反應）
+    for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):  # Windows 沒有 SIGHUP、有 SIGBREAK（Ctrl + Break）
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _quit)
+    stop_tick = threading.Event()
+
+    def _ticker():
+        while not stop_tick.wait(TICK_SECONDS):
+            ENGINE.tick()
+    threading.Thread(target=_ticker, daemon=True).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_tick.set()
+        ENGINE.stop()
+        lock.release()
+        httpd.server_close()
+        log('已停止')
+
+
+if __name__ == '__main__':
+    main()

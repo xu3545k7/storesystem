@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e3a8a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="行政管理">
+<title>行政管理系統</title>
+<link rel="manifest" href="src/manifest.webmanifest">
+<link rel="icon" type="image/png" href="src/ui/icons/icon-192.png">
+<link rel="apple-touch-icon" href="src/ui/icons/apple-touch-icon.png">
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="src/ui/styles.css">
+<script type="module" src="src/main.js"></script>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen">
+
+<header id="app-header" class="sticky top-0 z-30"></header>
+<main id="app-main" class="max-w-5xl mx-auto px-4 pt-5 pb-24">
+  <p id="boot-msg" class="text-center text-slate-600 text-lg mt-10">載入中…</p>
+</main>
+<div id="drawer-root"></div>
+<div id="modal-root"></div>
+<div id="print-area" aria-hidden="true"></div>
+<div id="toast-root" class="fixed bottom-4 inset-x-0 z-[80] flex flex-col items-center gap-2 px-4 pointer-events-none" aria-live="polite" role="status"></div>
+
+<script>
+  // ES 模組無法在 file:// 下載入；若 1.5 秒後仍未啟動，顯示啟動說明
+  setTimeout(function () {
+    if (window.__APP_BOOTED__) return;
+    var el = document.getElementById('boot-msg');
+    if (!el) return;
+    el.className = 'max-w-md mx-auto mt-10 rounded-2xl border-2 border-amber-500 bg-amber-50 p-5 text-left text-lg';
+    el.innerHTML = location.protocol === 'file:'
+      ? '⚠ 請不要直接雙擊 index.html。<br><br>請雙擊資料夾中的 <b>start.command</b>，或在終端機於本資料夾執行：<br><code class="bg-white px-1">python3 -m http.server 8080</code><br>再開啟 <b>http://localhost:8080</b>'
+      : '⚠ 系統載入失敗，請重新整理頁面；若持續發生，請洽系統管理員。';
+  }, 1500);
+</script>
+</body>
+</html>
