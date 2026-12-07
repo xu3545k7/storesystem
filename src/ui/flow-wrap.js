@@ -9,7 +9,7 @@
  * - 手機由上到下一直排（flex-col），不用畫線
  * 畫面重畫、視窗大小改變、旁邊的面板開關（容器變寬變窄）都會重算
  */
-const LINE = '#94a3b8'; // 和 → 一樣的灰色（slate-400）
+const LINE = 'rgb(var(--l-slate-400))'; // 和 → 一樣的灰色（slate-400；深色模式自動對應，見 ui/theme.js）
 let seq = 0;
 
 /**
@@ -73,8 +73,8 @@ export function layoutFlowWrap(box, win = window) {
   svg.setAttribute('data-id', id);
   svg.setAttribute('data-d', d);
   svg.innerHTML = `<defs><marker id="${id}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M1 1 L9 5 L1 9" fill="none" stroke="${LINE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-    ${paths.map((p) => `<path d="${p}" fill="none" stroke="${LINE}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#${id})"/>`).join('')}`;
+      <path d="M1 1 L9 5 L1 9" fill="none" style="stroke:${LINE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+    ${paths.map((p) => `<path d="${p}" fill="none" style="stroke:${LINE}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#${id})"/>`).join('')}`;
 }
 
 /**

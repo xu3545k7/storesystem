@@ -894,6 +894,30 @@ POST 和 PUT 的規則：
 |---|---|---|---|
 | POST | `/system/reset` | `204` | 需要 `system.reset`。**只在測試環境開放**，正式環境請回 404。重置前先自動備份，備份不了回 503；畫面上要打「重置」兩個字 |
 
+### 🔗 資料關聯（規則見 `src/domain/relations.js`）
+
+| 方法 | 路徑 | 回應 | 說明 |
+|---|---|---|---|
+| GET | `/relations` | `{ canManage, groups, dismissed, warehouses, items, units, assets }` | 看得到的倉庫品項（含剩餘可領、實際數量、已申請未領、最低庫存、本月進出）和看得到的財產；都沒有 → 403 |
+| POST | `/relations` | `{ group, groups }` | 需要 `link.manage`。`{ id?, kind: 'item'\|'asset', name?, members, restore? }`：品項的成員是品項 id，財產的成員是財產名稱；成員從別的組搬過來；少於 2 個成員的組自動拿掉；`restore`＝↩ 復原時用原本的 id 放回去 |
+| DELETE | `/relations/:id` | 那一組 | 需要 `link.manage`；品項、財產本身不動 |
+| POST | `/relations/dismiss` | `{ dismissed }` | 需要 `link.manage`。`{ pairs: ['a\|b'], undo? }`：系統建議「不是同一個」，之後不再建議 |
+
+總表（一組一列、各倉庫並排、合計）在瀏覽器組，不另外開 API。
+
+### 💽 存放位置（需要 `storage.manage`）
+
+| 方法 | 路徑 | 回應 | 說明 |
+|---|---|---|---|
+| GET | `/system/storage` | `{ mode, archiveFiles, electronicCount, server? }` | `mode: 'local'`＝瀏覽器試用版（沒有資料夾）。後端另外回傳資料夾、NAS／外接／本機、連不連得到、剩餘空間、最近備份、電子歸檔寫了幾份／還差幾份 |
+| PUT | `/system/archive-files` | `{ on, folder }` | 歸檔與申請紀錄存成檔案（以天分資料夾，每天一份清冊）；打開時伺服器先確認資料夾存在、寫得進去、不在資料庫或備份裡 |
+| GET | `/system/storage/browse?path=` | `{ path, parent, dirs, roots, writable, kind, freeBytes, hasDb }` | 只列資料夾（不列檔案）；`path` 空白＝起點（磁碟、NAS、家目錄） |
+| POST | `/system/storage/folder` | 同上（新資料夾） | `{ path, name }` |
+| POST | `/system/storage/move` | `{ dataDir, backupDir }` | `{ target }`：不用關伺服器搬資料：備份 → 複製 → 比對 → 接上新位置 → 舊的標記「已搬走」；任何一步失敗就維持原本的。`--data`／`WF_DATA` 指定的位置不能從這裡改 |
+| PUT | `/system/storage/backups` | `{ dataDir, backupDir }` | `{ folder }`；空白＝放回資料夾裡的 `backups/`；先備份一次確認寫得進去 |
+
+`GET /records/search?archive=…` 在打開「歸檔與申請紀錄存成檔案」時多一個 `archiveFiles: { folder, sep, error, pending }`（畫面複製檔案路徑用）。
+
 ### 資料存放（後端）
 
 資料（`db.json`：單據、電子歸檔、庫存、帳號…）可以放在 NAS 或別的磁碟，和程式分開；規則在 `server/storage.py`：

@@ -2,7 +2,72 @@ html { font-size: 16px; -webkit-text-size-adjust: 100%; }
 body {
   font-family: system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
   padding-bottom: env(safe-area-inset-bottom);
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  /* 頁面底色（淺色／深色見 ui/theme.js 的 --page），上方帶一點藍色的光 */
+  background-color: rgb(var(--page));
+  background-image: radial-gradient(1100px 420px at 50% -160px, rgb(59 130 246 / .10), transparent 70%);
+  background-repeat: no-repeat;
 }
+html.dark body { background-image: radial-gradient(1100px 420px at 50% -160px, rgb(59 130 246 / .13), transparent 70%); }
+::selection { background: rgb(147 197 253 / .55); }
+html.dark ::selection { background: rgb(59 130 246 / .45); }
+
+/* 按鈕、連結：顏色變化柔和一點 */
+button, a, summary, [role="button"], input, select, textarea {
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  button, a, summary, [role="button"], input, select, textarea { transition: none; }
+}
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
+
+/* ===== 頁首（深藍漸層；深色模式更深） ===== */
+.app-topbar {
+  background: linear-gradient(100deg, #172554 0%, #1e3a8a 48%, #1e4fc4 100%);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / .08), 0 6px 18px -10px rgb(15 23 42 / .55);
+}
+html.dark .app-topbar {
+  background: linear-gradient(100deg, #0a1122 0%, #0f1a33 50%, #152850 100%);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / .07), 0 6px 18px -10px rgb(0 0 0 / .8);
+}
+.topbar-btn { background-color: rgb(255 255 255 / .12); }
+.topbar-btn:hover { background-color: rgb(255 255 255 / .22); }
+.topbar-hover:hover { background-color: rgb(255 255 255 / .12); }
+.topbar-avatar { background-color: #fff; color: #1e3a8a; box-shadow: 0 0 0 2px rgb(255 255 255 / .25); }
+html.dark .topbar-avatar { background-color: #dbe5f5; color: #172554; }
+.topbar-badge { border-color: #1e3a8a; }
+html.dark .topbar-badge { border-color: #0f1a33; }
+/* 🌙／☀️：淺色模式顯示月亮（按了變深色），深色模式顯示太陽 */
+.theme-ic-light { display: none; }
+html.dark .theme-ic-light { display: inline; }
+html.dark .theme-ic-dark { display: none; }
+
+/* ===== 質感：卡片稍微浮起來、實心按鈕有一點立體感（深淺色都適用；畫面上有寫 shadow-* 的照它的） ===== */
+:where(.rounded-2xl.bg-white, .rounded-3xl.bg-white):not([class*="shadow"]) {
+  box-shadow: 0 1px 2px rgb(var(--shadow) / calc(.04 * var(--shadow-k))), 0 3px 10px -4px rgb(var(--shadow) / calc(.07 * var(--shadow-k)));
+}
+:where(button, a).text-white:not([class*="bg-white"]):not([class*="shadow"]):not(.topbar-btn) {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .14), 0 1px 2px rgb(var(--shadow) / calc(.16 * var(--shadow-k)));
+}
+
+/* ===== 深色模式的細節 ===== */
+/* 輸入框沒有指定底色時（瀏覽器預設是白色）：用卡片色。用 :where 讓畫面上寫的 bg-* 優先 */
+:where(html.dark) :where(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select, textarea) {
+  background-color: rgb(var(--b-white));
+}
+/* 對話框後面的遮罩：深色模式用黑色，不要變成灰白 */
+html.dark .bg-slate-900\/60, html.dark .bg-slate-900\/50 { background-color: rgb(0 0 0 / .66); }
+/* 實心色塊上的半透明白（提示訊息的按鈕、選中按鈕裡的數字） */
+html.dark .bg-white\/20 { background-color: rgb(255 255 255 / .2); }
+html.dark .hover\:bg-white\/30:hover { background-color: rgb(255 255 255 / .3); }
+/* 捲軸 */
+html.dark { scrollbar-color: #3a485f transparent; }
+html.dark ::-webkit-scrollbar { width: 12px; height: 12px; }
+html.dark ::-webkit-scrollbar-track { background: transparent; }
+html.dark ::-webkit-scrollbar-thumb { background: #344157; border-radius: 9999px; border: 3px solid transparent; background-clip: padding-box; }
+html.dark ::-webkit-scrollbar-thumb:hover { background-color: #485670; }
+/* 圖片（品項照片、示意圖）在深色底上不要太刺眼 */
+html.dark img:not([data-keep-bright]) { filter: brightness(.92); }
 button, select, input, textarea { font-size: 1rem; }
 /* 下拉選單：Safari／iOS 原生樣式會忽略高度設定（變得很矮、手指不好點），改成自己畫箭頭，min-height 才會生效 */
 select {
@@ -12,11 +77,15 @@ select {
   padding-right: 2.25rem !important;
   min-height: 44px;
 }
+html.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%23cbd5e1'%3E%3Cpath d='M5.3 7.3a1 1 0 0 1 1.4 0L10 10.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 0 1 0-1.4z'/%3E%3C/svg%3E");
+}
 select:disabled { opacity: .6; }
 /* 數字欄位：已經有大大的 −／＋ 按鈕，不要瀏覽器的小上下箭頭 */
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 :focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+html.dark :focus-visible { outline-color: #fbbf24; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
 
@@ -42,7 +111,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 /* 手機：下方有選單列（4rem + 2px 邊框），黏在底部的儲存列剛好貼在它上面（不透明，後面的內容不會透出來） */
 @media (max-width: 639px) {
   #app-main { padding-bottom: calc(6.5rem + env(safe-area-inset-bottom)); }
-  #app-main .sticky.bottom-0 { bottom: calc(4rem + 2px + env(safe-area-inset-bottom)); background-color: rgb(241 245 249); }
+  #app-main .sticky.bottom-0 { bottom: calc(4rem + 2px + env(safe-area-inset-bottom)); background-color: rgb(var(--b-slate-100)); }
   #toast-root { bottom: calc(5rem + env(safe-area-inset-bottom)); }
 }
 
@@ -66,21 +135,21 @@ summary::-webkit-details-marker { display: none; }
 }
 .drag-preview {                                               /* 放開後會在這裡 */
   opacity: .45; pointer-events: none;
-  outline: 2px dashed #2563eb; outline-offset: 2px; border-radius: 12px;
+  outline: 2px dashed rgb(var(--l-blue-600)); outline-offset: 2px; border-radius: 12px;
 }
 
 /* 🗄️ 歸檔設定：把紙本的歸檔目標拖到別的存放地點時，那一格分成兩半「搬過來／複製一份」（看得到才會用） */
 .as-split { display: none; }
 body[data-as-drag="paper"] [data-as-zone="paper"]:not([data-as-src]) > .as-split {
   display: flex; flex-direction: column; gap: 6px; padding: 6px;
-  position: absolute; inset: 0; z-index: 5; border-radius: 1rem; background: rgba(255, 255, 255, .88);
+  position: absolute; inset: 0; z-index: 5; border-radius: 1rem; background: rgb(var(--b-white) / .88);
 }
 .as-split > [data-as-half] {
   flex: 1; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center;
   text-align: center; border: 3px dashed; border-radius: .75rem; font-weight: 800; line-height: 1.3;
 }
-.as-split > [data-as-half="move"] { border-color: #2563eb; color: #1e3a8a; background: #eff6ff; }
-.as-split > [data-as-half="copy"] { border-color: #16a34a; color: #14532d; background: #f0fdf4; }
+.as-split > [data-as-half="move"] { border-color: rgb(var(--l-blue-600)); color: rgb(var(--t-blue-900)); background: rgb(var(--b-blue-50)); }
+.as-split > [data-as-half="copy"] { border-color: rgb(var(--l-green-600)); color: rgb(var(--t-green-900)); background: rgb(var(--b-green-50)); }
 .as-split > [data-as-half].is-over { border-style: solid; box-shadow: 0 0 0 4px rgba(37, 99, 235, .25); }
 .as-split > [data-as-half="copy"].is-over { box-shadow: 0 0 0 4px rgba(22, 163, 74, .3); }
 /* 歸檔設定不插入落點預覽：經過的格子會變高，把要放的格子擠走（格子本身會變藍色表示可以放） */

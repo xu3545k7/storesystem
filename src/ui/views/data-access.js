@@ -181,7 +181,7 @@ export function dataAccessPeopleBody({ warehouses = [], workflows = [], users = 
         title="${esc(`${label}：${v ? why[v] : '看不到'}（點一下修改）`)}"
         class="group w-full min-h-[40px] rounded-lg hover:ring-2 hover:ring-blue-500 focus-visible:ring-4 focus-visible:ring-blue-300">
         ${v ? `<span class="inline-block min-w-[3.2rem] rounded-lg px-1.5 py-1 text-sm ${CELL[v][1]}">${CELL[v][0]}</span>`
-          : '<span class="text-slate-300 group-hover:hidden" aria-hidden="true">·</span><span class="hidden group-hover:inline text-blue-700 font-bold" aria-hidden="true">＋</span>'}
+          : '<span class="text-slate-400 group-hover:hidden" aria-hidden="true">·</span><span class="hidden group-hover:inline text-blue-700 font-bold" aria-hidden="true">＋</span>'}
       </button></td>`;
   const tdUnit = (gr, key, v, label) => `<td class="p-0.5 text-center bg-slate-50 border-t-2 border-slate-200">
       <button type="button" onclick="App.daUnitCell('${esc(gr.id)}', '${esc(key)}', this)" aria-label="${esc(`整個${gr.name}・${label}：${v ? CELL[v][0] : '沒有'}，點一下${v ? '修改' : '開給整個單位'}`)}"

@@ -34,7 +34,7 @@ export const UI = {
     [action, ...(actions || [])].filter(Boolean).forEach((a) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'shrink-0 min-h-[44px] px-3 rounded-lg bg-white/20 hover:bg-white/30 font-bold';
+      btn.className = 'shrink-0 min-h-[44px] px-3 rounded-lg border-2 border-current hover:bg-black/15 font-bold'; // 外框：文字直接在 toast 底色上，對比跟訊息一樣
       btn.textContent = a.label;
       btn.addEventListener('click', () => { remove(); a.onClick(); });
       el.appendChild(btn);
@@ -48,7 +48,7 @@ export const UI = {
       <div class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center anim-fade">
         <div class="absolute inset-0 bg-slate-900/60" data-close-modal></div>
         <div role="dialog" aria-modal="true" aria-label="${esc(label)}"
-             class="anim-pop relative bg-white w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl shadow-2xl">
+             class="anim-pop relative bg-white w-full ${wide === 'xl' ? 'sm:max-w-6xl' : wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl shadow-2xl">
           ${innerHtml}
         </div>
       </div>`;

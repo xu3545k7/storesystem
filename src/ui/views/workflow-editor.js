@@ -772,7 +772,7 @@ const blockCls = (bad) => `rounded-2xl border-2 ${bad ? 'border-amber-500 bg-amb
 export function onOffSwitch(on, onclick, label) {
   return `<button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}：${on ? '開啟中，按一下關閉' : '關閉中，按一下開啟'}" onclick="event.stopPropagation(); ${onclick}"
     class="shrink-0 inline-flex items-center gap-2 min-h-[44px] rounded-full border-2 pl-1 pr-3 font-bold ${on ? 'border-green-700 bg-green-50 text-green-800' : 'border-slate-400 bg-white text-slate-600 hover:border-slate-600'}">
-    <span aria-hidden="true" class="relative inline-block w-12 h-7 shrink-0 rounded-full transition-colors ${on ? 'bg-green-600' : 'bg-slate-300'}"><span class="absolute top-0.5 ${on ? 'left-[22px]' : 'left-0.5'} w-6 h-6 rounded-full bg-white shadow transition-all"></span></span>
+    <span aria-hidden="true" class="relative inline-block w-12 h-7 shrink-0 rounded-full transition-colors ${on ? 'bg-green-600' : 'bg-slate-300'}"><span class="absolute top-0.5 ${on ? 'left-[22px]' : 'left-0.5'} w-6 h-6 rounded-full bg-knob shadow transition-all"></span></span>
     ${on ? '開啟' : '關閉'}</button>`;
 }
 

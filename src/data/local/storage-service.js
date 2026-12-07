@@ -66,6 +66,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     assets: `${prefix}assets`,                   // assets + asset_history（財產與保管人）
     assetChecks: `${prefix}assetChecks`,         // asset_checks（盤點）
     assetCategories: `${prefix}assetCategories`, // asset_categories（財產類別，可以自己新增）
+    relations: `${prefix}relations`,             // relation_groups（🔗 資料關聯：哪些品項／財產是同一個東西）
     session: `${prefix}session`,                 // sessions（sessionStorage）
     upgrades: `${prefix}upgrades`,               // 已經做過的一次性升級（不在資料庫裡，部署時改用 migration）
   };
@@ -418,6 +419,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.assetChecks, seed.assetChecks);
       write(KEYS.assetCategories, seed.assetCategories);
       write(KEYS.settings, {});
+      write(KEYS.relations, { groups: [], dismissed: [] });
     },
 
     /**
@@ -436,6 +438,9 @@ export function createStorageService(prefix = 'wfproto.v9.') {
 
     /* ---------- 其他系統設定 ---------- */
     getSettings() { return read(KEYS.settings, {}); },
+    /** 🔗 資料關聯：{ groups: [{ id, kind, name, members }], dismissed: ['a|b'] } */
+    getRelations() { const v = read(KEYS.relations, {}); return { groups: Array.isArray(v.groups) ? v.groups : [], dismissed: Array.isArray(v.dismissed) ? v.dismissed : [] }; },
+    saveRelations(v) { write(KEYS.relations, v); },
     saveSettings(map) { write(KEYS.settings, map); },
 
     /* ---------- settings：系統用詞（只存改過的） ---------- */
@@ -744,6 +749,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
           permissionGrants: read(KEYS.permissionGrants, []),
           delegations: read(KEYS.delegations, []),
           assets: read(KEYS.assets, []), assetChecks: read(KEYS.assetChecks, []), assetCategories: read(KEYS.assetCategories, []),
+          relations: read(KEYS.relations, { groups: [], dismissed: [] }),
         },
       };
     },
@@ -784,6 +790,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.delegations, Array.isArray(t.delegations) ? t.delegations : []);
       write(KEYS.assets, Array.isArray(t.assets) ? t.assets : []);
       write(KEYS.assetChecks, Array.isArray(t.assetChecks) ? t.assetChecks : []);
+      write(KEYS.relations, t.relations && typeof t.relations === 'object' && !Array.isArray(t.relations) ? t.relations : { groups: [], dismissed: [] }); // 舊備份沒有
       if (Array.isArray(t.assetCategories)) write(KEYS.assetCategories, t.assetCategories);
       else { localStorage.removeItem(KEYS.assetCategories); write(KEYS.assetCategories, buildSeedData().assetCategories); }
       if (Array.isArray(t.warehouses)) write(KEYS.warehouses, t.warehouses);

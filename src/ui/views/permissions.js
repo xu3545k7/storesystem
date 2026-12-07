@@ -274,7 +274,7 @@ export function permPeopleBody({ rankPermissions = {}, org, users = [], grants =
       <button type="button" onclick="App.ppPerson('${esc(r.u.id)}', '${esc(p.key)}')" aria-label="${esc(`${r.u.name}・${p.short}：${why(c, p, r.u)}，點一下修改`)}"
         title="${esc(`${p.short}：${why(c, p, r.u)}（點一下修改）`)}"
         class="group w-full min-h-[40px] rounded-lg hover:ring-2 hover:ring-blue-500 focus-visible:ring-4 focus-visible:ring-blue-300">
-        ${c.v ? mark(c) : '<span class="text-slate-300 group-hover:hidden" aria-hidden="true">·</span><span class="hidden group-hover:inline text-blue-700 font-bold" aria-hidden="true">＋</span>'}
+        ${c.v ? mark(c) : '<span class="text-slate-400 group-hover:hidden" aria-hidden="true">·</span><span class="hidden group-hover:inline text-blue-700 font-bold" aria-hidden="true">＋</span>'}
       </button></td>`;
   // 🏢 整個單位那一列：格子直接改（跳出「開多久／收回」）
   const tdUnit = (gr, p, g) => `<td class="p-0.5 text-center bg-slate-50 border-t-2 border-slate-200">

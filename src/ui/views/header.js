@@ -6,6 +6,19 @@ const brand = (subtitle) => `
   <div class="font-extrabold text-lg sm:text-xl leading-tight truncate">🏥 <span class="sm:hidden">行政管理</span><span class="hidden sm:inline">行政管理系統</span></div>
   ${subtitle ? `<div class="hidden sm:block text-blue-100 text-sm">${esc(subtitle)}</div>` : ''}`;
 
+/**
+ * 🌙／☀️ 深色、淺色模式切換（登入前後都有）
+ *   圖示由 CSS 依 html.dark 切換（styles.css 的 .theme-ic-*），切換時不用重畫頁首；模式記在這台裝置（ui/theme.js）
+ */
+export const themeToggle = () => {
+  const dark = !!globalThis.Theme?.isDark();
+  return `<button type="button" onclick="App.toggleTheme()" data-theme-toggle role="switch" aria-checked="${dark}" aria-label="深色模式"
+    title="${dark ? '現在是深色模式，按一下換成淺色' : '現在是淺色模式，按一下換成深色'}"
+    class="topbar-btn w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">
+    <span class="theme-ic-dark" aria-hidden="true">🌙</span><span class="theme-ic-light" aria-hidden="true">☀️</span>
+  </button>`;
+};
+
 /** 手機下方的選單列：首頁、申請、紀錄、☰ 更多 */
 const MOBILE_MAIN = ['home', 'apply', 'history'];
 /** 紅色數字（待辦、需要補貨） */
@@ -40,7 +53,7 @@ function bottomNav(current, todoCount, moreBadge = 0) {
  * 手機「☰ 更多」：全部功能的大按鈕清單（紀錄、後台各大項）
  * @param {object} args 與 headerView 相同
  */
-export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], canAddWarehouse = false, warehouseId = '', assetNav = null, canReports = false }) {
+export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], canAddWarehouse = false, warehouseId = '', assetNav = null, canReports = false, canRelations = false }) {
   const current = view === 'workflow-edit' ? 'settings' : view;
   const go = (i) => (i.warehouseId ? `App.navTo('${i.view}', '${esc(i.warehouseId)}')` : `App.navTo('${i.view}')`);
   const on = (i) => i.view === current && (!i.warehouseId || i.warehouseId === warehouseId);
@@ -48,7 +61,7 @@ export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], 
     class="w-full text-left min-h-[56px] px-4 rounded-2xl border-2 text-lg font-bold ${on(i) ? 'border-blue-700 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white hover:bg-slate-50'}">${esc(i.label)}${countBadge(i.badge, i.badgeLabel)}</button>`;
   const groups = [
     { label: '📋 紀錄', sections: recordsMenu(canReports) },
-    ...visibleMenu(user, access, { warehouses, canAddWarehouse, assetNav }),
+    ...visibleMenu(user, access, { warehouses, canAddWarehouse, assetNav, canRelations }),
   ];
   return `
     <div class="p-4 space-y-4">
@@ -89,6 +102,8 @@ export const BACKOFFICE_MENU = [
     { title: '倉庫', items: [] }, // 由 visibleMenu 依看得到的倉庫填入
     { title: '資料', items: [
       { view: 'database', label: '🗄️ 資料庫', perm: 'data.manage' },
+      { view: 'relations', label: '🔗 資料關聯・總表', perm: '@relations' }, // 看得到倉庫或財產就有
+      { view: 'storage', label: '💽 存放位置（NAS）', perm: 'storage.manage' },
     ] },
   ] },
   { id: 'asset', label: '🏷️ 財產', sections: [
@@ -133,8 +148,8 @@ const menuViewOf = (view) => (view === 'workflow-edit' ? 'settings' : view);
  * @param {{ warehouses?: {id, name, icon}[], canAddWarehouse?: boolean }} ctx
  *   warehouses：看得到的倉庫（每個倉庫一個項目）；沒有倉庫但能新增倉庫時，顯示一個「📦 庫存」
  */
-export function visibleMenu(user, access, { warehouses = [], canAddWarehouse = false, assetNav = null } = {}) {
-  const allowed = (i) => [].concat(i.perm).some((p) => access.can(user, p));
+export function visibleMenu(user, access, { warehouses = [], canAddWarehouse = false, assetNav = null, canRelations = false } = {}) {
+  const allowed = (i) => (i.perm === '@relations' ? canRelations : [].concat(i.perm).some((p) => access.can(user, p)));
   const warehouseItems = warehouses.length
     ? warehouses.map((w) => {
       const badge = w.canManage ? w.restockCount || 0 : 0;
@@ -153,12 +168,15 @@ export function visibleMenu(user, access, { warehouses = [], canAddWarehouse = f
 
 export function headerView({
   user = null, access = null, view = 'home', todoCount = 0, unread = 0, subtitle = '', navOpen = null,
-  warehouses = [], canAddWarehouse = false, warehouseId = '', assetNav = null, canReports = false,
+  warehouses = [], canAddWarehouse = false, warehouseId = '', assetNav = null, canReports = false, canRelations = false,
 } = {}) {
   if (!user) {
     return `
-      <div class="bg-blue-900 text-white shadow-md">
-        <div class="max-w-5xl mx-auto px-4 py-3">${brand(subtitle)}</div>
+      <div class="app-topbar text-white">
+        <div class="max-w-5xl mx-auto px-4 py-2.5 flex items-center gap-3">
+          <div class="flex-1 min-w-0">${brand(subtitle)}</div>
+          ${themeToggle()}
+        </div>
       </div>`;
   }
 
@@ -215,21 +233,22 @@ export function headerView({
 
   const recordsDrop = dropdown('records', '📋 紀錄', recordsMenu(canReports), { align: 'left' });
   // 後台：每個大項各自一個下拉，整組靠右
-  const backOffice = visibleMenu(user, access, { warehouses, canAddWarehouse, assetNav })
+  const backOffice = visibleMenu(user, access, { warehouses, canAddWarehouse, assetNav, canRelations })
     .map((top) => dropdown(top.id, top.label, top.sections))
     .join('');
 
   return `
-    <div class="bg-blue-900 text-white shadow-md">
-      <div class="max-w-5xl mx-auto px-4 py-2.5 flex items-center gap-3">
+    <div class="app-topbar text-white">
+      <div class="max-w-5xl mx-auto px-4 py-2.5 flex items-center gap-2 sm:gap-3">
         <div class="flex-1 min-w-0">${brand(subtitle)}</div>
+        ${themeToggle()}
         <button onclick="App.openNotifications()" aria-label="通知中心，${unread} 則未讀"
-          class="relative w-12 h-12 shrink-0 rounded-full bg-blue-800 hover:bg-blue-700 text-2xl flex items-center justify-center">
-          🔔${unread ? `<span class="absolute -top-0.5 -right-0.5 min-w-[24px] h-6 rounded-full bg-red-600 border-2 border-blue-900 text-sm font-bold flex items-center justify-center px-1">${unread}</span>` : ''}
+          class="topbar-btn relative w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">
+          🔔${unread ? `<span class="topbar-badge absolute -top-0.5 -right-0.5 min-w-[24px] h-6 rounded-full bg-red-600 border-2 text-sm font-bold flex items-center justify-center px-1">${unread}</span>` : ''}
         </button>
         <button onclick="App.openAccountMenu()" aria-label="我的帳號：${esc(user.name)}"
-          class="flex items-center gap-2 shrink-0 min-h-[48px] rounded-full pl-1 pr-3 hover:bg-blue-800">
-          <span class="w-11 h-11 rounded-full bg-white text-blue-900 font-extrabold text-lg flex items-center justify-center" aria-hidden="true">${esc(user.avatar)}</span>
+          class="flex items-center gap-2 shrink-0 min-h-[48px] rounded-full pl-1 pr-3 topbar-hover">
+          <span class="topbar-avatar w-11 h-11 rounded-full font-extrabold text-lg flex items-center justify-center" aria-hidden="true">${esc(user.avatar)}</span>
           <span class="hidden sm:block text-left leading-tight">
             <span class="block font-bold">${esc(user.name)}</span>
             <span class="block text-blue-100 text-sm">${esc(titleLabel(user))}</span>

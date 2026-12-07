@@ -15,6 +15,8 @@ import { bridge } from './shims.mjs';
 import { createLocalDataSource } from '../src/data/local/local-data-source.js';
 import { createPasswordHasher, isHashed } from '../src/shared/password.js';
 import { AppError } from '../src/shared/errors.js';
+import { archiveFileHtml, archiveFileVersion, archiveRegisterXlsx, recordRegisterXlsx, wantsFile, wantsRecordFile } from '../src/core/archive-file.js';
+import { archiveFilePath, recordFilePath, dayRegisterName } from '../src/domain/archives.js';
 
 const PREFIX = 'srv.';
 const ITERATIONS = 600000; // OWASP 2023 對 PBKDF2-HMAC-SHA256 的建議
@@ -239,7 +241,16 @@ const ROUTES = [
   ['POST', '/admin/restore', (p, qs, b) => ds.data.restore(b)],
   ['POST', '/admin/notifications/purge', (p, qs, b) => ds.data.purgeNotifications(b)],
 
+  ['GET', '/relations', () => ds.relations.overview()],
+  ['POST', '/relations', (p, qs, b) => ds.relations.save(b)],
+  ['POST', '/relations/dismiss', (p, qs, b) => ds.relations.dismiss(b)],
+  ['DELETE', '/relations/:id', (p) => ds.relations.remove(p.id)],
+
   ['POST', '/system/reset', () => ds.system.reset()],
+  // 💽 存放位置：資料夾、空間、搬移由 server.py 處理（這裡只管權限和設定）
+  ['GET', '/system/storage', () => ds.system.storage()],
+  ['GET', '/system/storage/allowed', () => ds.system.storageAllowed()],
+  ['PUT', '/system/archive-files', (p, qs, b) => ds.system.setArchiveFiles(b)],
 ].map(([method, pattern, fn]) => {
   const names = [];
   const re = new RegExp(`^${pattern.replace(/:([a-zA-Z]+)/g, (m, n) => { names.push(n); return '([^/]+)'; })}$`);
@@ -280,13 +291,79 @@ function settle(value) {
   return out;
 }
 
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function base64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < bytes.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? B64[n & 63] : '=');
+  }
+  return out;
+}
+
+const ARCHIVE_BATCH = 100;
+const readKey = (k, fallback) => { try { const v = bridge.raw(`${PREFIX}${k}`); return v ? JSON.parse(v) : fallback; } catch { return fallback; } };
+
+/**
+ * 要存成檔案的有兩種：a:<單號> 電子歸檔、r:<單號> 申請紀錄；都依日期分資料夾（<…>/<年>/<YYYY-MM-DD>/）
+ * { have: { 鍵: { rel, ver } }, register: bool, days: [日期資料夾…] } →
+ * { on, folder, total, counts, keep: [鍵…], files: [{ id, rel, ver, html }], more,
+ *   register?: base64 .xlsx（最上層的歸檔清冊）, days?: [{ rel, data: base64 | null（那天已經沒有單） }] }
+ */
+function fileEntries() {
+  const records = readKey('records', []);
+  const out = [];
+  records.forEach((r) => {
+    if (wantsFile(r)) out.push({ key: `a:${r.id}`, kind: 'a', rec: r, path: archiveFilePath(r) });
+    if (wantsRecordFile(r)) out.push({ key: `r:${r.id}`, kind: 'r', rec: r, path: recordFilePath(r) });
+  });
+  return out;
+}
+
+function archiveFiles(msg) {
+  const cfg = readKey('settings', {}).archiveFiles || {};
+  if (!cfg.on || !cfg.folder) return { on: false, folder: String(cfg.folder || '') };
+  const list = fileEntries();
+  const counts = { archive: list.filter((e) => e.kind === 'a').length, records: list.filter((e) => e.kind === 'r').length };
+  if (msg.peek) return { on: true, folder: cfg.folder, total: list.length, counts };
+  const have = msg.have && typeof msg.have === 'object' ? msg.have : {};
+  const files = []; let more = false;
+  const vers = new Map();
+  for (const e of list) {
+    if (!vers.has(e.rec)) vers.set(e.rec, archiveFileVersion(e.rec));
+    const ver = vers.get(e.rec);
+    if (have[e.key]?.ver === ver && have[e.key]?.rel === e.path.rel) continue;
+    if (files.length >= ARCHIVE_BATCH) { more = true; break; }
+    files.push({ id: e.key, rel: e.path.rel, ver, html: archiveFileHtml(e.rec) });
+  }
+  const out = { on: true, folder: cfg.folder, total: list.length, counts, keep: list.map((e) => e.key), files, more };
+  if (more) return out;
+  if (msg.register) out.register = base64(archiveRegisterXlsx(list.filter((e) => e.kind === 'a').map((e) => e.rec)));
+  if (Array.isArray(msg.days) && msg.days.length) {
+    const byDir = new Map();
+    list.forEach((e) => { const d = e.path.dir.join('/'); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(e); });
+    out.days = msg.days.map(String).map((dir) => {
+      const day = dir.split('/').pop();
+      const rel = `${dir}/${dayRegisterName(day)}`;
+      const es = byDir.get(dir) || [];
+      if (!es.length) return { rel, data: null };
+      const recs = es.map((e) => e.rec);
+      const xlsx = es[0].kind === 'a'
+        ? archiveRegisterXlsx(recs, new Date(), `歸檔清冊 ${day}・${es[0].rec.archive.targetName || ''}`)
+        : recordRegisterXlsx(recs, new Date(), `申請紀錄清冊 ${day}`);
+      return { rel, data: base64(xlsx) };
+    });
+  }
+  return out;
+}
+
 const errorBody = (e) => ({ error: { code: e.code || 'ERROR', message: e.message, details: e.details ?? null } });
 
 async function handle(msg) {
   if (msg.op === 'load') {
     setEntropy(msg.entropy);
     bridge.load(msg.data || {});
-    ds = createLocalDataSource({ prefix: PREFIX, passwords: hasher, random });
+    ds = createLocalDataSource({ prefix: PREFIX, passwords: hasher, random, server: true });
     const hashed = hashPlainPasswords();
     hasher.burn(''); // 先算好「帳號不存在」時比對用的雜湊，第一次登入失敗才不會比較慢
     const purged = ds._sweepTrash(); // 已刪除超過保留天數的：永久刪除
@@ -300,6 +377,8 @@ async function handle(msg) {
     bridge.endRequest();
     return { ok: true, purged, changes: bridge.takeChanges() };
   }
+  // 💽 歸檔與申請紀錄存成檔案：伺服器帶「資料夾裡已經有的版本」來，這裡回傳要新寫／重寫的檔案（一次最多 BATCH 份）
+  if (msg.op === 'archive-files') return archiveFiles(msg);
   if (msg.op !== 'call') return { status: 400, body: errorBody({ code: 'BAD_REQUEST', message: 'unknown op' }) };
   setEntropy(msg.entropy);
   const method = String(msg.method || 'GET').toUpperCase();

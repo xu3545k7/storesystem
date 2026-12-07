@@ -251,8 +251,21 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       purgeNotifications: (opts = {}) => http.post('/admin/notifications/purge', opts),
     },
 
+    relations: {
+      overview: () => http.get('/relations'),
+      save: (g) => http.post('/relations', g),
+      remove: (id) => http.del(`/relations/${enc(id)}`),
+      dismiss: (o) => http.post('/relations/dismiss', o),
+    },
+
     system: {
       reset: () => http.post('/system/reset'),
+      storage: () => http.get('/system/storage'),
+      setArchiveFiles: (o) => http.put('/system/archive-files', o),
+      browseFolders: (path = '') => http.get(`/system/storage/browse${toQueryString({ path })}`),
+      createFolder: (path, name) => http.post('/system/storage/folder', { path, name }),
+      moveData: (o) => http.post('/system/storage/move', o),
+      setBackupFolder: (folder) => http.put('/system/storage/backups', { folder }),
     },
   };
 }
