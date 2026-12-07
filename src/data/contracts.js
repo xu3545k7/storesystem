@@ -400,7 +400,8 @@ export const DATA_SOURCE_CONTRACT = {
   grants: ['list', 'forUser', 'create', 'revoke'],
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'purgeNotifications'],
-  system: ['reset'],
+  relations: ['overview', 'save', 'remove', 'dismiss'],
+  system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],
 };
 
 /**

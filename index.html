@@ -13,10 +13,12 @@
 <link rel="icon" type="image/png" href="src/ui/icons/icon-192.png">
 <link rel="apple-touch-icon" href="src/ui/icons/apple-touch-icon.png">
 <script src="https://cdn.tailwindcss.com"></script>
+<!-- 淺色／深色模式：顏色 class 改用 CSS 變數（要在 Tailwind 之後、畫面出現之前） -->
+<script src="src/ui/theme.js"></script>
 <link rel="stylesheet" href="src/ui/styles.css">
 <script type="module" src="src/main.js"></script>
 </head>
-<body class="bg-slate-100 text-slate-900 min-h-screen">
+<body class="text-slate-900 min-h-screen">
 
 <header id="app-header" class="sticky top-0 z-30"></header>
 <main id="app-main" class="max-w-5xl mx-auto px-4 pt-5 pb-24">

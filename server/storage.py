@@ -183,11 +183,12 @@ def _fsync_dir(folder):
         os.close(fd)
 
 
-def write_atomic(path, payload, sync=True):
-    """先寫暫存檔、寫到磁碟、確認大小，再換掉原本的：中途當機或斷線，原本的檔案還是完整的"""
+def write_atomic(path, payload, sync=True, mode=0o600):
+    """先寫暫存檔、寫到磁碟、確認大小，再換掉原本的：中途當機或斷線，原本的檔案還是完整的
+    mode：資料檔只有自己讀得到（0o600）；電子歸檔檔案給同事從 NAS 打開（0o644）"""
     tmp = f'{path}.{os.getpid()}.tmp'
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BIN, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BIN, mode)
         with os.fdopen(fd, 'wb') as f:
             f.write(payload)
             f.flush()

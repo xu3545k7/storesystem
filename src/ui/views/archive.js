@@ -1,7 +1,8 @@
 /** 🗄️ 歸檔查詢：檔案櫃（歸檔目標 → 年度）＋ 歸檔清冊 */
 import { esc } from '../../shared/html.js';
 import { fmtDate, fmtTime } from '../../shared/time.js';
-import { isExpired, retentionLabel, archivePlace, kindOf, ARCHIVE_KINDS } from '../../domain/archives.js';
+import { isExpired, retentionLabel, archivePlace, kindOf, ARCHIVE_KINDS, wantsFile, archiveFilePath } from '../../domain/archives.js';
+import { jumpLink } from './links.js';
 import { flowOf, summaryOf } from '../../domain/workflows.js';
 import { pager } from './history.js';
 
@@ -62,8 +63,7 @@ export function archiveView({ index, state, canSetup = false }) {
               </label>
             </div>
             <div class="flex flex-wrap gap-2 mt-2">
-              <button onclick="App.arcExport()" class="${BTN} border-green-700 text-green-800 hover:bg-green-50">⬇ 匯出清冊 CSV</button>
-              <button onclick="App.arcPrint()" class="${BTN} border-slate-400 hover:bg-slate-100">🖨️ 列印清冊</button>
+              <button onclick="App.arcPreview()" class="${BTN} border-green-700 text-green-800 hover:bg-green-50">👀 預覽清冊<span class="text-sm font-normal">（再下載 Excel／列印）</span></button>
             </div>
           </div>
           <div id="arc-results" aria-live="polite"></div>
@@ -75,9 +75,27 @@ export function archiveView({ index, state, canSetup = false }) {
 const statusText = (r) => (r.status === 'REJECTED' ? '已駁回' : '已結案');
 
 /** 清冊（分頁） */
-export function archiveResults(result) {
+/** 💾 電子檔存在哪（💽 存放位置打開「電子歸檔存成檔案」才有） */
+function filesBanner(af, canStorage) {
+  if (!af?.folder) return '';
+  return `
+    <div class="mb-3 rounded-2xl border-2 ${af.error ? 'border-amber-500 bg-amber-50' : 'border-green-600 bg-green-50'} p-3 flex flex-wrap items-center gap-2">
+      <p class="flex-1 min-w-[220px]"><b>💾 電子歸檔的檔案放在</b> <span class="font-mono break-all">${esc(af.folder)}</span>
+        <span class="block text-sm text-slate-700">${af.error ? `⚠ ${esc(af.error)}${af.pending ? `（還有 ${af.pending} 張沒寫進去，連上後自動補）` : ''}` : '一張單一個 .html，另有「歸檔清冊.xlsx」；按「📋 路徑」複製某一張的位置'}</span></p>
+      <button type="button" onclick="App.copyText(${esc(JSON.stringify(af.folder))})" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-100">📋 複製資料夾路徑</button>
+      ${canStorage ? jumpLink('⚙️ 存放位置', "App.jumpTo('storage')") : ''}
+    </div>`;
+}
+const filePath = (af, r) => (af?.folder && wantsFile(r) ? `${af.folder}${af.sep || '/'}${archiveFilePath(r).rel.split('/').join(af.sep || '/')}` : '');
+const fileBtn = (af, r) => {
+  const p = filePath(af, r);
+  return p ? `<button type="button" onclick="event.stopPropagation(); App.copyText(${esc(JSON.stringify(p))})" title="${esc(p)}" aria-label="複製 ${esc(r.archive.archiveNo)} 的檔案路徑" class="${BTN} border-green-700 text-green-900 hover:bg-green-50 whitespace-nowrap">📋 路徑</button>` : '';
+};
+
+export function archiveResults(result, { canStorage = false } = {}) {
   const { items, total, page, pages } = result;
-  const head = `<p class="text-lg font-semibold mb-2">共 ${total} 件${pages > 1 ? `・第 ${page} / ${pages} 頁` : ''}</p>`;
+  const af = result.archiveFiles;
+  const head = `${filesBanner(af, canStorage)}<p class="text-lg font-semibold mb-2">共 ${total} 件${pages > 1 ? `・第 ${page} / ${pages} 頁` : ''}</p>`;
   if (!items.length) return `${head}<div class="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-8 text-center text-slate-600 text-lg">這一格沒有符合的歸檔</div>`;
   return `${head}
     <div data-keep-scroll="archive-table" class="hidden md:block bg-white rounded-2xl border-2 border-slate-200 overflow-x-auto">
@@ -95,7 +113,7 @@ export function archiveResults(result) {
               <td class="p-3 whitespace-nowrap">${esc(r.applicantName)}${r.unitName ? `<span class="block text-sm text-slate-600">${esc(r.unitName)}</span>` : ''}</td>
               <td class="p-3 whitespace-nowrap">${esc(fmtDate(r.archive.archivedAt))}</td>
               <td class="p-3 whitespace-nowrap ${expired ? 'text-red-700 font-bold' : ''}">${r.archive.retainUntil ? esc(fmtDate(r.archive.retainUntil)) : '永久'}${expired ? '<span class="block text-sm">已逾期</span>' : ''}</td>
-              <td class="p-3"><button onclick="App.openDetail('${esc(r.id)}')" class="${BTN} border-slate-400 hover:bg-white whitespace-nowrap">查看</button></td>
+              <td class="p-3"><div class="flex gap-2 justify-end"><button onclick="App.openDetail('${esc(r.id)}')" class="${BTN} border-slate-400 hover:bg-white whitespace-nowrap">查看</button>${fileBtn(af, r)}</div></td>
             </tr>`;
           }).join('')}
         </tbody>
@@ -105,12 +123,15 @@ export function archiveResults(result) {
       ${items.map((r) => {
         const expired = isExpired(r.archive);
         return `<li>
-          <button onclick="App.openDetail('${esc(r.id)}')" class="w-full text-left rounded-2xl border-2 p-4 ${expired ? 'border-red-300 bg-red-50' : 'border-slate-200 bg-white hover:border-blue-600'}">
+          <div class="rounded-2xl border-2 ${expired ? 'border-red-300 bg-red-50' : 'border-slate-200 bg-white hover:border-blue-600'}">
+          <button onclick="App.openDetail('${esc(r.id)}')" class="w-full text-left p-4">
             <span class="block font-mono font-extrabold">${esc(r.archive.archiveNo)}</span>
             <span class="block">${esc(flowOf(r).icon)} ${esc(flowOf(r).name)}・<span class="font-mono text-sm">${esc(r.id)}</span>${r.status === 'REJECTED' ? '（駁回）' : ''}</span>
             <span class="block font-semibold break-words">${esc(summaryOf(r))}</span>
             <span class="block text-slate-700">${esc(r.applicantName)}・歸檔 ${esc(fmtDate(r.archive.archivedAt))}・保存至 ${r.archive.retainUntil ? esc(fmtDate(r.archive.retainUntil)) : '永久'}${expired ? '（已逾期）' : ''}</span>
           </button>
+          ${fileBtn(af, r) ? `<div class="px-4 pb-3 -mt-1">${fileBtn(af, r)}</div>` : ''}
+          </div>
         </li>`;
       }).join('')}
     </ul>

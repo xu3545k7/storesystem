@@ -57,6 +57,7 @@ export function archiveSetupView(p) {
         <h2 class="flex-1 min-w-[10rem] text-xl font-extrabold">🗄️ 歸檔設定</h2>
         <div class="inline-flex rounded-xl border-2 border-slate-800 overflow-hidden" role="group" aria-label="顯示方式">${seg('board', '🧩 拖曳')}${seg('list', '📋 清單')}</div>
         <button type="button" onclick="App.navTo('archive')" class="min-h-[44px] px-3 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50 whitespace-nowrap">🗂️ 歸檔查詢 <span aria-hidden="true">↗</span></button>
+        ${p.canStorage ? `<button type="button" onclick="App.jumpTo('storage')" class="min-h-[44px] px-3 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50 whitespace-nowrap">💽 電子檔存放位置 <span aria-hidden="true">↗</span></button>` : ''}
       </div>
       <p class="text-slate-700">${mode === 'list'
         ? '每個申請業務辦完後歸到哪裡、要不要印紙本。改「辦完歸到」馬上生效（之後辦完的單）。<button type="button" onclick="App.asMode(\'board\')" class="ml-1 font-bold text-blue-800 underline">要用拖的：切到「🧩 拖曳」</button>'

@@ -60,6 +60,10 @@ import { purgeAtOf, TRASH_DEFAULT_DAYS } from '../domain/trash.js';
 import { setTrashContext, trashView, TRASH_KINDS } from './views/trash.js';
 import { detailDrawer } from './views/detail.js';
 import { historyView, historyResults, buildCsv, toCsv } from './views/history.js';
+import { storageView, folderPicker } from './views/storage.js';
+import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIELDS, DEFAULT_FIELDS } from './views/relations.js';
+import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
+import { notifyCategory } from '../domain/notifications.js';
 import { databaseView, browseView, archiveTargetModal, archiveLocRow, amendModal, jsonModal, DB_TABLES, cellText } from './views/database.js';
 import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN } from './views/workflow-editor.js';
 import { templateSidebar, templateModal, templatePanelBody, saveTemplateForm, editTemplateForm, flowPickForm } from './views/workflow-templates.js';
@@ -70,9 +74,17 @@ import { assetsView, assetCategoryModal, assetFormModal, assetTransferModal, ass
 import { accountMenu, notificationsPanel } from './views/panels.js';
 import { auditView } from './views/audit.js';
 import { reportsView, reportRange, reportSheets, restockModal } from './views/reports.js';
-import { tablesOds, tablesCsv } from '../core/table-file.js';
+import { tablesOds, tablesCsv, tablesXlsx } from '../core/table-file.js';
+import { previewModal, previewTable, printSheet } from './views/preview.js';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const BOM = '\uFEFF'; // CSV 開頭加 BOM：Excel 開啟中文不亂碼
+/** 拖曳經過可以放的格子：變藍（搬過來）或變綠（複製）；用主題的 CSS 變數，深色模式自動對應（ui/theme.js） */
+const DROP_HI = {
+  move: { background: 'rgb(var(--b-blue-50))', borderColor: 'rgb(var(--l-blue-600))' },
+  copy: { background: 'rgb(var(--b-green-50))', borderColor: 'rgb(var(--l-green-600))' },
+};
 const emptyFilters = () => ({
   wf: '', status: '', kw: '', person: '', from: '', to: '', range: '', archive: '', quota: '', unitId: '',
   sort: 'newest', page: 1, fields: {},
@@ -333,11 +345,14 @@ export function createApp(ds, config) {
         org: can('unit.manage') || can('permission.grant') || can('delegation.manage'), // 只有「臨時開權限」「設定職務代理人」：組織圖只看、點人名設定
         inventory: this.warehouses.some((w) => w.canView) || can('warehouse.manage') || can('location.manage'),
         terms: can('settings.manage'),
+        storage: can('storage.manage'),
+        relations: false, // 下面算：看得到倉庫或財產
         // 🏷️ 財產：有權限看全部、自己有保管或等接收的、單位主管
         assets: (() => { const a = this.assetSummary || {}; return !!(a.canViewAll || a.canManage || a.canCategories || a.mine || a.receive || a.supervisor); })(),
         'data-access': can('access.manage'),
         permissions: can('user.manage') || can('unit.manage') || can('access.manage'),
       };
+      allowed.relations = allowed.inventory || allowed.assets;
       this._allowed = allowed; // 「前往…」之前先確認看得到那一頁
       if (!allowed[this.state.view]) this.state.view = can('workflow.manage') && this.state.view === 'workflow-edit' ? 'settings' : 'home';
 
@@ -348,7 +363,7 @@ export function createApp(ds, config) {
       this._headerArgs = {
         user, access: this.access, view: this.state.view, todoCount: todo.length + toFix.length,
         unread: notifications.filter((n) => !n.read).length, subtitle: this.subtitle(),
-        warehouses: this.warehouses.filter((w) => w.canView), canAddWarehouse: can('warehouse.manage'), canReports: allowed.reports,
+        warehouses: this.warehouses.filter((w) => w.canView), canAddWarehouse: can('warehouse.manage'), canReports: allowed.reports, canRelations: allowed.relations,
         assetNav: allowed.assets ? {
           show: true,
           label: this.assetSummary.canViewAll || this.assetSummary.canManage ? '🏷️ 財產清冊'
@@ -501,6 +516,12 @@ export function createApp(ds, config) {
         case 'trash':
           await this.renderTrash();
           break;
+        case 'relations':
+          if (!(live && (this._relDrag || UI.isModalOpen() || document.activeElement?.id === 'rel-q'))) await this.renderRelations();
+          break;
+        case 'storage':
+          if (!(live && UI.isModalOpen() && $('#folder-picker'))) await this.renderStorage();
+          break;
         case 'audit':
           if (!(live && document.activeElement?.id === 'au-q')) await this.renderAudit({ live }); // 正在打字搜尋時不重畫
           break;
@@ -620,6 +641,7 @@ export function createApp(ds, config) {
       }
       if (view === 'inventory' && warehouseId) this.state.inv = { ...emptyInv(), warehouseId, tab: tab || 'stock' };
       if (view === 'history' && wf) this.state.filters = { ...emptyFilters(), wf };
+      if (view === 'relations' && tab) this.state.rel = { ...(this.state.rel || { mode: localStorage.getItem('wfproto.relMode') === 'list' ? 'list' : 'graph', q: '' }), tab, sel: [] };
       if (UI.isModalOpen()) UI.closeModal();
       if (this.state.openRecordId) this.closeDetail();
       this.navOpen = null;
@@ -901,7 +923,20 @@ export function createApp(ds, config) {
         session: this.session,
         startable: this.workflows.filter((w) => this.access.canStart(user, w.id)),
         notify: { sound: this.notifier.prefs.sound, desktop: this.notifier.desktopStatus() },
+        theme: window.Theme?.get() || 'system',
       }), { label: '我的帳號' });
+    },
+
+    /* ================= 🎨 外觀（淺色／深色，見 ui/theme.js） ================= */
+    /** 頁首的 🌙／☀️ */
+    toggleTheme() {
+      window.Theme?.toggle();
+      UI.toast(window.Theme?.isDark() ? '🌙 已換成深色模式' : '☀️ 已換成淺色模式');
+    },
+    /** 我的帳號 → 🎨 外觀 */
+    setTheme(mode) {
+      window.Theme?.set(mode);
+      if (UI.isModalOpen() && this._headerArgs) this.openAccountMenu();
     },
 
     async resetData() {
@@ -1345,8 +1380,16 @@ export function createApp(ds, config) {
     async openNotifications() {
       await this.run(async () => {
         const list = await ds.notifications.list();
-        UI.openModal(notificationsPanel(list), { label: '通知中心' });
+        this._notifList = list;
+        UI.openModal(notificationsPanel(list, this._notifCat || ''), { label: '通知中心' });
       });
+    },
+
+    /** 🔔 只看某一類（'' = 全部）；記住，下次打開還是這一類 */
+    notifCat(cat) {
+      this._notifCat = cat;
+      const box = $('#modal-root [role=dialog]');
+      if (box && this._notifList) { box.innerHTML = notificationsPanel(this._notifList, cat); box.scrollTop = 0; }
     },
 
     /** 點通知：打開單據；沒有單據但有連結（例如補貨請求）就前往那個頁面 */
@@ -1361,9 +1404,11 @@ export function createApp(ds, config) {
       });
     },
 
-    async markAllRead() {
+    /** 全部已讀；在某一類裡＝只有這一類 */
+    async markAllRead(cat = '') {
       await this.run(async () => {
-        await ds.notifications.markRead();
+        if (cat && this._notifList) await ds.notifications.markRead(this._notifList.filter((n) => !n.read && notifyCategory(n) === cat).map((n) => n.id));
+        else await ds.notifications.markRead();
         await this._render();
         await this.openNotifications();
       });
@@ -2594,7 +2639,7 @@ export function createApp(ds, config) {
       const result = await ds.records.search(this.arcQuery());
       const box = $('#arc-results');
       if (seq !== this._arcSeq || !box) return;
-      box.innerHTML = archiveResults(result);
+      box.innerHTML = archiveResults(result, { canStorage: !!this._allowed?.storage });
     },
 
     /** 點櫃子 / 年度 */
@@ -2632,24 +2677,45 @@ export function createApp(ds, config) {
       return { items, title, location: shelf ? placesOf(shelf).join('、') : '' };
     },
 
+    /** 清冊的欄位與內容（預覽、Excel 共用） */
+    _arcSheet({ items, title, location }) {
+      return {
+        title: `歸檔清冊：${title}`, sub: `${location ? `存放位置：${location}・` : ''}共 ${items.length} 件・先看看，再下載 Excel 或列印`,
+        name: '歸檔清冊',
+        headers: ['歸檔編號', '歸檔目標', '存放位置', '單號', '業務', '內容', '申請人', '單位', '歸檔時間', '保存至', '狀態'],
+        widths: ['3.4cm', '3cm', '3.4cm', '3.6cm', '3cm', '6cm', '2.4cm', '2.4cm', '3.4cm', '2.4cm', '1.8cm'],
+        rows: items.map((r) => [r.archive.archiveNo, r.archive.targetName, r.archive.location || location, r.id, r.snapshot.name,
+          summaryOf(r), r.applicantName, r.unitName || '', fmtTime(r.archive.archivedAt),
+          r.archive.retainUntil ? fmtTime(r.archive.retainUntil).slice(0, 10) : '永久', r.status === 'REJECTED' ? '已駁回' : '已結案']),
+      };
+    },
+
+    /** 👀 預覽清冊：先看，按「下載 Excel」或「列印」才做 */
+    async arcPreview() {
+      await this.run(async () => {
+        const all = await this.arcAll();
+        if (!all.items.length) { UI.toast('這一格沒有歸檔', 'warn'); return; }
+        this._arcPrev = all;
+        UI.openModal(previewModal({ sheet: this._arcSheet(all), onExcel: 'App.arcExport()', onPrint: 'App.arcPrint()' }), { label: '預覽歸檔清冊', wide: 'xl' });
+      });
+    },
+
     async arcExport() {
       await this.run(async () => {
-        const { items, title, location } = await this.arcAll();
-        if (!items.length) { UI.toast('沒有可匯出的歸檔', 'warn'); return; }
-        const rows = [['歸檔編號', '歸檔目標', '存放位置', '單號', '業務', '內容', '申請人', '單位', '歸檔時間', '保存至', '狀態'],
-          ...items.map((r) => [r.archive.archiveNo, r.archive.targetName, r.archive.location || location, r.id, r.snapshot.name,
-            summaryOf(r), r.applicantName, r.unitName || '', fmtTime(r.archive.archivedAt),
-            r.archive.retainUntil ? fmtTime(r.archive.retainUntil).slice(0, 10) : '永久', r.status === 'REJECTED' ? '已駁回' : '已結案'])];
-        const safe = title.replace(/[\\/:*?"<>|（）・\s]+/g, '_');
-        UI.download(`歸檔清冊_${safe}_${ymd(nowISO())}.csv`, new Blob([BOM + toCsv(rows)], { type: 'text/csv;charset=utf-8;' }));
-        UI.toast(`⬇ 已匯出 ${items.length} 件`, 'success');
+        const all = this._arcPrev || await this.arcAll();
+        if (!all.items.length) { UI.toast('沒有可匯出的歸檔', 'warn'); return; }
+        const sheet = this._arcSheet(all);
+        const safe = all.title.replace(/[\\/:*?"<>|（）・\s]+/g, '_');
+        UI.download(`歸檔清冊_${safe}_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([sheet])], { type: XLSX_MIME }));
+        UI.toast(`⬇ 已下載 ${all.items.length} 件（Excel）`, 'success');
       });
     },
 
     async arcPrint() {
       await this.run(async () => {
-        const { items, title, location } = await this.arcAll();
+        const { items, title, location } = this._arcPrev || await this.arcAll();
         if (!items.length) { UI.toast('沒有可列印的歸檔', 'warn'); return; }
+        UI.closeModal();
         $('#print-area').innerHTML = printRegister(items, { title, location, printedBy: displayName(this.user()) });
         document.body.classList.add('printing');
         const done = () => {
@@ -3901,7 +3967,7 @@ export function createApp(ds, config) {
       ev.preventDefault();
       ev.dataTransfer.dropEffect = 'move';
       this._locUnmark();
-      Object.assign(ev.currentTarget.style, { background: '#eff6ff', borderColor: '#2563eb' });
+      Object.assign(ev.currentTarget.style, DROP_HI.move);
     },
     locDragLeave(ev) {
       if (!ev.currentTarget.contains(ev.relatedTarget)) Object.assign(ev.currentTarget.style, { background: '', borderColor: '' });
@@ -3982,7 +4048,7 @@ export function createApp(ds, config) {
         sel: { kind: '', ids: [] }, editing: '', q: '', place: '',
         // 🧩 拖曳（預設）／📋 清單，記住上次的選擇（換新的 key：之前預設是清單，大家先回到拖曳）
         mode: localStorage.getItem('wfproto.archiveView') === 'list' ? 'list' : 'board',
-        ...(this._as || {}), drag: live ? this._as?.drag || null : null, board,
+        ...(this._as || {}), drag: live ? this._as?.drag || null : null, board, canStorage: !!this._allowed?.storage,
       };
       if (live && $('#as-body')) {
         const y = window.scrollY;
@@ -4129,7 +4195,7 @@ export function createApp(ds, config) {
       const copy = kind === 'at' && (ev.altKey || ev.ctrlKey); // ⌥ Option／Ctrl＝複製
       ev.dataTransfer.dropEffect = copy ? 'copy' : 'move';
       this._asUnmark();
-      Object.assign(ev.currentTarget.style, copy ? { background: '#f0fdf4', borderColor: '#16a34a' } : { background: '#eff6ff', borderColor: '#2563eb' });
+      Object.assign(ev.currentTarget.style, copy ? DROP_HI.copy : DROP_HI.move);
     },
     /** 業務拖到歸檔目標上 */
     asWfOver(ev) { this._asOver(ev, 'wf'); },
@@ -4772,7 +4838,8 @@ export function createApp(ds, config) {
     },
     _orgMark(el, side) {
       if (this._orgMarked && this._orgMarked !== el) this._orgUnmark();
-      const line = { top: 'inset 0 4px 0 #2563eb', bottom: 'inset 0 -4px 0 #2563eb', left: 'inset 4px 0 0 #2563eb', right: 'inset -4px 0 0 #2563eb' }[side];
+      const c = 'rgb(var(--l-blue-600))'; // 深色模式自動變亮（ui/theme.js）
+      const line = { top: `inset 0 4px 0 ${c}`, bottom: `inset 0 -4px 0 ${c}`, left: `inset 4px 0 0 ${c}`, right: `inset -4px 0 0 ${c}` }[side];
       if (el?.style) el.style.boxShadow = line;
       this._orgMarked = el;
     },
@@ -5072,6 +5139,316 @@ export function createApp(ds, config) {
     },
 
     /* ================= 用詞設定 ================= */
+    /* ---------- 🔗 資料關聯 ---------- */
+    async renderRelations({ reload = true } = {}) {
+      if (reload || !this._relData) this._relData = await ds.relations.overview();
+      const data = this._relData;
+      this.state.rel ||= { tab: 'item', mode: localStorage.getItem('wfproto.relMode') === 'list' ? 'list' : 'graph', q: '', sel: [] };
+      const st = this.state.rel;
+      if (st.tab === 'item' && !data.items.length) st.tab = 'asset';
+      if (st.tab === 'asset' && !data.assets.length) st.tab = 'item';
+      const full = relationModel(data, st.tab);
+      st.sel = st.sel.filter((id) => full.entities.has(id));
+      // 搜尋：組名、成員名稱、倉庫／單位名稱
+      const k = nameKey(st.q);
+      const hit = (...xs) => !k || xs.some((x) => nameKey(x).includes(k));
+      const colName = (id) => full.cols.find((c) => c.id === id)?.name || '';
+      const eHit = (e) => hit(e.label, st.tab === 'item' ? colName(e.col) : (e.assets || []).map((a) => a.unitName).join(' '));
+      const model = k ? { ...full, groups: full.groups.filter((g) => hit(g.name) || g.members.some(eHit)), free: full.free.filter(eHit) } : full;
+      this._relSugs = data.canManage ? suggestGroups([...full.entities.values()].map((e) => ({ id: e.id, name: e.label, col: e.col })), {
+        groups: data.groups.filter((g) => g.kind === st.tab), dismissed: data.dismissed, oneEachCol: st.tab === 'item',
+      }) : [];
+      const main = $('#app-main');
+      const keep = scrollSnapshot(main);
+      main.innerHTML = relationsView({ data, st, model, sugs: this._relSugs, links: { inventory: this._allowed?.inventory, assets: this._allowed?.assets } });
+      scrollRestore(main, keep);
+    },
+    relTab(v) { this.state.rel = { ...this.state.rel, tab: v, sel: [] }; this.run(() => this.renderRelations({ reload: false })); },
+    relMode(m) {
+      this.state.rel.mode = m === 'list' ? 'list' : 'graph';
+      localStorage.setItem('wfproto.relMode', this.state.rel.mode);
+      this.run(() => this.renderRelations({ reload: false }));
+    },
+    relSearch(q) {
+      this.state.rel.q = q;
+      this._debounced(() => this.renderRelations({ reload: false }).then(() => { const el = $('#rel-q'); if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } }));
+    },
+    relToggle(id) {
+      const st = this.state.rel;
+      st.sel = st.sel.includes(id) ? st.sel.filter((x) => x !== id) : [...st.sel, id];
+      this.run(() => this.renderRelations({ reload: false }));
+    },
+    relClearSel() { this.state.rel.sel = []; this.run(() => this.renderRelations({ reload: false })); },
+    _relGroups() { return this._relData.groups.filter((g) => g.kind === this.state.rel.tab); },
+    _relGroupOf(id) { return this._relGroups().find((g) => g.members.includes(id)) || null; },
+
+    /**
+     * 改關聯：先記下這一類原本的樣子，做完提示「↩ 復原」
+     * @param {() => Promise} ops @param {string} msg
+     */
+    async _relDo(ops, msg) {
+      const kind = this.state.rel.tab;
+      const before = JSON.parse(JSON.stringify(this._relGroups()));
+      await this.run(async () => {
+        await ops();
+        this.state.rel.sel = [];
+        await this.renderRelations();
+        const after = this._relGroups();
+        UI.toast(msg, 'success', { action: { label: '↩ 復原', onClick: () => this.run(async () => {
+          const was = new Set(before.map((g) => g.id));
+          for (const g of after.filter((x) => !was.has(x.id))) await ds.relations.remove(g.id).catch(() => {});
+          for (const g of before) {
+            const now = after.find((x) => x.id === g.id);
+            if (!now || now.name !== g.name || now.members.join() !== g.members.join()) await ds.relations.save({ ...g, kind, restore: true });
+          }
+          await this.renderRelations();
+          UI.toast('↩ 已復原', 'info');
+        }) } });
+      });
+    },
+    _relLink(ids, name = '') { return ds.relations.save({ kind: this.state.rel.tab, members: ids, name }); },
+    _relAddTo(gid, ids) {
+      const g = this._relGroups().find((x) => x.id === gid);
+      return ds.relations.save({ id: gid, kind: g.kind, name: g.name, members: [...new Set([...g.members, ...ids])] });
+    },
+    async _relUnlink(ids) {
+      for (const g of this._relGroups().filter((x) => x.members.some((m) => ids.includes(m)))) {
+        await ds.relations.save({ id: g.id, kind: g.kind, name: g.name, members: g.members.filter((m) => !ids.includes(m)) });
+      }
+    },
+    relAccept(i) {
+      const s = this._relSugs[i];
+      if (s) this._relDo(() => this._relLink(s.ids, s.name), `🔗 已連成一組：${s.name}`);
+    },
+    relAcceptAll() {
+      const list = [...this._relSugs];
+      if (!list.length) return;
+      this._relDo(async () => { for (const s of list) await this._relLink(s.ids, s.name); }, `🔗 已建立 ${list.length} 組關聯`);
+    },
+    relDismiss(i) {
+      const s = this._relSugs[i];
+      if (!s) return;
+      const pairs = s.ids.flatMap((a, x) => s.ids.slice(x + 1).map((b) => pairKey(a, b)));
+      this.run(async () => {
+        await ds.relations.dismiss({ pairs });
+        await this.renderRelations();
+        UI.toast(`✕ 「${s.name}」不再建議`, 'info', { action: { label: '↩ 復原', onClick: () => this.run(async () => { await ds.relations.dismiss({ pairs, undo: true }); await this.renderRelations(); }) } });
+      });
+    },
+    relLinkSelected() {
+      const ids = [...this.state.rel.sel];
+      if (ids.length >= 2) this._relDo(() => this._relLink(ids), `🔗 已把 ${ids.length} 筆連成一組`);
+    },
+    relAddSelected(gid) {
+      const ids = [...this.state.rel.sel];
+      const g = this._relGroups().find((x) => x.id === gid);
+      if (ids.length && g) this._relDo(() => this._relAddTo(gid, ids), `🔗 已放進「${g.name}」`);
+    },
+    relUnlinkSelected() {
+      const ids = this.state.rel.sel.filter((id) => this._relGroupOf(id));
+      if (ids.length) this._relDo(() => this._relUnlink(ids), `✂ 已拿出 ${ids.length} 筆`);
+    },
+    async relRename(gid) {
+      const g = this._relGroups().find((x) => x.id === gid);
+      if (!g) return;
+      const name = await UI.prompt({ title: '改組名', desc: '總表第一欄會用這個名稱', label: '組名', required: true, confirmText: '儲存', rows: 1, placeholder: g.name });
+      if (name && name !== g.name) this._relDo(() => ds.relations.save({ id: g.id, kind: g.kind, members: g.members, name }), `✏️ 已改名為「${name}」`);
+    },
+    relRemove(gid) {
+      const g = this._relGroups().find((x) => x.id === gid);
+      if (g) this._relDo(() => ds.relations.remove(gid), `🗑 已解除「${g.name}」（品項本身沒有刪掉）`);
+    },
+
+    /* 拖曳：拖到某一組＝加進去；拖到另一個還沒關聯的＝連成一組；拖到「還沒關聯的」＝拿出來 */
+    relDragStart(ev, id, from = '') {
+      const sel = this.state.rel.sel;
+      this._relDrag = { ids: sel.includes(id) ? [...sel] : [id], from };
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', `rel:${this._relDrag.ids.join(',')}`);
+    },
+    relDragEnd() { this._relDrag = null; this._relUnmark(); },
+    _relUnmark() { document.querySelectorAll('[data-rel-row], [data-rel-pool], [data-rel-chip]').forEach((el) => { el.style.background = ''; el.style.borderColor = ''; }); },
+    relLeave(ev) { if (!ev.currentTarget.contains(ev.relatedTarget)) Object.assign(ev.currentTarget.style, { background: '', borderColor: '' }); },
+    _relOver(ev) {
+      if (!this._relDrag) return false;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      this._relUnmark();
+      Object.assign(ev.currentTarget.style, DROP_HI.move);
+      return true;
+    },
+    relRowOver(ev) { if (!ev.defaultPrevented) this._relOver(ev); },
+    relChipOver(ev) {
+      const id = ev.currentTarget.dataset.relChip;
+      if (this._relDrag && !this._relDrag.ids.includes(id)) { this._relOver(ev); ev.stopPropagation(); }
+    },
+    relPoolOver(ev) {
+      if (this._relDrag?.ids.some((id) => this._relGroupOf(id))) this._relOver(ev);
+    },
+    relRowDrop(ev, gid) {
+      const d = this._relDrag;
+      if (!d || ev.defaultPrevented) return;
+      ev.preventDefault();
+      this.relDragEnd();
+      const g = this._relGroups().find((x) => x.id === gid);
+      const ids = d.ids.filter((id) => !g?.members.includes(id));
+      if (g && ids.length) this._relDo(() => this._relAddTo(gid, ids), `🔗 已放進「${g.name}」`);
+    },
+    relChipDrop(ev, target) {
+      const d = this._relDrag;
+      if (!d || d.ids.includes(target)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.relDragEnd();
+      const g = this._relGroupOf(target);
+      if (g) this._relDo(() => this._relAddTo(g.id, d.ids), `🔗 已放進「${g.name}」`);
+      else this._relDo(() => this._relLink([target, ...d.ids]), `🔗 已連成一組（${d.ids.length + 1} 筆）`);
+    },
+    relPoolDrop(ev) {
+      const d = this._relDrag;
+      if (!d) return;
+      ev.preventDefault();
+      this.relDragEnd();
+      const ids = d.ids.filter((id) => this._relGroupOf(id));
+      if (ids.length) this._relDo(() => this._relUnlink(ids), `✂ 已拿出 ${ids.length} 筆`);
+    },
+
+    /* 👀 總表：選組、欄位、倉庫 → 預覽 → 下載 Excel／列印 */
+    relSheet() {
+      const kind = this.state.rel.tab;
+      const model = relationModel(this._relData, kind);
+      const saved = (localStorage.getItem(`wfproto.relFields.${kind}`) || '').split(',').filter((f) => RELATION_FIELDS[kind].some((x) => x.key === f));
+      this._relSheet = { kind, model, opt: { fields: saved.length ? saved : DEFAULT_FIELDS[kind], colIds: model.cols.map((c) => c.id), groupIds: model.groups.map((g) => g.id), withFree: !model.groups.length } };
+      const sheet = relationSheet(model, kind, this._relSheet.opt);
+      UI.openModal(previewModal({ sheet, side: sheetOptions(model, kind, this._relSheet.opt), label: '總表的選項', onExcel: 'App.relSheetExcel()', onPrint: 'App.relSheetPrint()' }), { label: '預覽總表', wide: 'xl' });
+    },
+    relSheetOpt() {
+      const S = this._relSheet;
+      const form = $('#rel-sheet-opt');
+      if (!S || !form) return;
+      const vals = (n) => [...form.querySelectorAll(`input[name="${n}"]:checked`)].map((x) => x.value);
+      S.opt = { fields: vals('field'), colIds: vals('col'), groupIds: vals('group'), withFree: vals('free').length > 0 };
+      localStorage.setItem(`wfproto.relFields.${S.kind}`, S.opt.fields.join(','));
+      const sheet = relationSheet(S.model, S.kind, S.opt);
+      $('#preview-table').innerHTML = previewTable(sheet);
+      const h = $('#preview-modal h2');
+      if (h) h.textContent = `👀 ${sheet.title}`;
+    },
+    relSheetAll(on) {
+      document.querySelectorAll('#rel-sheet-opt input[name="group"]').forEach((x) => { x.checked = on; });
+      this.relSheetOpt();
+    },
+    relSheetExcel() {
+      const S = this._relSheet;
+      if (!S) return;
+      if (!S.opt.fields.length) { UI.toast('至少選一個欄位', 'warn'); return; }
+      const sheet = relationSheet(S.model, S.kind, S.opt);
+      if (!sheet.rows.length) { UI.toast('沒有選任何一組', 'warn'); return; }
+      UI.download(`${RELATION_KINDS[S.kind].label}總表_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([sheet])], { type: XLSX_MIME }));
+      UI.toast(`⬇ 已下載總表（${sheet.rows.length} 列）`, 'success');
+    },
+    relSheetPrint() {
+      const S = this._relSheet;
+      if (!S) return;
+      const sheet = relationSheet(S.model, S.kind, S.opt);
+      UI.closeModal();
+      $('#print-area').innerHTML = printSheet(sheet, displayName(this.user()));
+      document.body.classList.add('printing');
+      const done = () => { document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      window.print();
+    },
+
+    /* ---------- 💽 存放位置 ---------- */
+    async renderStorage() {
+      this._storage = await ds.system.storage();
+      $('#app-main').innerHTML = storageView(this._storage);
+      // 正在寫檔案：過一下再看一次進度
+      clearTimeout(this._storageTimer);
+      if (this._storage.archiveFiles?.busy) this._storageTimer = setTimeout(() => this.state.view === 'storage' && this.renderStorage().catch(() => {}), 2500);
+    },
+
+    copyText(text) {
+      const done = () => UI.toast('📋 已複製', 'success', { duration: 1800 });
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => window.prompt('複製這段文字：', text));
+      else window.prompt('複製這段文字：', text);
+    },
+
+    /** 打開選資料夾的視窗：從目前用的位置開始 */
+    storagePick(purpose) {
+      const s = this._storage || {};
+      const v = s.server || {};
+      const start = purpose === 'archive' ? s.archiveFiles?.folder || '' : purpose === 'backups' ? v.backupDir : v.dataDir;
+      const parent = start ? start.replace(/[\\/][^\\/]*$/, '') : '';
+      this._picker = { purpose, current: start, newName: null };
+      return this.run(async () => {
+        const b = await ds.system.browseFolders(purpose === 'data' ? parent : start || '').catch(() => ds.system.browseFolders(''));
+        this._picker.b = b;
+        UI.openModal(folderPicker(purpose, b, this._picker), { label: '選資料夾', wide: true });
+      });
+    },
+
+    storageBrowse(path) {
+      return this.run(async () => {
+        const b = await ds.system.browseFolders(path);
+        Object.assign(this._picker, { b, newName: null });
+        $('#modal-root [role=dialog]').innerHTML = folderPicker(this._picker.purpose, b, this._picker);
+      });
+    },
+
+    /** ＋ 新資料夾：第一次按顯示輸入框，送出才建立 */
+    storageNewFolder(open = false) {
+      const pk = this._picker;
+      if (open) {
+        pk.newName = pk.purpose === 'data' ? '行政系統' : pk.purpose === 'backups' ? '行政系統備份' : '電子歸檔';
+        $('#modal-root [role=dialog]').innerHTML = folderPicker(pk.purpose, pk.b, pk);
+        $('#folder-new-name')?.select();
+        return undefined;
+      }
+      const name = $('#folder-new-name')?.value.trim();
+      if (!name) return undefined;
+      return this.run(async () => {
+        const b = await ds.system.createFolder(pk.b.path, name);
+        Object.assign(pk, { b, newName: null });
+        $('#modal-root [role=dialog]').innerHTML = folderPicker(pk.purpose, b, pk);
+        UI.toast(`📁 已建立「${name}」`, 'success');
+      });
+    },
+
+    storageChoose() {
+      const { purpose, b } = this._picker || {};
+      if (!b?.path) return undefined;
+      return this.run(async () => {
+        if (purpose === 'data') {
+          if (!confirm(`把資料庫搬到\n${b.path}\n\n會先自動備份，複製後讀回來比對，成功才換過去（搬的時候其他人的動作會等一下）。\n舊的資料夾留著不刪，標記「已搬走」。`)) return;
+          UI.toast('📦 搬移中…', 'info');
+          await ds.system.moveData({ target: b.path });
+          UI.toast(`✓ 資料庫已搬到 ${b.path}`, 'success', { duration: 6000 });
+        } else if (purpose === 'backups') {
+          await ds.system.setBackupFolder(b.path);
+          UI.toast(`✓ 自動備份改放在 ${b.path}（已先備份一次確認寫得進去）`, 'success', { duration: 6000 });
+        } else {
+          await ds.system.setArchiveFiles({ on: true, folder: b.path });
+          UI.toast(`✓ 電子歸檔會存到 ${b.path}`, 'success', { duration: 6000 });
+        }
+        UI.closeModal();
+        await this.renderStorage();
+      });
+    },
+
+    /** 電子歸檔存成檔案的開關：第一次打開先選資料夾 */
+    storageArchiveToggle(on) {
+      const af = this._storage?.archiveFiles || {};
+      if (on && !af.folder) return this.storagePick('archive');
+      return this.run(async () => {
+        await ds.system.setArchiveFiles({ on, folder: af.folder });
+        UI.toast(on ? '📄 已打開：申請紀錄和電子歸檔會依日期存成檔案' : '已關閉：之後不再寫檔案（已經寫好的檔案留著）', on ? 'success' : 'info', {
+          action: { label: '↩ 復原', onClick: () => this.storageArchiveToggle(!on) },
+        });
+        await this.renderStorage();
+      });
+    },
+
     renderTerms() {
       $('#app-main').innerHTML = termsView({ terms: getTerms() });
       $('#terms-form').addEventListener('submit', (e) => { e.preventDefault(); this.saveTerms(); });

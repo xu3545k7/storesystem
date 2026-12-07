@@ -46,6 +46,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
 import storage  # noqa: E402  同一個資料夾：資料放哪裡、怎麼安全地讀寫
 from storage import StorageError, shown as _shown  # noqa: E402
+import folders  # noqa: E402  💽 存放位置：瀏覽資料夾、電子歸檔存成檔案
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key')  # 後面接一個值的參數
@@ -320,6 +321,11 @@ class Engine:
             buf += chunk
         return json.loads(buf.decode('utf-8'))
 
+    def archive_files(self, msg):
+        """💽 電子歸檔存成檔案：問引擎哪些檔案要寫（不改資料）"""
+        with self.lock:
+            return self._send({'op': 'archive-files', **msg}, timeout=120)
+
     def call(self, method, path, query, body, user_id):
         with self.lock:
             msg = {'op': 'call', 'method': method, 'path': path, 'query': query, 'body': body,
@@ -414,6 +420,8 @@ class Limiter:
 
 STORE = None
 ENGINE = None
+EXPORTER = None
+PORT = 8090
 SESSIONS = Sessions()
 LIMITER = Limiter()
 
@@ -578,8 +586,35 @@ class Handler(BaseHTTPRequestHandler):
             if ctx.get('status') != 200:
                 return self.finish_api(started, method, path, user, ctx.get('status', 500), ctx.get('body'))
             return self.finish_api(started, method, path, user, 200, {'items': entries, 'names': ctx.get('body') or {}, 'truncated': truncated})
+        # 💽 存放位置：瀏覽資料夾、建資料夾、搬資料、改備份位置（引擎只確認權限，檔案的事在這裡做）
+        if path in STORAGE_ACTIONS and method == STORAGE_ACTIONS[path]:
+            ok = ENGINE.call('GET', '/system/storage/allowed', {}, {}, user)
+            if ok.get('status') != 200:
+                return self.finish_api(started, method, path, user, ok.get('status', 500), ok.get('body'))
+            try:
+                out = storage_action(path, query, body if isinstance(body, dict) else {})
+            except StorageError as e:
+                return self.finish_api(started, method, path, user, *err('STORAGE_ERROR', str(e).replace('⚠ ', '').strip(), 422), detail=audit_detail(body))
+            return self.finish_api(started, method, path, user, 200, out, detail=audit_detail(body))
+        if path == '/system/archive-files' and method == 'PUT' and isinstance(body, dict) and body.get('on'):
+            folder = os.path.abspath(os.path.expanduser(str(body.get('folder') or '').strip())) if str(body.get('folder') or '').strip() else ''
+            ok, why = folders.reach(folder)
+            if not ok:
+                return self.finish_api(started, method, path, user, *err('STORAGE_ERROR', why, 422), detail=audit_detail(body))
+            clash = [d for d in (DATA_DIR, BACKUP_DIR) if os.path.realpath(folder) == os.path.realpath(d) or _inside(folder, d) or _inside(d, folder)]
+            if clash:
+                return self.finish_api(started, method, path, user, *err('STORAGE_ERROR', '電子歸檔的資料夾是給同事看的，不能跟資料庫或備份（含帳號）放在一起；請另外選一個', 422), detail=audit_detail(body))
+            body = {**body, 'folder': folder}
         res = ENGINE.call(method, path, query, body if isinstance(body, dict) else {'_': body}, user)
         status, out = res.get('status', 500), res.get('body')
+        if method != 'GET' and status < 300 and EXPORTER and (EXPORTER.state['on'] or path in ('/system/archive-files', '/admin/restore', '/system/reset')):
+            EXPORTER.kick()  # 單據有變：電子歸檔檔案跟著更新（背景做）
+        if path == '/system/storage' and status == 200 and isinstance(out, dict):
+            out = storage_overview(out)
+        # 🗄️ 歸檔查詢：電子檔存在哪（設定了才有）
+        if path == '/records/search' and status == 200 and isinstance(out, dict) and query.get('archive') and EXPORTER and EXPORTER.state['on']:
+            st = EXPORTER.snapshot()
+            out = {**out, 'archiveFiles': {'folder': st['folder'], 'sep': os.sep, 'error': st['error'], 'pending': st['pending']}}
         # 資料庫管理的總覽：加上資料放在哪、最近的備份（只有看得到總覽的人才有）
         if path == '/admin/stats' and status == 200 and isinstance(out, dict):
             out = {**out, 'server': STORE.info()}
@@ -710,6 +745,144 @@ def _inside(path, folder):
     return real.startswith(base + os.sep)
 
 
+# ---------------------------------------------------------------------------
+# 💽 存放位置
+# ---------------------------------------------------------------------------
+STORAGE_ACTIONS = {'/system/storage/browse': 'GET', '/system/storage/folder': 'POST',
+                   '/system/storage/move': 'POST', '/system/storage/backups': 'PUT'}
+
+
+def can_relocate():
+    """--data、WF_DATA 指定的位置不從畫面改（改了下次啟動也不會用）"""
+    return LOC.source in ('', storage.shown(storage.CONFIG))
+
+
+def storage_overview(out):
+    info = STORE.info()
+    mounts = folders._mounts()
+    st = EXPORTER.snapshot() if EXPORTER else {}
+    af = dict(out.get('archiveFiles') or {})
+    if af.get('folder'):
+        ok, why = folders.reach(af['folder'])
+        af.update(reachable=ok, problem='' if ok else why, kind=folders.place_kind(af['folder'], mounts),
+                  freeBytes=folders.free_bytes(af['folder']) if ok else None)
+    af.update({k: st.get(k) for k in ('done', 'pending', 'lastAt', 'error', 'registerError', 'busy', 'counts')})
+    af['register'] = folders.REGISTER
+    data_ok, data_why = folders.reach(DATA_DIR)
+    bk_ok, bk_why = folders.reach(BACKUP_DIR) if os.path.isdir(BACKUP_DIR) or LOC.custom_backups else (True, '')
+    return {**out, 'mode': 'server', 'archiveFiles': af, 'server': {
+        **info, 'sep': os.sep, 'dataKind': folders.place_kind(DATA_DIR, mounts), 'dataReachable': data_ok, 'dataProblem': data_why,
+        'backupKind': folders.place_kind(BACKUP_DIR, mounts), 'backupReachable': bk_ok, 'backupProblem': bk_why,
+        'customBackups': LOC.custom_backups, 'canRelocate': can_relocate(), 'config': storage.shown(storage.CONFIG)}}
+
+
+def storage_action(path, query, body):
+    extra = [('目前的資料夾', DATA_DIR), ('目前的資料夾的上一層', os.path.dirname(DATA_DIR))]
+    if path == '/system/storage/browse':
+        return folders.browse(str(query.get('path') or ''), extra)
+    if path == '/system/storage/folder':
+        made = folders.make_folder(str(body.get('path') or ''), body.get('name'))
+        log(f'💽 建立資料夾：{_shown(made)}')
+        return folders.browse(made, extra)
+    if path == '/system/storage/move':
+        move_live(str(body.get('target') or '').strip())
+        return {'dataDir': DATA_DIR, 'backupDir': BACKUP_DIR}
+    if path == '/system/storage/backups':
+        change_backups(str(body.get('folder') or '').strip())
+        return {'dataDir': DATA_DIR, 'backupDir': BACKUP_DIR}
+    raise StorageError('不支援這個操作')
+
+
+def _swap(loc, store):
+    """換成新的位置（引擎鎖住時呼叫：這段時間沒有請求在寫）"""
+    global LOC, DATA_DIR, BACKUP_DIR, AUDIT_FILE, ENGINE_LOG, STORE
+    LOC, STORE = loc, store
+    DATA_DIR, BACKUP_DIR = loc.data, loc.backups
+    AUDIT_FILE = os.path.join(DATA_DIR, 'audit.log')
+    ENGINE_LOG = os.path.join(DATA_DIR, 'engine.log')
+    ENGINE.store = store
+
+
+def move_live(target):
+    """不用關伺服器，把資料搬到新位置：先備份、複製、比對，接到新位置之後才放開舊的（舊的標記「已搬走」）"""
+    if not can_relocate():
+        raise StorageError(f'資料位置是用 {LOC.source} 指定的（啟動時的參數或環境變數），請直接改那裡，這裡不能改')
+    if not target:
+        raise StorageError('請選新的資料夾')
+    target = os.path.abspath(os.path.expanduser(target))
+    if os.path.realpath(target) == os.path.realpath(DATA_DIR):
+        raise StorageError('新位置和現在的一樣')
+    with ENGINE.lock:
+        old_loc, old_store = LOC, STORE
+        try:
+            cfg_before = open(storage.CONFIG, 'rb').read() if os.path.exists(storage.CONFIG) else None
+        except OSError as e:
+            raise StorageError(f'讀不到設定檔 {storage.shown(storage.CONFIG)}（{e.strerror or e}）')
+        saved = old_store.backup('before-move')
+        if saved:
+            log(f'搬移前已備份：{_shown(saved)}')
+        dst = storage.move(old_loc, target, None, log)
+        try:
+            new_loc = storage.resolve([], {})
+            if os.path.realpath(new_loc.data) != os.path.realpath(dst):
+                raise StorageError('設定檔沒有改到（另外有 WF_DATA？）')
+            lock, _ = storage.prepare(new_loc, PORT, log)
+            try:
+                new_store = storage.Store(new_loc, lock)
+                if new_store.data != old_store.data:
+                    raise StorageError('新位置讀回來的資料跟原本的不一樣，已取消')
+            except StorageError:
+                lock.release()
+                raise
+        except StorageError:
+            # 接不上新位置：設定改回來、舊的拿掉「已搬走」，繼續用原本的
+            try:
+                if cfg_before is None:
+                    os.remove(storage.CONFIG)
+                else:
+                    storage.write_atomic(storage.CONFIG, cfg_before)
+                os.remove(os.path.join(old_loc.data, storage.MOVED_NAME))
+            except OSError:
+                pass
+            raise
+        _swap(new_loc, new_store)
+        old_store.lock.release()
+        storage.remember(DATA_DIR)
+    log(f'💽 資料已搬到 {_shown(DATA_DIR)}（舊的留在 {_shown(old_loc.data)}，標記「已搬走」）')
+
+
+def change_backups(folder):
+    """備份放到別的資料夾（空白＝放回資料夾裡的 backups）；舊的備份留在原處"""
+    if not can_relocate():
+        raise StorageError(f'位置是用 {LOC.source} 指定的（啟動時的參數或環境變數），請直接改那裡，這裡不能改')
+    new = os.path.abspath(os.path.expanduser(folder)) if folder else os.path.join(DATA_DIR, 'backups')
+    if folder:
+        ok, why = folders.reach(new)
+        if not ok:
+            raise StorageError(why)
+        if os.path.realpath(new) == os.path.realpath(DATA_DIR):
+            raise StorageError('備份不能直接放在資料夾本身；選別的資料夾，或留空白（放在資料夾裡的 backups）')
+        af = EXPORTER.state['folder'] if EXPORTER and EXPORTER.state['on'] else ''
+        if af and (os.path.realpath(new) == os.path.realpath(af) or _inside(new, af) or _inside(af, new)):
+            raise StorageError('備份有整份資料（含帳號），不能放在給同事看的電子歸檔資料夾裡；請另外選一個')
+    loc = storage.Locations(DATA_DIR, new, LOC.source, bool(folder))
+    cfg = storage.read_config()
+    if folder:
+        cfg['backups'] = new
+    else:
+        cfg.pop('backups', None)
+    with ENGINE.lock:
+        STORE.loc = loc
+        try:
+            STORE.backup('backup-folder')  # 確認寫得進去
+        except StorageError:
+            STORE.loc = LOC
+            raise
+        storage.write_atomic(storage.CONFIG, (json.dumps(cfg, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        _swap(loc, STORE)
+    log(f'💽 備份改放在 {_shown(BACKUP_DIR)}')
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     tls = False  # --cert/--key：https
@@ -769,9 +942,10 @@ def keep_awake():
 
 
 def main():
-    global STORE, ENGINE
+    global STORE, ENGINE, EXPORTER, PORT
     args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and sys.argv[i - 1] not in VALUE_FLAGS]
     port = int(args[0]) if args else 8090
+    PORT = port
     host = '0.0.0.0' if '--lan' in sys.argv else '127.0.0.1'
     if LOC_ERROR:
         sys.exit(LOC_ERROR)
@@ -813,6 +987,8 @@ def main():
         sys.exit(str(e))
     if LOC.source not in ('', '--data'):
         storage.remember(DATA_DIR)  # 自訂位置（NAS）：記下來，之後沒接上時認得出來
+    EXPORTER = folders.Exporter(ENGINE.archive_files, log)
+    EXPORTER.start()
     if kind == 'node':
         log(f'商業規則引擎：Node.js（{engine_path}）')
     if '--keep-awake' in sys.argv and keep_awake():
@@ -835,6 +1011,7 @@ def main():
     def _ticker():
         while not stop_tick.wait(TICK_SECONDS):
             ENGINE.tick()
+            EXPORTER.kick()
     threading.Thread(target=_ticker, daemon=True).start()
     try:
         httpd.serve_forever()
@@ -842,8 +1019,9 @@ def main():
         pass
     finally:
         stop_tick.set()
+        EXPORTER.stop()
         ENGINE.stop()
-        lock.release()
+        STORE.lock.release()  # 搬過資料的話是新位置的 lock
         httpd.server_close()
         log('已停止')
 

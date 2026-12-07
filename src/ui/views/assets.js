@@ -89,7 +89,10 @@ export function assetsView({ tab = 'list', summary, list, filters = {}, units = 
   return `
     <div class="flex flex-wrap items-center justify-between gap-3 mb-1">
       <h2 class="text-xl font-extrabold">🏷️ ${all ? '財產' : '我保管的財產'}</h2>
-      ${summary.canManage ? '<button type="button" onclick="App.openAssetForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 登錄財產</button>' : ''}
+      <div class="flex flex-wrap gap-2">
+        ${all ? `<button type="button" onclick="App.jumpTo('relations', { tab: 'asset' })" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50">🔗 資料關聯・總表 <span aria-hidden="true">↗</span></button>` : ''}
+        ${summary.canManage ? '<button type="button" onclick="App.openAssetForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 登錄財產</button>' : ''}
+      </div>
     </div>
     <p class="text-slate-700 mb-3">${all
       ? '耐用的東西一件一件登記，每一件都有<b>保管人</b>（任何單位的任何人）。移交要新保管人確認接收；每年可以開始一次盤點。'

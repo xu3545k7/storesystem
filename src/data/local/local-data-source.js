@@ -10,7 +10,7 @@ import { referencedUserIds, activeTasks } from '../../domain/workflows.js';
 import { resolveSlots, parseSlot, slotMatches, WAREHOUSE_MANAGERS, UNIT_SUPERVISOR, APPLICANT_UNIT } from '../../domain/assignees.js';
 import { warehouseIdOf, warehouseIdsOf, recordWarehouseId, requisitionWorkflow, nextWarehousePrefix } from '../../domain/warehouses.js';
 import { recordWarehouseIds, linesOf, multiItem } from '../../domain/item-lines.js';
-import { defaultArchiveTargetId, placesOf, withPlaces } from '../../domain/archives.js';
+import { defaultArchiveTargetId, placesOf, withPlaces, wantsFile, wantsRecordFile } from '../../domain/archives.js';
 import { isVisible, sortAnnouncements, serviceAnnouncement } from '../../domain/announcements.js';
 import { validateAnnouncement } from '../../core/announcements.js';
 import { normalizeTerms } from '../../domain/terms.js';
@@ -27,6 +27,7 @@ import { amendRecord } from '../../core/amend.js';
 import { Errors } from '../../shared/errors.js';
 import { nowISO, ymd, toDateInput, fmtTime } from '../../shared/time.js';
 import { uid } from '../../shared/id.js';
+import { shortestName, RELATION_NAME_MAX } from '../../domain/relations.js';
 import { createStorageService } from './storage-service.js';
 import { crossesLow, stockStatus } from '../../domain/inventory.js';
 import { ASSET_STATUS, CHECK_RESULTS, REPORT_KINDS, nextAssetNo, assetCategory } from '../../domain/assets.js';
@@ -41,6 +42,7 @@ import { locationNames, validateLocation, LOCATION_LIST_MAX, archiveLocationName
 import { stocktakeSheet, planStocktake, planHasWork, sheetLabel, cleanTitle, cleanLabel, nameKey, rocMonthShort, STOCKTAKE_DEFAULT_TITLE } from '../../core/stocktake.js';
 
 const sanitize = ({ password, ...u }) => u;
+const LOCAL_ONLY = '瀏覽器試用版的資料存在這個瀏覽器裡，沒有資料夾可以選；要放到 NAS 請改用後端版（見 README「正式上線」）';
 
 /** @returns {import('../contracts.js').DataSource} */
 /**
@@ -49,8 +51,9 @@ const sanitize = ({ password, ...u }) => u;
  * @param {{ hash(pw): string, verify(pw, stored): boolean }} [opts.passwords] 密碼怎麼存、怎麼比對
  *   原型（瀏覽器）用明碼；後端（server/）用 PBKDF2 雜湊（shared/password.js）
  * @param {() => number} [opts.random] 暫時密碼用的亂數（後端用作業系統的安全亂數）
+ * @param {boolean} [opts.server] 在後端引擎裡跑（💽 存放位置的資料夾由伺服器處理）
  */
-export function createLocalDataSource({ prefix, passwords = plainPasswords, random = Math.random } = {}) {
+export function createLocalDataSource({ prefix, passwords = plainPasswords, random = Math.random, server: SERVER = false } = {}) {
   const db = createStorageService(prefix);
   db.init();
 
@@ -2988,11 +2991,127 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     },
 
     /* ---------- system ---------- */
+    /* ---------- relations：🔗 資料關聯（見 domain/relations.js） ---------- */
+    relations: (() => {
+      const canLink = (u) => serverAccess().can(u, 'link.manage');
+      /** 看得到的財產（同 🏷️ 財產清冊的規則） */
+      const visibleAssets = (u) => {
+        const a = serverAccess();
+        const all = a.can(u, 'asset.view') || a.can(u, 'asset.manage');
+        const sup = db.getUnits().filter((x) => !x.deleted && (x.supervisors || []).includes(u.id)).map((x) => x.id);
+        return db.getAssets().filter((x) => all || x.custodianId === u.id || x.pending?.toUserId === u.id || sup.includes(x.unitId));
+      };
+      const clean = (rel) => {
+        // 少於兩個成員的組不算關聯
+        rel.groups = rel.groups.filter((g) => g.members.length >= 2);
+        return rel;
+      };
+      return {
+        /** 關聯圖、總表要的全部資料：看得到的倉庫品項（含數量）、看得到的財產、關聯組 */
+        async overview() {
+          const u = requireUser();
+          const canSee = stockViewer(u);
+          const whs = db.getWarehouses().filter((w) => w.active && !w.deleted && canSee(w.id));
+          const at = nowISO();
+          const all = { items: db.getItems(), movements: db.getMovements(), records: db.getRecords(), workflows: db.getWorkflows() };
+          const items = whs.flatMap((w) => buildSummary({ warehouseId: w.id, ...all, at }).items.filter((i) => i.active)
+            .map((i) => ({ id: i.id, name: i.name, unit: i.unit || '', warehouseId: w.id, warehouseName: w.name, stock: i.stock, reserved: i.reserved, available: i.available, safety: i.safety_stock ?? '', monthIn: i.monthIn, monthOut: i.monthOut })));
+          const units = db.getUnits().filter((x) => !x.deleted);
+          const users = db.getUsers();
+          const assets = visibleAssets(u).map((a) => ({
+            id: a.id, no: a.no, name: String(a.name || '').trim(), unitId: a.unitId || '', unitName: units.find((x) => x.id === a.unitId)?.name || '（沒有單位）',
+            custodianName: (() => { const x = users.find((y) => y.id === a.custodianId); return x ? displayName(x) : ''; })(), status: a.status,
+          }));
+          if (!items.length && !assets.length) throw Errors.forbidden('您沒有看得到的倉庫或財產');
+          const rel = db.getRelations();
+          return {
+            canManage: canLink(u), groups: rel.groups, dismissed: rel.dismissed,
+            warehouses: whs.map((w) => ({ id: w.id, name: w.name, icon: w.icon || '📦' })), items,
+            units: units.map((x) => ({ id: x.id, name: x.name })), assets,
+          };
+        },
+        /** 新增或修改一組：{ id?, kind, name, members }；成員從別的組搬過來 */
+        async save(input = {}) {
+          const u = requireAnyPermission('link.manage');
+          const kind = input.kind === 'asset' ? 'asset' : 'item';
+          const members = [...new Set((Array.isArray(input.members) ? input.members : []).map((m) => String(m ?? '').trim()).filter(Boolean))];
+          const known = kind === 'item' ? new Set(db.getItems().map((i) => i.id)) : new Set(db.getAssets().map((a) => String(a.name || '').trim()));
+          const bad = members.filter((m) => !known.has(m));
+          if (bad.length) throw Errors.invalid(kind === 'item' ? '有品項已經不在了，請重新整理' : `找不到財產「${bad[0]}」`);
+          const rel = db.getRelations();
+          const old = input.id ? rel.groups.find((g) => g.id === input.id) : null;
+          // ↩ 復原：被拆掉的組用原本的代號放回去
+          const restoreId = input.restore && input.id && !old && /^rel_[a-z0-9]+$/i.test(String(input.id)) ? String(input.id) : '';
+          if (input.id && !old && !restoreId) throw Errors.notFound('找不到這組關聯（可能被別人刪掉了）');
+          const names = kind === 'item' ? db.getItems().filter((i) => members.includes(i.id)).map((i) => i.name) : members;
+          const name = String(input.name ?? '').trim().slice(0, RELATION_NAME_MAX) || old?.name || shortestName(names);
+          const g = old ? { ...old, name, members, updatedAt: nowISO() } : { id: restoreId || `rel_${uid()}`, kind, name, members, createdAt: nowISO(), createdBy: u.id };
+          rel.groups = rel.groups.map((x) => (x.id === g.id || x.kind !== kind ? x : { ...x, members: x.members.filter((m) => !members.includes(m)) }));
+          if (old) rel.groups = rel.groups.map((x) => (x.id === g.id ? g : x));
+          else rel.groups.push(g);
+          db.saveRelations(clean(rel));
+          return { group: members.length >= 2 ? g : null, groups: db.getRelations().groups };
+        },
+        async remove(id) {
+          requireAnyPermission('link.manage');
+          const rel = db.getRelations();
+          const g = rel.groups.find((x) => x.id === id);
+          if (!g) throw Errors.notFound('找不到這組關聯');
+          rel.groups = rel.groups.filter((x) => x.id !== id);
+          db.saveRelations(rel);
+          return g;
+        },
+        /** 系統建議「不是同一個」：記下這幾對；undo＝拿掉（↩ 復原） */
+        async dismiss({ pairs = [], undo = false } = {}) {
+          requireAnyPermission('link.manage');
+          const list = (Array.isArray(pairs) ? pairs : []).map(String).filter((p) => p.includes('|')).slice(0, 500);
+          const rel = db.getRelations();
+          rel.dismissed = undo ? rel.dismissed.filter((p) => !list.includes(p)) : [...new Set([...rel.dismissed, ...list])].slice(-5000);
+          db.saveRelations(rel);
+          return { dismissed: rel.dismissed.length };
+        },
+      };
+    })(),
+
     system: {
       async reset() {
         requireAnyPermission('system.reset');
         db.resetData();
       },
+      /**
+       * 💽 存放位置：資料、備份、電子歸檔檔案放在哪
+       * 瀏覽器試用版沒有伺服器：只回傳 { mode: 'local' } 和電子歸檔件數；後端版由伺服器補上資料夾、空間、匯出狀態
+       */
+      async storage() {
+        requireAnyPermission('storage.manage');
+        const files = db.getSettings().archiveFiles || {};
+        return {
+          mode: SERVER ? 'server' : 'local',
+          archiveFiles: { on: !!files.on, folder: String(files.folder || '') },
+          electronicCount: db.getRecords().filter(wantsFile).length,
+          recordCount: db.getRecords().filter(wantsRecordFile).length,
+        };
+      },
+      /** 電子歸檔存成檔案：{ on, folder }（資料夾由伺服器先確認存在、寫得進去） */
+      async setArchiveFiles({ on, folder } = {}) {
+        requireAnyPermission('storage.manage');
+        if (!SERVER) throw Errors.invalid('瀏覽器試用版沒有伺服器，沒辦法把檔案存到資料夾；要用這個功能請改用後端版（見 README「正式上線」）');
+        const f = String(folder ?? '').trim();
+        if (on && !f) throw Errors.invalid('請先選資料夾');
+        const all = db.getSettings();
+        db.saveSettings({ ...all, archiveFiles: { on: !!on, folder: f, changedAt: nowISO() } });
+        return { on: !!on, folder: f };
+      },
+      /** 只確認權限（伺服器做的事：瀏覽資料夾、搬資料、改備份位置） */
+      async storageAllowed() {
+        requireAnyPermission('storage.manage');
+        if (!SERVER) throw Errors.invalid('瀏覽器試用版的資料存在這個瀏覽器裡，沒有資料夾可以選');
+        return { ok: true };
+      },
+      browseFolders: async () => { requireAnyPermission('storage.manage'); throw Errors.invalid(LOCAL_ONLY); },
+      createFolder: async () => { requireAnyPermission('storage.manage'); throw Errors.invalid(LOCAL_ONLY); },
+      moveData: async () => { requireAnyPermission('storage.manage'); throw Errors.invalid(LOCAL_ONLY); },
+      setBackupFolder: async () => { requireAnyPermission('storage.manage'); throw Errors.invalid(LOCAL_ONLY); },
     },
   };
 }

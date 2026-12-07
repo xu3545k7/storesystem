@@ -24,7 +24,7 @@ const BTN = 'min-h-[40px] px-2.5 rounded-lg border-2 font-semibold whitespace-no
 const CHIP = 'flex items-center gap-1 rounded-lg bg-slate-50 border border-slate-300';
 /** 電腦版組織圖的左欄（階層）：左右捲動時固定在左邊，捲到哪都看得出是哪一層。
  *  右邊的線用 inset 陰影畫（表格的框線不會跟著固定欄移動），外面再一點陰影表示後面還有東西 */
-const STICKY_COL = 'sticky left-0 z-10 shadow-[inset_-2px_0_0_#cbd5e1,6px_0_8px_-6px_rgba(15,23,42,0.3)]';
+const STICKY_COL = 'sticky left-0 z-10 shadow-[inset_-2px_0_0_rgb(var(--l-slate-300)),6px_0_8px_-6px_rgb(var(--shadow)/0.3)]';
 
 /**
  * @param {object} p

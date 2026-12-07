@@ -46,7 +46,7 @@ export function matchRecord(rec, q = {}, now = Date.now()) {
   }
 
   if (q.archiveYear && (!rec.archive || new Date(rec.archive.archivedAt).getFullYear() !== Number(q.archiveYear))) return false;
-  if (q.expired && !isExpired(rec.archive, now)) return false;
+  if (q.expired && q.expired !== 'false' && !isExpired(rec.archive, now)) return false; // 後端收到的是字串
   if (q.unitId && rec.unitId !== q.unitId) return false;
   if (q.quota) {
     if (!rec.quota?.over) return false;

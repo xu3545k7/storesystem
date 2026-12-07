@@ -1,5 +1,6 @@
 /** 資料庫管理（需 data.manage）：總覽、資料表瀏覽、歸檔目標、資料修正、備份還原 */
 import { esc } from '../../shared/html.js';
+import { jumpLink } from './links.js';
 import { fmtTime } from '../../shared/time.js';
 import { ROLES, STATUS, isActive } from '../../domain/constants.js';
 import { retentionLabel, archivePlace, kindOf, ARCHIVE_KINDS, DEFAULT_ARCHIVE_TARGET_ID, placesOf } from '../../domain/archives.js';
@@ -150,9 +151,9 @@ function serverStorage(v) {
         ${row('資料大小', size(v.dbBytes || 0))}
         ${typeof v.freeBytes === 'number' ? row('剩餘空間', `${size(v.freeBytes)}${low ? '（快滿了，請清出空間）' : ''}`, low ? 'text-red-700 font-bold' : '') : ''}
       </dl>
-      <p class="mt-2 text-sm text-slate-600">資料可以放在 NAS 或別的磁碟（和程式分開）：先關掉伺服器，再執行
-        <code class="px-1 rounded bg-slate-100 break-all">python3 server/storage.py move 新的資料夾</code>，說明在 README「資料放在 NAS」。
+      <p class="mt-2 text-sm text-slate-600">資料、備份、電子歸檔檔案可以放在 NAS 或別的磁碟：到 💽 存放位置選資料夾就好（不用關伺服器）。
         找不到資料夾（NAS 沒連上）伺服器不會啟動，也不會另外建一份空的；存不進去時那一次的動作不算，不會蓋掉資料。</p>
+      <div class="mt-2">${jumpLink('💽 存放位置', "App.jumpTo('storage')")}</div>
     </section>`;
 }
 

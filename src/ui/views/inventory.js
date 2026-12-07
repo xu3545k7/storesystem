@@ -52,6 +52,7 @@ export function inventoryView({ tab, summary, warehouses = [], current = null, c
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <h2 class="text-xl font-extrabold">📦 庫存</h2>
       <div class="flex flex-wrap gap-2">
+        ${warehouses.length > 1 ? `<button onclick="App.jumpTo('relations')" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50">🔗 各倉庫比對・總表 <span aria-hidden="true">↗</span></button>` : ''}
         ${canLocations ? '<button onclick="App.openLocations()" class="min-h-[48px] px-4 rounded-xl border-2 border-slate-400 bg-white font-bold hover:bg-slate-100">📍 地點管理</button>' : ''}
         ${canEditWarehouse ? '<button onclick="App.openWarehouseForm()" class="min-h-[48px] px-4 rounded-xl border-2 border-dashed border-blue-600 text-blue-800 font-bold hover:bg-blue-50">＋ 新增倉庫</button>' : ''}
       </div>

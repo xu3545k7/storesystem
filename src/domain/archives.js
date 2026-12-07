@@ -18,6 +18,50 @@ export const ARCHIVE_KINDS = {
 };
 export const kindOf = (t) => (t?.kind === 'electronic' ? 'electronic' : 'paper');
 
+/** 檔名／資料夾名：去掉 Windows、NAS 不允許的字元，最多 80 字 */
+export const safeFileName = (v) => String(v ?? '')
+  .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
+  .slice(0, 80) || '_';
+
+/** 哪些單據要存成檔案（💽 存放位置 → 存成檔案）：
+ *   電子歸檔：「💾 只做電子歸檔」且已歸檔的
+ *   申請紀錄：每一張申請單（不分狀態；刪掉的不算） */
+export const wantsFile = (rec) => !!rec?.archive?.archiveNo && kindOf(rec.archive) === 'electronic' && !rec.deleted;
+export const wantsRecordFile = (rec) => !!rec?.id && !!rec.createdAt && !rec.deleted;
+
+/** 本地日期 2026-12-07（以天分資料夾用） */
+const pad2 = (n) => String(n).padStart(2, '0');
+export const dayOf = (iso) => {
+  const d = new Date(iso || Date.now());
+  return Number.isNaN(d.getTime()) ? '0000-00-00' : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+
+export const ARCHIVE_FILE_ROOT = '電子歸檔';
+export const RECORD_FILE_ROOT = '申請紀錄';
+/** 每天的資料夾裡一份當天的清冊 */
+export const dayRegisterName = (day) => `清冊_${safeFileName(day)}.xlsx`;
+
+/** 電子歸檔檔案放哪：電子歸檔/<歸檔處代碼_名稱>/<年>/<歸檔日>/<歸檔編號_申請單號>.html（相對於設定的資料夾） */
+export function archiveFilePath(rec) {
+  const a = rec?.archive;
+  if (!a?.archiveNo) return null;
+  const [code] = String(a.archiveNo).split('-');
+  const day = dayOf(a.archivedAt);
+  const dir = [ARCHIVE_FILE_ROOT, safeFileName(`${code}_${a.targetName || ''}`), day.slice(0, 4), day];
+  const name = `${safeFileName(`${a.archiveNo}_${rec.id}`)}.html`;
+  return { dir, day, name, rel: [...dir, name].join('/') };
+}
+
+/** 申請紀錄檔案放哪：申請紀錄/<年>/<申請日>/<申請單號_業務>.html */
+export function recordFilePath(rec) {
+  if (!rec?.id) return null;
+  const day = dayOf(rec.createdAt);
+  const dir = [RECORD_FILE_ROOT, day.slice(0, 4), day];
+  const flow = rec.snapshot?.name || '';
+  const name = `${safeFileName(flow ? `${rec.id}_${flow}` : rec.id)}.html`;
+  return { dir, day, name, rel: [...dir, name].join('/') };
+}
+
 /** 內建的預設歸檔目標：只做電子歸檔（新流程預設選它）；改成紙本、停用、刪除前會先問，確認了就解開（拿掉 builtin） */
 export const DEFAULT_ARCHIVE_TARGET_ID = 'at_ea';
 export const ELECTRONIC_ARCHIVE = {

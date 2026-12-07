@@ -2,6 +2,7 @@
  * 一般表格 → 試算表檔案（📊 報表匯出用）
  *   .ods：Excel、LibreOffice、Google 試算表都打得開；一張表一個工作表，第一列標題、第二列欄名，數字是真的數字（可以加總）
  *   .csv：一張接一張，中間空一列
+ *   .xlsx：Excel 原生格式（tablesXlsx）
  * sheets：[{ name: '工作表名稱', title: '標題', headers: ['品項', '數量'], rows: [['紙尿褲', 5]], widths?: ['5cm', '2cm'] }]
  */
 import { zipStore, escapeXml as x, csvText } from '../shared/spreadsheet.js';
@@ -78,4 +79,72 @@ export function tablesCsv(sheets) {
     s.rows.forEach((r) => rows.push(r));
   });
   return csvText(rows);
+}
+
+/* ---------------- .xlsx（Excel 原生格式） ---------------- */
+
+const XLSX_TYPES = (n) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${Array.from({ length: n }, (_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('\n')}
+</Types>`;
+
+const XLSX_ROOT_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+/* 0 一般、1 標題（粗體 14）、2 欄名（灰底粗體框線）、3 內容（框線、換行） */
+const XLSX_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE7E6E6"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="4">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+
+const colName = (i) => { let s = ''; for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
+/* 寬度 '3cm' → Excel 字元寬（約 1cm ≈ 4.6 字） */
+const xlsxWidth = (w) => { const m = /^([\d.]+)\s*cm$/.exec(String(w)); return m ? Math.max(4, Math.round(Number(m[1]) * 4.6 * 10) / 10) : 14; };
+const xcell = (ref, v, s) => (typeof v === 'number' && Number.isFinite(v)
+  ? `<c r="${ref}" s="${s}"><v>${v}</v></c>`
+  : `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${x(v ?? '')}</t></is></c>`);
+
+/** 同 tablesOds 的 sheets → .xlsx（Excel 直接開；第一列標題、第二列欄名凍結） @returns {Uint8Array} */
+export function tablesXlsx(sheets, at = new Date()) {
+  const names = sheetNames(sheets);
+  const files = [
+    { name: '[Content_Types].xml', data: XLSX_TYPES(sheets.length) },
+    { name: '_rels/.rels', data: XLSX_ROOT_RELS },
+    { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${
+  names.map((n, i) => `<sheet name="${x(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
+  names.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')
+}<Relationship Id="rId${names.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', data: XLSX_STYLES },
+  ];
+  sheets.forEach((s, si) => {
+    const widths = s.widths || s.headers.map(() => '3cm');
+    const rows = [
+      `<row r="1">${xcell('A1', s.title || names[si], 1)}</row>`,
+      `<row r="2">${s.headers.map((h, ci) => xcell(`${colName(ci)}2`, h, 2)).join('')}</row>`,
+      ...s.rows.map((r, ri) => `<row r="${ri + 3}">${r.map((v, ci) => xcell(`${colName(ci)}${ri + 3}`, v, 3)).join('')}</row>`),
+    ];
+    files.push({ name: `xl/worksheets/sheet${si + 1}.xml`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${si ? '' : ' tabSelected="1"'}><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${
+  widths.map((w, ci) => `<col min="${ci + 1}" max="${ci + 1}" width="${xlsxWidth(w)}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.join('')}</sheetData></worksheet>` });
+  });
+  return zipStore(files, at);
 }
