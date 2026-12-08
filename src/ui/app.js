@@ -76,6 +76,7 @@ import { auditView } from './views/audit.js';
 import { reportsView, reportRange, reportSheets, restockModal } from './views/reports.js';
 import { tablesOds, tablesCsv, tablesXlsx } from '../core/table-file.js';
 import { previewModal, previewTable, printSheet } from './views/preview.js';
+import { importRowsFromBook, importTemplateSheets, importStartModal, importPreview, importResultSheet } from './views/user-import.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -825,9 +826,10 @@ export function createApp(ds, config) {
         const el = $('#fp-err');
         if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } else UI.toast(`⚠ ${msg}`, 'error');
       };
+      const before = this.user().account;
+      if (this.user().mustChangeAccount && (!$('#fp-account')?.value.trim() || account.toLowerCase() === before.toLowerCase())) return showErr(`請設定自己的帳號（「${before}」是暫時的）`);
       if (!password) return showErr('請設定新密碼');
       if (password !== again) return showErr('兩次輸入的新密碼不一樣');
-      const before = this.user().account;
       try { this.session = await ds.auth.updateMe({ account, password }); }
       catch (ex) { return showErr(ex.message); }
       this.state = freshState();
@@ -5612,9 +5614,9 @@ export function createApp(ds, config) {
         });
         if (!ok) return show(Object.values(errors)[0]);
         try {
-          const u = await ds.users.create(data);
+          const u = await ds.users.create({ ...data, temporary: true }); // 管理員給的是暫時密碼：本人第一次登入要改
           UI.closeModal();
-          UI.toast(`✅ 已新增 ${displayName(u)}（帳號 ${u.account}${u.role === 'admin' ? '・系統管理員' : ''}）${onSaved ? '，現在可以指定了' : ''}`, 'success');
+          UI.toast(`✅ 已新增 ${displayName(u)}（帳號 ${u.account}${u.role === 'admin' ? '・系統管理員' : ''}）；第一次登入會要他改密碼${onSaved ? '，現在可以指定了' : ''}`, 'success', { duration: 6000 });
           if (onSaved) await onSaved(u);
           await this.render();
         } catch (ex) {
@@ -5803,19 +5805,102 @@ export function createApp(ds, config) {
     },
 
 
+    /* ---------- 📥 從 Excel 匯入人員 ---------- */
+    openUserImport() {
+      this._imp = null;
+      UI.openModal(importStartModal({ canUnits: this.access.can(this.user(), 'unit.manage') }), { label: '從 Excel 匯入人員', wide: 'xl' });
+    },
+    userImportTemplate() {
+      UI.download('人員匯入範本.xlsx', new Blob([tablesXlsx(importTemplateSheets({ units: this.units || [] }))], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載範本：填好之後回來按「📂 選擇檔案…」', 'success', { duration: 6000 });
+    },
+    /** 選了檔案 → 讀出每一列 → 伺服器檢查（不建立）→ 👀 預覽 */
+    async userImportFile(input) {
+      const file = input.files?.[0];
+      input.value = ''; // 改好同一個檔案再選一次也會觸發
+      if (!file) return;
+      const err = $('#imp-err');
+      const show = (msg) => { err.textContent = `⚠ ${msg}`; err.classList.remove('hidden'); $('#imp-preview').innerHTML = ''; };
+      err.classList.add('hidden');
+      try {
+        const got = importRowsFromBook(await readSpreadsheet(file));
+        if (got.error) return show(got.error);
+        if (!got.rows.length) return show('檔案裡沒有人員（「姓名」下面是空的）');
+        const sum = await ds.users.importMany({ rows: got.rows, dryRun: true });
+        this._imp = { rows: got.rows, sum, fileName: file.name };
+        $('#imp-preview').innerHTML = importPreview(sum, file.name);
+        $('#imp-preview').scrollIntoView({ block: 'nearest' });
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        show(ex.message);
+      }
+    },
+    /** 確定匯入：分批送（每個暫時密碼都要雜湊，一次 8 個） */
+    async userImportCommit() {
+      const imp = this._imp;
+      if (!imp) return;
+      const ok = imp.sum.rows.filter((r) => r.status === 'new');
+      const rows = imp.rows.filter((r) => ok.some((x) => x.line === r.line))
+        .map((r) => ({ ...r, account: ok.find((x) => x.line === r.line).account })); // 自動編的帳號照預覽的
+      const btn = $('#imp-go');
+      const prog = $('#imp-progress');
+      if (btn) btn.disabled = true;
+      prog.classList.remove('hidden');
+      const created = [];
+      let expiresAt = '';
+      try {
+        for (let i = 0; i < rows.length; i += 8) {
+          prog.textContent = `建立中… ${created.length}／${rows.length} 人（請不要關掉）`;
+          const r = await ds.users.importMany({ rows: rows.slice(i, i + 8) });
+          created.push(...r.rows.filter((x) => x.status === 'created'));
+          expiresAt = r.expiresAt || expiresAt;
+        }
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        prog.textContent = `⚠ 建立到第 ${created.length} 人時出錯：${ex.message}${created.length ? '（已建立的帳號密碼在下面，先下載）' : ''}`;
+        if (!created.length) { if (btn) btn.disabled = false; return; }
+      }
+      this._impResult = importResultSheet(created, expiresAt);
+      this.userImportShow();
+      UI.toast(`✅ 已建立 ${created.length} 個帳號；請先下載或列印帳號密碼清單`, 'success', { duration: 8000 });
+      await this.render();
+    },
+    userImportShow() {
+      if (!this._impResult) return;
+      UI.openModal(previewModal({ sheet: this._impResult, onExcel: 'App.userImportExcel()', onPrint: 'App.userImportPrint()' }), { label: '帳號與暫時密碼', wide: 'xl' });
+    },
+    userImportExcel() {
+      if (!this._impResult) return;
+      UI.download(`人員帳號與暫時密碼_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([this._impResult])], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載：裡面有密碼，發完就刪掉，不要轉寄', 'success', { duration: 6000 });
+    },
+    userImportPrint() {
+      if (!this._impResult) return;
+      UI.closeModal();
+      $('#print-area').innerHTML = printSheet(this._impResult, displayName(this.user()));
+      document.body.classList.add('printing');
+      const done = () => {
+        document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done);
+        this.userImportShow(); // 印完回到清單（還沒下載的可以再下載）
+      };
+      window.addEventListener('afterprint', done);
+      window.print();
+    },
+
     async resetPassword(id) {
       const u = this.admin.users.find((x) => x.id === id);
       if (!u) return;
       const pw = await UI.prompt({
-        title: `重設 ${u.name} 的密碼`, desc: '設定後請告知本人新密碼。',
-        label: '新密碼（至少 4 碼）', required: true, confirmText: '更新密碼',
+        title: `重設 ${u.name} 的密碼`, desc: '這是暫時密碼：告訴本人，他登入後要馬上改成自己的密碼（7 天內要登入，沒改就失效）。原本的密碼會立刻不能用。',
+        label: '暫時密碼（至少 4 碼）', required: true, confirmText: '設定暫時密碼',
       });
       if (pw === null) return;
       const msg = validatePassword(pw);
       if (msg) { UI.toast(`⚠ ${msg}`, 'error'); return; }
       await this.run(async () => {
-        await ds.users.update(id, { password: pw });
-        UI.toast(`🔑 已更新 ${u.name} 的密碼`, 'success');
+        await ds.users.update(id, { password: pw, temporary: true });
+        UI.toast(`🔑 已設定 ${u.name} 的暫時密碼；他登入後要改成自己的`, 'success', { duration: 6000 });
+        await this.render(); // 人員清單標「🔑 暫時密碼」
       });
     },
 

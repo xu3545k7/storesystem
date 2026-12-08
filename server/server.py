@@ -249,9 +249,11 @@ class Engine:
             threading.Thread(target=_pump, args=(self.proc.stdout, self.lines), daemon=True).start()
         err.close()  # 引擎自己有一份
         first = not self.store.data
+        # 全新的資料夾：試用版（--demo）建立假資料；正式版只建一個系統管理員（暫時密碼，第一次登入要改）
+        clean = first and '--demo' not in sys.argv
         if first:
-            log('第一次啟動：建立假資料、把密碼雜湊起來（約 5 秒）…')
-        res = self._send({'op': 'load', 'data': self.store.data, 'entropy': os.urandom(4096).hex()}, timeout=120)
+            log('第一次啟動：建立系統管理員帳號（約 5 秒）…' if clean else '第一次啟動：建立假資料、把密碼雜湊起來（約 5 秒）…')
+        res = self._send({'op': 'load', 'data': self.store.data, 'clean': clean, 'entropy': os.urandom(4096).hex()}, timeout=120)
         try:
             self.store.apply(res.get('changes'))
         except StorageError as e:
@@ -261,6 +263,8 @@ class Engine:
         if res.get('hashed'):
             log(f'已把 {res["hashed"]} 個明碼密碼改成雜湊')
         report_purged(res.get('purged'))
+        if res.get('admin'):
+            show_first_admin(res['admin'])
 
     def tick(self):
         """每小時一次：過了保留天數的已刪除資料永久刪除（沒人用的時候也會清）"""
@@ -329,7 +333,7 @@ class Engine:
     def call(self, method, path, query, body, user_id):
         with self.lock:
             msg = {'op': 'call', 'method': method, 'path': path, 'query': query, 'body': body,
-                   'userId': user_id, 'entropy': os.urandom(256).hex()}
+                   'userId': user_id, 'entropy': os.urandom(1024).hex()}  # 📥 匯入人員：一次幾個暫時密碼＋鹽
             try:
                 res = self._send(msg)
             except Exception as e:  # 引擎掛了：重新啟動（資料以檔案為準），這次回 500
@@ -667,7 +671,7 @@ SRC_DIR = os.path.join(ROOT, 'src')
 # 📜 操作紀錄（audit.log）
 # ---------------------------------------------------------------------------
 # 記「改了什麼」的欄位：只有這些短的設定值（不記密碼、申請內容等）
-AUDIT_FIELDS = ('unitId', 'title', 'role', 'active', 'decision', 'warehouseId', 'location', 'status')
+AUDIT_FIELDS = ('unitId', 'title', 'role', 'active', 'decision', 'warehouseId', 'location', 'status', 'dryRun')
 AUDIT_MAX_ITEMS = 5000          # 一次最多回傳幾筆（新的在前）
 AUDIT_MAX_BYTES = 8 * 1024 * 1024  # 只讀檔案最後這麼多（很舊的請用日期範圍以外的方式查檔案）
 
@@ -939,6 +943,26 @@ def keep_awake():
     except Exception:
         pass
     return False
+
+
+def show_first_admin(admin):
+    """正式版第一次啟動：顯示唯一的系統管理員帳號、暫時密碼，也存一份在資料夾裡（只有自己讀得到）"""
+    path = os.path.join(DATA_DIR, '管理員暫時密碼.txt')
+    text = (f'行政管理系統：第一個系統管理員\n'
+            f'（{time.strftime("%Y-%m-%d %H:%M")} 建立）\n\n'
+            f'帳號：{admin["account"]}\n暫時密碼：{admin["tempPassword"]}\n\n'
+            f'‧ 登入後會要求改成自己的密碼（帳號也可以順便改），改完這組暫時密碼就不能用了，這個檔案可以刪掉。\n'
+            f'‧ 接著到「👥 人員清單」按「📥 從 Excel 匯入人員」，一次建好所有人的帳號。\n')
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BIN, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        saved = f'（也存在 {_shown(path)}）'
+    except OSError:
+        saved = ''
+    log('🔑 全新的系統：只有一個系統管理員，沒有假資料')
+    log(f'   帳號：{admin["account"]}   暫時密碼：{admin["tempPassword"]}   {saved}')
+    log('   登入後會要求改成自己的密碼；再到「👥 人員清單」按「📥 從 Excel 匯入人員」建好所有人')
 
 
 def main():

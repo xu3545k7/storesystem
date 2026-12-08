@@ -34,6 +34,7 @@
  * @property {string}  avatar                  頭像文字（通常是姓名第一個字）
  * @property {boolean} active
  * @property {boolean} [mustChangePassword]   用暫時密碼登入：要先設定新密碼（其他 API 回 403 PASSWORD_CHANGE_REQUIRED）
+ * @property {boolean} [mustChangeAccount]    匯入的人：帳號也是暫時的（u001…），第一次登入設定新密碼時要一併換成自己的帳號
  * @property {string}  [tempPasswordExpiresAt] 暫時密碼的到期時間（發出後一天）
  *
  * @typedef {Object} Session
@@ -395,7 +396,7 @@ export const DATA_SOURCE_CONTRACT = {
   records: ['search', 'list', 'get', 'create', 'act', 'withdraw', 'remind', 'resubmit'],
   notifications: ['list', 'markRead'],
   realtime: ['subscribe'],
-  users: ['list', 'reorder', 'create', 'update', 'remove', 'deleted', 'restore', 'purge'],
+  users: ['list', 'reorder', 'create', 'importMany', 'update', 'remove', 'deleted', 'restore', 'purge'],
   permissions: ['get', 'save'],
   grants: ['list', 'forUser', 'create', 'revoke'],
   delegations: ['mine', 'list', 'create', 'cancel'],

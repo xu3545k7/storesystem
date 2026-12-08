@@ -125,6 +125,8 @@ def main():
         cmd += ['--lan', '--keep-awake']
     if cfg['data']:
         cmd += ['--data', os.path.abspath(cfg['data'])]
+    if mode == 'trial':
+        cmd += ['--demo']  # 試用版：全新的資料夾建立假資料（正式版只建一個系統管理員）
 
     firewall = None
     if mode == 'trial':
@@ -135,7 +137,7 @@ def main():
             print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
     else:
         print(f'行政管理系統（後端模式）：{url}')
-        print('測試帳號：admin / wang / chen / zhang / zhou / lin / li，密碼都是 1234（第一次啟動約需 5 秒）')
+        print('第一次啟動（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
     print()
 
     proc = subprocess.Popen(cmd, cwd=ROOT)

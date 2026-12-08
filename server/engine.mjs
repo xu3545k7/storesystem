@@ -218,6 +218,7 @@ const ROUTES = [
   ['GET', '/users/deleted', () => ds.users.deleted()],
   ['PUT', '/users/order', (p, qs, b) => ds.users.reorder(b.ids)],
   ['POST', '/users', (p, qs, b) => ds.users.create(b)],
+  ['POST', '/users/import', (p, qs, b) => ds.users.importMany(b)],
   ['PATCH', '/users/:id', (p, qs, b) => ds.users.update(p.id, b)],
   ['DELETE', '/users/:id', (p) => ds.users.remove(p.id)],
   ['POST', '/users/:id/restore', (p, qs, b) => ds.users.restore(p.id, b)],
@@ -364,10 +365,12 @@ async function handle(msg) {
     setEntropy(msg.entropy);
     bridge.load(msg.data || {});
     ds = createLocalDataSource({ prefix: PREFIX, passwords: hasher, random, server: true });
+    // 全新的正式後端（不是試用版）：不要假資料，只建一個系統管理員
+    const admin = msg.clean ? ds._cleanStart() : null;
     const hashed = hashPlainPasswords();
     hasher.burn(''); // 先算好「帳號不存在」時比對用的雜湊，第一次登入失敗才不會比較慢
     const purged = ds._sweepTrash(); // 已刪除超過保留天數的：永久刪除
-    return { ok: true, hashed, purged, changes: bridge.takeChanges() };
+    return { ok: true, hashed, purged, admin, changes: bridge.takeChanges() };
   }
   // 伺服器每小時叫一次：沒人用的時候，過了保留天數的已刪除資料也會永久刪除
   if (msg.op === 'tick') {

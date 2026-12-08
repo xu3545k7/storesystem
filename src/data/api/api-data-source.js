@@ -216,6 +216,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       list: () => http.get('/users'),
       reorder: (ids) => http.put('/users/order', { ids }),
       create: (input) => http.post('/users', input),
+      importMany: (input) => http.post('/users/import', input),
       update: (id, patch) => http.patch(`/users/${enc(id)}`, patch),
       remove: (id) => http.del(`/users/${enc(id)}`),
       deleted: () => http.get('/users/deleted'),

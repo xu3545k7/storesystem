@@ -16,7 +16,7 @@ import { validateAnnouncement } from '../../core/announcements.js';
 import { normalizeTerms } from '../../domain/terms.js';
 import { createAccess } from '../../core/access.js';
 import { createEngine } from '../../core/engine.js';
-import { validateFormData, validateNewUser, validatePassword, validateTitle, validateAccount, makeTempPassword, TEMP_PASSWORD_HOURS } from '../../core/validation.js';
+import { validateFormData, validateNewUser, validatePassword, validateTitle, validateAccount, makeTempPassword, TEMP_PASSWORD_HOURS, tempDaysOf } from '../../core/validation.js';
 import { validateWorkflow, validateArchiveTarget, validateUnit, validateRanks, cleanSlots, validateTemplate } from '../../core/workflow-rules.js';
 import { BUILTIN_TEMPLATES, isBuiltInTemplate } from '../../domain/workflow-templates.js';
 import { checkQuota, usedThisMonth } from '../../core/quota.js';
@@ -486,6 +486,19 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
   return {
     /** 伺服器每小時、啟動時叫一次：過了保留天數的已刪除資料永久刪除（不是 API，畫面不會用到） */
     _sweepTrash: () => sweepTrash({ force: true }),
+    /**
+     * 正式開始：清掉假資料，只建一個系統管理員（admin），給暫時密碼（不會過期），第一次登入要改
+     * 只有伺服器在「全新的資料夾、不是試用版」第一次啟動時呼叫（server/engine.mjs）
+     * @returns {{ account: string, tempPassword: string }}
+     */
+    _cleanStart() {
+      const tempPassword = makeTempPassword(random);
+      db.cleanData({
+        id: 'u_admin', account: 'admin', name: '系統管理員', title: '', unitId: '', role: 'admin', avatar: '系', active: true,
+        password: passwords.hash(tempPassword), mustChangePassword: true,
+      });
+      return { account: 'admin', tempPassword };
+    },
 
     /* ---------- auth ---------- */
     auth: {
@@ -495,7 +508,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if (!u) { passwords.burn?.(password); throw Errors.unauthorized('帳號或密碼錯誤'); } // 帳號不存在也花一樣的時間
         if (!passwords.verify(String(password ?? ''), u.password)) throw Errors.unauthorized('帳號或密碼錯誤');
         if (!u.active) throw Errors.forbidden('此帳號已停用，請洽系統管理員');
-        if (tempExpired(u)) throw Errors.unauthorized(`暫時密碼已過期（只有 ${TEMP_PASSWORD_HOURS / 24} 天有效），請按「忘記密碼？」重新申請`);
+        if (tempExpired(u)) throw Errors.unauthorized('暫時密碼已過期，請找系統管理員重設，或按「忘記密碼？」重新申請');
         db.setSessionUserId(u.id);
         return sessionOf(sanitize(u));
       },
@@ -522,6 +535,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const account = input.account === undefined ? u.account : String(input.account ?? '').trim();
         const password = String(input.password ?? '');
         if (forced && !password) throw Errors.invalid('請設定新密碼', { password: '請設定新密碼' });
+        if (u.mustChangeAccount && account.toLowerCase() === u.account.toLowerCase()) throw Errors.invalid('請把暫時帳號換成自己的帳號', { account: `「${u.account}」是暫時帳號，請換成自己的` });
         if (!forced && !passwords.verify(String(input.currentPassword ?? ''), u.password)) throw Errors.invalid('目前的密碼不對', { currentPassword: '目前的密碼不對' });
         const errors = {};
         if (account !== u.account) {
@@ -537,6 +551,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if (Object.keys(errors).length) throw Errors.invalid(Object.values(errors)[0], errors);
         if (account === u.account && !password) throw Errors.invalid('沒有要修改的內容');
         u.account = account;
+        if (account !== me.account) delete u.mustChangeAccount;
         if (password) {
           u.password = passwords.hash(password);
           delete u.mustChangePassword;
@@ -2643,9 +2658,124 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const list = db.getUsers();
         if (list.some((x) => x.account.toLowerCase() === data.account.toLowerCase())) throw Errors.conflict('此帳號已被使用');
         const u = { id: `u${Date.now().toString(36)}`, ...data, password: passwords.hash(data.password), unitId: validUnitId(data.unitId), avatar: data.name.slice(0, 1), active: true };
+        // temporary：管理員給的是暫時密碼，本人第一次登入要改成自己的（幾天內沒改就失效）
+        if (input.temporary) Object.assign(u, { mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + tempDaysOf(input.tempDays) * 86400000).toISOString() });
         list.push(u);
         db.saveUsers(list);
         return sanitize(u);
+      },
+      /**
+       * 📥 從 Excel 匯入人員：一列一個人
+       * @param {{ rows: { name, account?, unit?, title?, rank?, admin? }[], dryRun?: boolean, tempDays?: number }} input
+       *   account 空的＝自動編（u001、u002…，本人第一次登入改密碼時可以順便改帳號）
+       *   unit：單位名稱；沒有這個單位就新增（要有「設定單位」）。title：職稱；這個單位沒有就加上（層級：rank 欄 → 別的單位同名職稱 → 最低層）
+       *   admin：是／Y／V／1 ＝系統管理員
+       * dryRun：只檢查、不建立（👀 預覽用）；否則建立沒問題的列，每個人一組暫時密碼（只在這次回應出現）
+       *   每列 status：new 會新增／skip 已經有了（同帳號同姓名）／error 有問題（error 寫原因）
+       *   畫面一次送幾列（每個密碼要雜湊，太多會超過時間）；單位、職稱每次都照現在的資料判斷，分批送也不會重複建立
+       */
+      async importMany(input = {}) {
+        const me = requireAnyPermission('user.manage');
+        const canUnits = serverAccess().can(me, 'unit.manage');
+        const rows = (Array.isArray(input.rows) ? input.rows : []).slice(0, 2000);
+        const users = db.getUsers();
+        const units = db.getUnits().filter((x) => !x.deleted);
+        const ranks = db.getRanks();
+        const s = (v) => String(v ?? '').trim();
+        const yes = (v) => /^(是|y|yes|v|✓|✔|1|true|系統管理員|管理員)$/i.test(s(v));
+        const rankOf = (name, title) => {
+          const r = ranks.find((x) => x.name === s(name)) || (s(name) ? ranks.find((x) => x.name.includes(s(name)) || s(name).includes(x.name)) : null);
+          if (r) return r;
+          const same = units.flatMap((u) => u.titles || []).find((t) => t.title === title);
+          return ranks.find((x) => x.id === same?.rankId) || ranks[0] || null;
+        };
+        const taken = new Set(users.map((u) => u.account.toLowerCase()));
+        const seenAcc = new Set();
+        const seenPeople = new Map(); // '姓名|單位' → 列
+        const newUnits = new Map(); // 名稱 → { titles }
+        const newTitles = new Map(); // 'unitName|title' → rank
+        let seq = Math.max(0, ...users.map((u) => Number(/^u(\d{3,})$/i.exec(u.account)?.[1] || 0)));
+        const nextAccount = () => { let a; do { seq += 1; a = `u${String(seq).padStart(3, '0')}`; } while (taken.has(a) || seenAcc.has(a)); return a; };
+        const out = rows.map((r, i) => {
+          const row = { line: Number(r.line) || i + 2, name: s(r.name), account: s(r.account), unitName: s(r.unit), title: s(r.title), admin: yes(r.admin), status: 'new', error: '' };
+          const fail = (msg) => Object.assign(row, { status: 'error', error: msg });
+          if (!row.name) return fail('沒有姓名');
+          if (row.name.length > 20) return fail('姓名最多 20 字');
+          const titleErr = validateTitle(row.title);
+          if (titleErr) return fail(titleErr);
+          if (row.account) {
+            const accErr = validateAccount(row.account);
+            if (accErr) return fail(accErr);
+            const key = row.account.toLowerCase();
+            if (seenAcc.has(key)) return fail('帳號和上面的重複');
+            const old = users.find((u) => !u.deleted && u.account.toLowerCase() === key);
+            if (old) return old.name === row.name ? Object.assign(row, { status: 'skip', error: '已經有這個帳號了，略過' }) : fail(`帳號已經給「${old.name}」用了`);
+            if (taken.has(key)) return fail('這個帳號以前用過（在已刪除的人員裡），請換一個');
+            seenAcc.add(key);
+          }
+          if (!row.account) { // 沒給帳號（範本不讓大家填）：同單位同姓名＝同一個人
+            const unitId = units.find((u) => u.name === row.unitName)?.id || '';
+            const old = users.find((u) => !u.deleted && u.name === row.name && (u.unitId || '') === unitId);
+            if (old) return Object.assign(row, { status: 'skip', account: old.account, error: `已經有這個人了（帳號 ${old.account}），略過` });
+            const key = `${row.name}|${row.unitName}`;
+            const dup = seenPeople.get(key);
+            if (dup) return fail(`和第 ${dup} 列同單位、同姓名；真的是兩個人，請在姓名加註分開（例如 王小明2）`);
+            seenPeople.set(key, row.line);
+          }
+          if (row.unitName) {
+            const unit = units.find((u) => u.name === row.unitName);
+            if (!unit) {
+              if (!canUnits) return fail(`沒有「${row.unitName}」這個單位（新增單位要有「設定單位」權限）`);
+              if (row.unitName.length > 20) return fail('單位名稱最多 20 字');
+              row.unitNew = true;
+              if (!newUnits.has(row.unitName)) newUnits.set(row.unitName, new Map());
+            }
+            if (row.title && !(unit?.titles || []).some((t) => t.title === row.title)) {
+              if (!canUnits) return fail(`「${row.unitName}」沒有「${row.title}」這個職稱（新增職稱要有「設定單位」權限）`);
+              const key = `${row.unitName}|${row.title}`;
+              if (!newTitles.has(key)) newTitles.set(key, rankOf(r.rank, row.title));
+              row.titleNew = true;
+            }
+            const rk = row.titleNew ? newTitles.get(`${row.unitName}|${row.title}`) : ranks.find((x) => x.id === (unit?.titles || []).find((t) => t.title === row.title)?.rankId);
+            row.rankName = rk?.name || '';
+          }
+          if (!row.account) { row.account = nextAccount(); row.accountAuto = true; seenAcc.add(row.account); }
+          return row;
+        });
+        const counts = { new: out.filter((x) => x.status === 'new').length, skip: out.filter((x) => x.status === 'skip').length, error: out.filter((x) => x.status === 'error').length };
+        const summary = { rows: out, counts, newUnits: [...newUnits.keys()], newTitles: [...newTitles.entries()].map(([k, rk]) => { const [unit, title] = k.split('|'); return { unit, title, rankName: rk?.name || '' }; }) };
+        if (input.dryRun) return summary;
+
+        // 建立：單位、職稱 → 人員（每人一組暫時密碼，第一次登入要改；幾天內沒登入就失效）
+        const unitByName = new Map(units.map((u) => [u.name, u]));
+        for (const [name] of newUnits) {
+          unitByName.set(name, db.saveUnit({ id: `unit_${uid().slice(0, 8)}`, name, phone: '', location: '', supervisors: [], active: true, note: '', titles: [], quotas: [] }));
+        }
+        const touched = new Set();
+        for (const [key, rk] of newTitles) {
+          const [name, title] = key.split('|');
+          const unit = unitByName.get(name);
+          if (!unit || !rk || (unit.titles || []).some((t) => t.title === title)) continue;
+          unit.titles = [...(unit.titles || []), { title, rankId: rk.id }];
+          touched.add(unit);
+        }
+        touched.forEach((u) => db.saveUnit(u));
+        const expiresAt = new Date(Date.now() + tempDaysOf(input.tempDays) * 86400000).toISOString();
+        const list = db.getUsers();
+        const created = [];
+        out.filter((x) => x.status === 'new').forEach((row, k) => {
+          const tempPassword = makeTempPassword(random);
+          const u = {
+            id: `u${Date.now().toString(36)}${k.toString(36)}${uid().slice(0, 3)}`, account: row.account, name: row.name, title: row.title,
+            unitId: row.unitName ? unitByName.get(row.unitName)?.id || '' : '', role: row.admin ? 'admin' : 'staff', avatar: row.name.slice(0, 1), active: true,
+            password: passwords.hash(tempPassword), mustChangePassword: true, mustChangeAccount: true, tempPasswordExpiresAt: expiresAt, // 帳號、密碼都是暫時的：第一次登入兩個都要換
+          };
+          list.push(u);
+          Object.assign(row, { status: 'created', tempPassword, userId: u.id });
+          created.push(u);
+        });
+        db.saveUsers(list);
+        return { ...summary, expiresAt, counts: { ...counts, created: created.length } };
       },
       async update(id, patch = {}) {
         const me = requireAnyPermission('user.manage');
@@ -2676,8 +2806,13 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if ('active' in patch) u.active = !!patch.active;
         if ('password' in patch) {
           u.password = passwords.hash(String(patch.password));
-          delete u.mustChangePassword; // 管理員直接設了密碼：暫時密碼作廢
-          delete u.tempPasswordExpiresAt;
+          if (patch.temporary) {
+            // 暫時密碼：本人登入後要先改成自己的（幾天內沒改就失效）
+            Object.assign(u, { mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + tempDaysOf(patch.tempDays) * 86400000).toISOString() });
+          } else {
+            delete u.mustChangePassword; // 直接設成正式密碼：原本的暫時密碼作廢
+            delete u.tempPasswordExpiresAt;
+          }
         }
         db.saveUsers(list);
         return sanitize(u);
