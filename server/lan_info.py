@@ -102,6 +102,27 @@ def addresses():
     return sorted(rows, key=lambda r: order.get(r['kind'], 2))
 
 
+def url(host, port, scheme='http'):
+    """網址：80（http 預設）就不用寫 port，比較好記"""
+    default = 443 if scheme == 'https' else 80
+    return f'{scheme}://{host}' if int(port) == default else f'{scheme}://{host}:{port}'
+
+
+def computer_name():
+    """用電腦名稱連的網址（不用記 IP）：Windows 用電腦名稱（網域裡會是完整名稱），Mac 用「名稱.local」。
+    名稱裡有中文、空白等不適合當網址的字就不列"""
+    name = ''
+    if sys.platform == 'darwin':
+        name = _run(['scutil', '--get', 'LocalHostName'], timeout=5).strip()
+        name = f'{name}.local' if name else ''
+    else:
+        name = socket.gethostname()
+        if os.name == 'nt' and os.environ.get('USERDNSDOMAIN'):  # 加入網域的電腦：完整名稱（網域 DNS 查得到）
+            name = f'{name}.{os.environ["USERDNSDOMAIN"]}'
+    name = name.lower()
+    return name if re.fullmatch(r'[a-z0-9]([a-z0-9.-]*[a-z0-9])?', name) and name != 'localhost' else ''
+
+
 def copy_to_clipboard(text):
     if os.environ.get('NO_CLIPBOARD'):
         return False
@@ -132,9 +153,12 @@ def show(port, firewall_ready=None, wired_only=False):
     print('👉 給同事的網址（用瀏覽器打開）：')
     for r in rows:
         label = f'{r["kind"]}（{r["name"]}）' if r['name'] and r['name'] != r['kind'] else (r['kind'] or '')
-        print(f'     http://{r["ip"]}:{port}' + (f'    ← {label}' if label else ''))
-    if copy_to_clipboard(f'http://{rows[0]["ip"]}:{port}'):
+        print(f'     {url(r["ip"], port)}' + (f'    ← {label}' if label else ''))
+    if copy_to_clipboard(url(rows[0]['ip'], port)):
         print('   （第一個網址已經複製好，可以直接貼給同事）')
+    name = computer_name()
+    if name:
+        print(f'   比較好記的：{url(name, port)}（用電腦名稱；有些網路查不到，連不到就用上面的）')
     if wired_only:
         print('   🔌 只開在有線網路：同事也要用網路線連公司網路，Wi-Fi 連不進來（資安要求）。')
     elif {'有線', 'Wi-Fi'} <= kinds:

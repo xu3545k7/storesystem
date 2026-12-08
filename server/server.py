@@ -48,6 +48,7 @@ import storage  # noqa: E402  同一個資料夾：資料放哪裡、怎麼安�
 from storage import StorageError, shown as _shown  # noqa: E402
 import folders  # noqa: E402  💽 存放位置：瀏覽資料夾、電子歸檔存成檔案
 import tunnel  # noqa: E402  🌐 公開網址：Cloudflare 臨時通道
+import lan_info  # noqa: E402  網址的寫法（80 不用寫 port）
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key', '--bind')  # 後面接一個值的參數
@@ -1078,7 +1079,7 @@ def main():
         for s in servers:
             s.server_close()
         sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗），或位址 {h} 現在不能用（網路線拔掉了？）。\n'
-                 f'  直接打開 http://127.0.0.1:{port} 試試；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
+                 f'  直接打開 {lan_info.url("127.0.0.1", port)} 試試；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
     httpd = servers[0]
     try:
         tls = all([enable_tls(s) for s in servers])
@@ -1121,12 +1122,12 @@ def main():
     if '--keep-awake' in sys.argv and keep_awake():
         log('開著的時候這台電腦不會自己睡著（筆電闔上還是會睡）')
     scheme = 'https' if tls else 'http'
-    where = '、'.join(f'{scheme}://{h}:{port}' for h in hosts) if bind else f'{scheme}://{"這台電腦的 IP" if host == "0.0.0.0" else "127.0.0.1"}:{port}'
+    where = '、'.join(lan_info.url(h, port, scheme) for h in hosts) if bind else lan_info.url('這台電腦的 IP' if host == '0.0.0.0' else '127.0.0.1', port, scheme)
     log(f'後端已啟動：{where}  （資料：{_shown(DATA_DIR)}）')
     if LOC.source not in ('', '--data') or LOC.custom_backups:
         log(f'資料位置設定在 {LOC.source or "預設"}；備份：{_shown(BACKUP_DIR)}')
     if bind:
-        log(f'🔌 只開在有線網路：{"、".join(f"http://{h}:{port}" for h in bind)}（Wi-Fi 連不進來）')
+        log(f'🔌 只開在有線網路：{"、".join(lan_info.url(h, port, scheme) for h in bind)}（Wi-Fi 連不進來）')
     if (host == '0.0.0.0' or bind) and not tls:
         log('⚠ 這是 HTTP（沒有加密），只在信任的內網用；手機也收不到跳出的通知（要 https，見 docs/security.md）')
     # 關掉終端機視窗（SIGHUP）或被結束（SIGTERM）時，也要好好收尾、關掉引擎
