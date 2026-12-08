@@ -123,6 +123,7 @@ const RULES = [
 
   ['POST', '/admin/restore', 'system', () => '還原備份（整份資料換掉）'],
   ['POST', '/system/reset', 'system', () => '重置假資料（整份資料換掉）'],
+  ['PUT', '/system/public', 'system', (p, e) => (e.detail?.on ? '🌐 開啟公開網址' : '🌐 關閉公開網址')],
   ['GET', '/admin/backup', 'system', () => '下載完整備份'],
   ['POST', '/admin/notifications/purge', 'system', () => '清除舊通知'],
   ['POST', '/support/requests', 'system', () => '請系統管理員協助'],

@@ -59,6 +59,7 @@ export const SYSTEM_MENU = [
   { view: 'terms', label: '🔤 用詞設定', perm: 'settings.manage', desc: '改畫面上的叫法，例如「最低庫存」「剩餘可領」' },
   { view: 'audit', label: '📜 操作紀錄', perm: 'audit.view', desc: '誰在什麼時候做了什麼：登入、改人員、送出申請、進貨盤點…（出問題時查這裡）' },
   { view: 'storage', label: '💽 存放位置', perm: 'storage.manage', desc: '資料庫、備份、電子歸檔檔案放在哪（例如 NAS）、連不連得到、剩多少空間；換位置' },
+  { view: 'public', label: '🌐 公開網址', perm: 'public.manage', desc: '開了以後，辦公室外面（家裡、手機網路）也能用 https 網址連進來' },
   { view: 'trash', label: '🗑 已刪除的資料', perm: 'trash.manage', desc: '刪除後保留幾天（預設 3 天，之後自動永久刪除）；全部的已刪除資料在這裡恢復或永久刪除' },
 ];
 

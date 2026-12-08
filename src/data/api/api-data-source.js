@@ -269,6 +269,8 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       createFolder: (path, name) => http.post('/system/storage/folder', { path, name }),
       moveData: (o) => http.post('/system/storage/move', o),
       setBackupFolder: (folder) => http.put('/system/storage/backups', { folder }),
+      publicLink: () => http.get('/system/public'),
+      setPublicLink: (on) => http.put('/system/public', { on: !!on }),
     },
   };
 }

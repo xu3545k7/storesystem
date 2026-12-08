@@ -61,6 +61,7 @@ import { setTrashContext, trashView, TRASH_KINDS } from './views/trash.js';
 import { detailDrawer } from './views/detail.js';
 import { historyView, historyResults, buildCsv, toCsv } from './views/history.js';
 import { storageView, folderPicker } from './views/storage.js';
+import { publicLinkView } from './views/public-link.js';
 import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIELDS, DEFAULT_FIELDS } from './views/relations.js';
 import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
 import { notifyCategory } from '../domain/notifications.js';
@@ -323,6 +324,7 @@ export function createApp(ds, config) {
         inventory: this.warehouses.some((w) => w.canView) || can('warehouse.manage') || can('location.manage'),
         terms: can('settings.manage'),
         storage: can('storage.manage'),
+        public: can('public.manage'),
         relations: false, // 下面算：看得到倉庫或財產
         // 🏷️ 財產：有權限看全部、自己有保管或等接收的、單位主管
         assets: (() => { const a = this.assetSummary || {}; return !!(a.canViewAll || a.canManage || a.canCategories || a.mine || a.receive || a.supervisor); })(),
@@ -498,6 +500,9 @@ export function createApp(ds, config) {
           break;
         case 'storage':
           if (!(live && UI.isModalOpen() && $('#folder-picker'))) await this.renderStorage();
+          break;
+        case 'public':
+          await this.renderPublicLink();
           break;
         case 'audit':
           if (!(live && document.activeElement?.id === 'au-q')) await this.renderAudit({ live }); // 正在打字搜尋時不重畫
@@ -5366,6 +5371,26 @@ export function createApp(ds, config) {
       // 正在寫檔案：過一下再看一次進度
       clearTimeout(this._storageTimer);
       if (this._storage.archiveFiles?.busy) this._storageTimer = setTimeout(() => this.state.view === 'storage' && this.renderStorage().catch(() => {}), 2500);
+    },
+
+    /* ---------- 🌐 公開網址 ---------- */
+    async renderPublicLink() {
+      const p = await ds.system.publicLink();
+      if (this.state.view !== 'public') return;
+      $('#app-main').innerHTML = publicLinkView(p);
+      // 下載、連線中：過幾秒再看一次
+      clearTimeout(this._publicTimer);
+      if (p.on && p.status !== 'ready' && p.status !== 'error') this._publicTimer = setTimeout(() => this.state.view === 'public' && this.renderPublicLink().catch(() => {}), 2500);
+    },
+    async setPublicLink(on) {
+      if (!on) {
+        const p = await ds.system.publicLink().catch(() => ({}));
+        const msg = p.viaTunnel ? '關掉公開網址？\n\n你現在就是從公開網址連進來的，關掉後這個畫面會斷線，要回辦公室網路才能再開。' : '關掉公開網址？\n\n在外面的人會馬上斷線；之後再開會是新的網址。';
+        if (!confirm(msg)) return;
+      }
+      try { await ds.system.setPublicLink(on); } catch (ex) { return this.handleError(ex); }
+      UI.toast(on ? '🌐 公開網址開啟中…（第一次要下載程式，約 1～2 分鐘）' : '🌐 已關閉公開網址', on ? 'info' : 'success');
+      await this.renderPublicLink();
     },
 
     copyText(text) {
