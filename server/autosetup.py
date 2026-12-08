@@ -21,7 +21,7 @@ import zipfile
 NODE_DIST = 'https://nodejs.org/dist'
 RULE = '行政管理系統'
 OLD_RULES = ('行政管理系統（給同事試用）', '機構行政流程系統（給同事試用）',)  # 改名前建立的規則：一樣認得，重新設定時一起換掉
-RULE_DESC = '讓同一個網路的同事連到行政管理系統（start.bat 自動加的；不用時可以刪除）'
+RULE_DESC = '讓同一個網路、用網路線的同事連到行政管理系統（start.bat 自動加的；不用時可以刪除）'
 RUNTIME_README = """這個資料夾是 start.bat 自動下載的「免安裝版」程式：
   python\\   Python（https://www.python.org 官方 embeddable 版）
   node\\     Node.js（https://nodejs.org 官方版，已核對校驗碼）
@@ -140,7 +140,8 @@ def _rules():
     return '@(' + ', '.join(_q(r) for r in (RULE, *OLD_RULES)) + ')'
 
 
-def firewall_check_script(port, exe):
+def firewall_check_script(port, exe, wired=True):
+    iface = "-and (($r | Get-NetFirewallInterfaceTypeFilter).InterfaceType -eq 'Wired')" if wired else ''
     return f"""
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $exe = {_q(exe)}
@@ -149,7 +150,7 @@ foreach ($r in @(Get-NetFirewallRule -DisplayName {_rules()} -ErrorAction Silent
   if ($r.Enabled -ne 'True' -or $r.Action -ne 'Allow' -or $r.Direction -ne 'Inbound') {{ continue }}
   $app = ($r | Get-NetFirewallApplicationFilter).Program
   $ports = @(($r | Get-NetFirewallPortFilter).LocalPort)
-  if ($app -ieq $exe -and $ports -contains '{int(port)}') {{ $ok = $true }}
+  if ($app -ieq $exe -and $ports -contains '{int(port)}' {iface}) {{ $ok = $true }}
 }}
 # 之前在防火牆視窗按過「取消」會留下封鎖規則（封鎖比允許優先）
 $blocked = @(Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -ieq $exe }} | Get-NetFirewallRule |
@@ -158,21 +159,22 @@ if ($ok -and $blocked -eq 0) {{ 'READY' }} elseif ($blocked) {{ 'BLOCKED' }} els
 """
 
 
-def firewall_setup_script(port, exe):
+def firewall_setup_script(port, exe, wired=True):
+    iface = ' -InterfaceType Wired' if wired else ''  # 資安：只有網路線進得來，Wi-Fi 一律擋
     return f"""
 $exe = {_q(exe)}
 Get-NetFirewallRule -DisplayName {_rules()} -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -ieq $exe }} | Get-NetFirewallRule |
   Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName {_q(RULE)} -Description {_q(RULE_DESC)} -Direction Inbound -Action Allow `
-  -Program $exe -Protocol TCP -LocalPort {int(port)} -RemoteAddress LocalSubnet -Profile Any | Out-Null
+  -Program $exe -Protocol TCP -LocalPort {int(port)} -RemoteAddress LocalSubnet -Profile Any{iface} | Out-Null
 """
 
 
-def firewall_state(port, exe=None):
+def firewall_state(port, exe=None, wired=True):
     """'READY'（已開放）、'MISSING'、'BLOCKED' 或 'UNKNOWN'（查不到）"""
     try:
-        out = _ps(firewall_check_script(port, exe or sys.executable)).stdout.decode('utf-8', 'replace')
+        out = _ps(firewall_check_script(port, exe or sys.executable, wired)).stdout.decode('utf-8', 'replace')
     except Exception:
         return 'UNKNOWN'
     for word in ('READY', 'BLOCKED', 'MISSING'):
@@ -181,14 +183,14 @@ def firewall_state(port, exe=None):
     return 'UNKNOWN'
 
 
-def firewall_setup(port, exe=None):
+def firewall_setup(port, exe=None, wired=True):
     """用系統管理員權限加規則（Windows 會問「要允許變更嗎？」）；回傳設定後的狀態"""
     exe = exe or sys.executable
-    inner = _encoded(firewall_setup_script(port, exe))
+    inner = _encoded(firewall_setup_script(port, exe, wired))
     outer = ("Start-Process -FilePath powershell -Verb RunAs -Wait -WindowStyle Hidden "
              f"-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{inner}'")
     try:
         _ps(outer, timeout=600)
     except Exception:
         pass
-    return firewall_state(port, exe)
+    return firewall_state(port, exe, wired)

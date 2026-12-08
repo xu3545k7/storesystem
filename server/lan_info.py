@@ -115,9 +115,16 @@ def copy_to_clipboard(text):
         return False
 
 
-def show(port, firewall_ready=None):
-    """firewall_ready=True：防火牆已經用 LocalSubnet 規則開放（公用網路也可以），不用提醒網路類型"""
+def show(port, firewall_ready=None, wired_only=False):
+    """firewall_ready=True：防火牆已經用 LocalSubnet 規則開放（公用網路也可以），不用提醒網路類型
+    wired_only=True：資安要求只開有線，只列有線的網址"""
     rows = addresses()
+    if wired_only:
+        rows = [r for r in rows if r['kind'] == '有線']
+        if not rows:
+            print('⚠ 這台電腦沒有接網路線：現在只有這台電腦自己能用（為了資安，Wi-Fi 不開放）。')
+            print('   接上網路線後，關掉這個視窗再開一次，就會列出給同事的網址。')
+            return rows
     if not rows:
         print('⚠ 這台電腦現在沒有接上網路（Wi-Fi 或網路線），別人連不到。')
         return rows
@@ -128,7 +135,9 @@ def show(port, firewall_ready=None):
         print(f'     http://{r["ip"]}:{port}' + (f'    ← {label}' if label else ''))
     if copy_to_clipboard(f'http://{rows[0]["ip"]}:{port}'):
         print('   （第一個網址已經複製好，可以直接貼給同事）')
-    if {'有線', 'Wi-Fi'} <= kinds:
+    if wired_only:
+        print('   🔌 只開在有線網路：同事也要用網路線連公司網路，Wi-Fi 連不進來（資安要求）。')
+    elif {'有線', 'Wi-Fi'} <= kinds:
         print('   這台同時接了有線和 Wi-Fi：用網路線的人給「有線」的網址，用 Wi-Fi 的人給「Wi-Fi」的網址（同一個系統、同一份資料）。')
     else:
         other = '也連上 Wi-Fi（網路線不用拔）' if kinds == {'有線'} else '也接上網路線（Wi-Fi 不用關）' if kinds == {'Wi-Fi'} else '同時接上那個網路'

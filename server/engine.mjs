@@ -253,6 +253,7 @@ const ROUTES = [
   // 💽 存放位置：資料夾、空間、搬移由 server.py 處理（這裡只管權限和設定）
   ['GET', '/system/storage', () => ds.system.storage()],
   ['GET', '/system/storage/allowed', () => ds.system.storageAllowed()],
+  ['GET', '/system/public/allowed', () => ds.system.publicAllowed()],
   ['PUT', '/system/archive-files', (p, qs, b) => ds.system.setArchiveFiles(b)],
 ].map(([method, pattern, fn]) => {
   const names = [];

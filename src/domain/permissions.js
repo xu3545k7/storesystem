@@ -32,6 +32,7 @@ export const PERMISSION_DEFS = [
   { key: 'access.manage',    group: '系統管理', short: '設定資料權限', label: '🔐 資料權限：設定誰能查看／管理哪個倉庫、誰能查看哪個業務的全部單據（可看到成員名單）' },
   { key: 'audit.view',       group: '系統管理', short: '查看操作紀錄', label: '📜 操作紀錄：誰在什麼時候做了什麼（登入、改人員與組織、送單審核、進貨盤點…）（可看到成員名單）' },
   { key: 'storage.manage',   group: '系統管理', short: '存放位置', label: '💽 存放位置：看資料、備份、電子歸檔檔案放在哪裡（例如 NAS）、有沒有連上、剩多少空間；搬到別的位置、開關「歸檔與申請紀錄存成檔案」' },
+  { key: 'public.manage',    group: '系統管理', short: '公開網址', label: '🌐 公開網址：開關「從辦公室外面也連得到」（Cloudflare 臨時通道，https 加密）' },
   { key: 'data.manage',      group: '系統管理', short: '資料庫管理', label: '資料庫管理：瀏覽全部資料、修正單據、歸檔目標、備份還原（可看到成員名單）' },
   { key: 'settings.manage',  group: '系統管理', short: '修改用詞', label: '修改系統用詞（例如「剩餘可領」「最低庫存」等名稱）' },
   { key: 'trash.manage',     group: '系統管理', short: '設定保留天數', label: '設定已刪除的資料保留幾天（之後自動永久刪除，不能再恢復）；手動永久刪除照各種資料原本的刪除權限' },

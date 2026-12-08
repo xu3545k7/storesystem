@@ -25,3 +25,6 @@ node_modules/
 
 # 啟動失敗時 launch.py 存的錯誤訊息
 啟動錯誤.txt
+
+# 自動下載的免安裝版 Python、Node.js、cloudflared
+runtime/

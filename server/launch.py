@@ -108,16 +108,28 @@ def ensure_engine():
     return False
 
 
-def ensure_firewall(port):
+def network_args():
+    """預設只開在有線網路（資安：Wi-Fi 連不進來）；WF_NETWORK=all 才開放所有網路。
+    回傳（給 server.py 的參數, 是否只限有線）"""
+    if os.environ.get('WF_NETWORK', '').strip().lower() == 'all':
+        return ['--lan'], False
+    try:
+        wired = [r['ip'] for r in lan_info.addresses() if r['kind'] == '有線']
+    except Exception:
+        wired = []
+    return (['--bind', ','.join(wired)] if wired else []), True
+
+
+def ensure_firewall(port, wired=True):
     """Windows：防火牆要開放這個系統，同事才連得進來。回傳 True／False／None（不是 Windows）"""
     if os.name != 'nt':
         return None
-    state = autosetup.firewall_state(port)
+    state = autosetup.firewall_state(port, wired=wired)
     if state == 'READY':
         return True
-    print('🛡 讓同事連得進來：要在 Windows 防火牆開放這個系統（只開 {port}、只限同一個網路）。'.format(port=port))
+    print('🛡 讓同事連得進來：要在 Windows 防火牆開放這個系統（只開 {port}、只限同一個網路{w}）。'.format(port=port, w='、只限網路線' if wired else ''))
     print('   等一下 Windows 會問「要允許此應用程式變更您的裝置嗎？」請按「是」（只有第一次）。')
-    state = autosetup.firewall_setup(port)
+    state = autosetup.firewall_setup(port, wired=wired)
     if state == 'READY':
         print('✅ 防火牆設定好了。\n')
         return True
@@ -152,7 +164,7 @@ def main():
     # 已經有一個在跑（之前開的視窗還沒關）→ 直接打開網頁，不要再開第二個
     if listening(port):
         print('已經在跑了。')
-        lan_info.show(port)
+        lan_info.show(port, wired_only=network_args()[1])
         print('要重新啟動：先到原本那個視窗按 Ctrl + C 關掉，再開一次。')
         open_page(port)
         return 0
@@ -161,11 +173,12 @@ def main():
         return 1
     autosetup.write_runtime_readme(srv.RUNTIME_DIR)
 
-    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), '--lan', '--keep-awake']
+    net, wired_only = network_args()
+    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), *net, '--keep-awake']
     print('行政管理系統')
     print('第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
-    firewall = ensure_firewall(port)  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
-    if sys.platform == 'darwin':
+    firewall = ensure_firewall(port, wired_only) if net else None  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
+    if sys.platform == 'darwin' and net:
         print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
     print()
 
@@ -192,9 +205,9 @@ def main():
             time.sleep(0.5)
         if proc.poll() is None:
             print()
-            lan_info.show(port, firewall_ready=firewall)
+            lan_info.show(port, firewall_ready=firewall, wired_only=wired_only)
             print(f'   這台電腦自己用：{url}')
-            print('   連不進去：對方要和這台在同一個辦公室網路（訪客 Wi-Fi 通常不行）；這台電腦不能睡著或闔上。')
+            print('   連不進去：對方要和這台在同一個辦公室網路' + ('、用網路線' if wired_only else '（訪客 Wi-Fi 通常不行）') + '；這台電腦不能睡著或闔上。')
         if proc.poll() is None:
             print()
             print('關閉：按 Ctrl + C，或直接關掉這個視窗')

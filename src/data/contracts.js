@@ -367,6 +367,8 @@
  *
  * @property {Object} system
  * @property {() => Promise<void>}                                     system.reset  POST /api/system/reset（需 system.reset；僅測試環境）
+ * @property {() => Promise<{on, status, url, error, installed}>}      system.publicLink    GET /api/system/public（🌐 公開網址，需 public.manage）
+ * @property {(on: boolean) => Promise<{on, status, url, error}>}     system.setPublicLink PUT /api/system/public（開／關 Cloudflare 臨時通道）
  */
 
 /**

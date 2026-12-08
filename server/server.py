@@ -47,9 +47,10 @@ sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
 import storage  # noqa: E402  同一個資料夾：資料放哪裡、怎麼安全地讀寫
 from storage import StorageError, shown as _shown  # noqa: E402
 import folders  # noqa: E402  💽 存放位置：瀏覽資料夾、電子歸檔存成檔案
+import tunnel  # noqa: E402  🌐 公開網址：Cloudflare 臨時通道
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key')  # 後面接一個值的參數
+VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key', '--bind')  # 後面接一個值的參數
 
 
 def _flag(name):
@@ -487,6 +488,7 @@ class Limiter:
 STORE = None
 ENGINE = None
 EXPORTER = None
+TUNNEL = None
 PORT = 8090
 SESSIONS = Sessions()
 LIMITER = Limiter()
@@ -508,7 +510,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---- 共用 ----
+    def from_tunnel(self):
+        """經過公開網址（cloudflared 在這台電腦上轉進來的）"""
+        return self.client_address[0] in ('127.0.0.1', '::1') and bool(self.headers.get('CF-Connecting-IP'))
+
     def ip(self):
+        # 經過公開網址：每個人都是從 127.0.0.1 進來，真正的 IP 在 Cloudflare 帶的標頭（防暴力破解才分得出人）
+        if self.from_tunnel():
+            return self.headers.get('CF-Connecting-IP', '').strip()[:64]
         return self.client_address[0]
 
     def cookie(self):
@@ -591,7 +600,10 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         host = self.headers.get('Host', '')
         if origin:
-            return origin in (f'http://{host}', f'https://{host}')
+            if origin in (f'http://{host}', f'https://{host}'):
+                return True
+            # 經過公開網址：Host 可能是 127.0.0.1，網頁是 https://….trycloudflare.com
+            return self.from_tunnel() and bool(TUNNEL) and bool(TUNNEL.url) and origin == TUNNEL.url
         site = self.headers.get('Sec-Fetch-Site')
         return site in (None, 'same-origin', 'none')
 
@@ -653,6 +665,18 @@ class Handler(BaseHTTPRequestHandler):
             if ctx.get('status') != 200:
                 return self.finish_api(started, method, path, user, ctx.get('status', 500), ctx.get('body'))
             return self.finish_api(started, method, path, user, 200, {'items': entries, 'names': ctx.get('body') or {}, 'truncated': truncated})
+        # 🌐 公開網址：開關 Cloudflare 臨時通道（引擎只確認權限）
+        if path == '/system/public' and method in ('GET', 'PUT'):
+            ok = ENGINE.call('GET', '/system/public/allowed', {}, {}, user)
+            if ok.get('status') != 200:
+                return self.finish_api(started, method, path, user, ok.get('status', 500), ok.get('body'))
+            if method == 'PUT':
+                on = bool(body.get('on')) if isinstance(body, dict) else False
+                out = TUNNEL.set(on)
+                log(f'🌐 {user} {"開啟" if on else "關閉"}公開網址')
+            else:
+                out = TUNNEL.snapshot()
+            return self.finish_api(started, method, path, user, 200, {**out, 'viaTunnel': self.from_tunnel()}, detail=audit_detail(body) if method == 'PUT' else None)
         # 💽 存放位置：瀏覽資料夾、建資料夾、搬資料、改備份位置（引擎只確認權限，檔案的事在這裡做）
         if path in STORAGE_ACTIONS and method == STORAGE_ACTIONS[path]:
             ok = ENGINE.call('GET', '/system/storage/allowed', {}, {}, user)
@@ -736,7 +760,7 @@ SRC_DIR = os.path.join(ROOT, 'src')
 # 📜 操作紀錄（audit.log）
 # ---------------------------------------------------------------------------
 # 記「改了什麼」的欄位：只有這些短的設定值（不記密碼、申請內容等）
-AUDIT_FIELDS = ('unitId', 'title', 'role', 'active', 'decision', 'warehouseId', 'location', 'status', 'dryRun')
+AUDIT_FIELDS = ('unitId', 'title', 'role', 'active', 'decision', 'warehouseId', 'location', 'status', 'dryRun', 'on')
 AUDIT_MAX_ITEMS = 5000          # 一次最多回傳幾筆（新的在前）
 AUDIT_MAX_BYTES = 8 * 1024 * 1024  # 只讀檔案最後這麼多（很舊的請用日期範圍以外的方式查檔案）
 
@@ -1031,26 +1055,36 @@ def show_first_admin(admin):
 
 
 def main():
-    global STORE, ENGINE, EXPORTER, PORT
+    global STORE, ENGINE, EXPORTER, PORT, TUNNEL
     args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and sys.argv[i - 1] not in VALUE_FLAGS]
     port = int(args[0]) if args else 8090
     PORT = port
-    host = '0.0.0.0' if '--lan' in sys.argv else '127.0.0.1'
+    # --bind 192.168.1.152[,…]：只開在這幾個位址（launch.py 給有線網路的位址＝只有有線連得到）＋這台電腦自己
+    # --lan：所有網路（有線、Wi-Fi）；都沒有：只有這台電腦
+    bind = [h.strip() for h in (_flag('--bind') or '').split(',') if h.strip()]
+    hosts = ['127.0.0.1', *bind] if bind else ['0.0.0.0' if '--lan' in sys.argv else '127.0.0.1']
+    host = hosts[0] if not bind else 'bind'
     if LOC_ERROR:
         sys.exit(LOC_ERROR)
     kind, engine_path, problem = find_engine()
     if not kind:
         sys.exit(engine_help(problem, engine_path))
     # 先佔住 port：已經有一個在跑（例如之前開的視窗）就直接說清楚，不要再備份、啟動一次
+    servers = []
     try:
-        httpd = Server((host, port), Handler)
+        for h in hosts:
+            servers.append(Server((h, port), Handler))
     except OSError:
-        sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗）。\n'
-                 f'  直接打開 http://127.0.0.1:{port} 就可以用；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
+        for s in servers:
+            s.server_close()
+        sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗），或位址 {h} 現在不能用（網路線拔掉了？）。\n'
+                 f'  直接打開 http://127.0.0.1:{port} 試試；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
+    httpd = servers[0]
     try:
-        tls = enable_tls(httpd)
+        tls = all([enable_tls(s) for s in servers])
     except SystemExit:
-        httpd.server_close()
+        for s in servers:
+            s.server_close()
         raise
     # 資料：確認找得到、沒有別的伺服器在用，才讀進來（有問題就停在這裡，什麼都不改）
     lock = None
@@ -1073,22 +1107,28 @@ def main():
             ENGINE.stop()
         if lock:
             lock.release()
-        httpd.server_close()
+        for s in servers:
+            s.server_close()
         sys.exit(str(e))
     if LOC.source not in ('', '--data'):
         storage.remember(DATA_DIR)  # 自訂位置（NAS）：記下來，之後沒接上時認得出來
     EXPORTER = folders.Exporter(ENGINE.archive_files, log)
     EXPORTER.start()
+    TUNNEL = tunnel.Tunnel(port, RUNTIME_DIR, lambda: os.path.join(DATA_DIR, 'public.json'), log)
+    TUNNEL.load()  # 上次開著公開網址：自動再連（網址會換新的）
     if kind == 'node':
         log(f'商業規則引擎：Node.js（{engine_path}）')
     if '--keep-awake' in sys.argv and keep_awake():
         log('開著的時候這台電腦不會自己睡著（筆電闔上還是會睡）')
     scheme = 'https' if tls else 'http'
-    log(f'後端已啟動：{scheme}://{"這台電腦的 IP" if host == "0.0.0.0" else "127.0.0.1"}:{port}  （資料：{_shown(DATA_DIR)}）')
+    where = '、'.join(f'{scheme}://{h}:{port}' for h in hosts) if bind else f'{scheme}://{"這台電腦的 IP" if host == "0.0.0.0" else "127.0.0.1"}:{port}'
+    log(f'後端已啟動：{where}  （資料：{_shown(DATA_DIR)}）')
     if LOC.source not in ('', '--data') or LOC.custom_backups:
         log(f'資料位置設定在 {LOC.source or "預設"}；備份：{_shown(BACKUP_DIR)}')
-    if host == '0.0.0.0' and not tls:
-        log('⚠ 同一個網路的人都連得到；這是 HTTP（沒有加密），只在信任的內網試用；手機也收不到跳出的通知（要 https，見 docs/security.md）')
+    if bind:
+        log(f'🔌 只開在有線網路：{"、".join(f"http://{h}:{port}" for h in bind)}（Wi-Fi 連不進來）')
+    if (host == '0.0.0.0' or bind) and not tls:
+        log('⚠ 這是 HTTP（沒有加密），只在信任的內網用；手機也收不到跳出的通知（要 https，見 docs/security.md）')
     # 關掉終端機視窗（SIGHUP）或被結束（SIGTERM）時，也要好好收尾、關掉引擎
     def _quit(*_):
         raise KeyboardInterrupt
@@ -1103,16 +1143,22 @@ def main():
             ENGINE.tick()
             EXPORTER.kick()
     threading.Thread(target=_ticker, daemon=True).start()
+    for s in servers[1:]:  # 有線網路的位址：各自一個執行緒
+        threading.Thread(target=s.serve_forever, daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         stop_tick.set()
+        TUNNEL.stop()
         EXPORTER.stop()
         ENGINE.stop()
         STORE.lock.release()  # 搬過資料的話是新位置的 lock
-        httpd.server_close()
+        for s in servers[1:]:
+            s.shutdown()
+        for s in servers:
+            s.server_close()
         log('已停止')
 
 

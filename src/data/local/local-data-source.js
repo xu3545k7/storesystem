@@ -3255,6 +3255,14 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         return { on: !!on, folder: f };
       },
       /** 只確認權限（伺服器做的事：瀏覽資料夾、搬資料、改備份位置） */
+      /** 🌐 公開網址：開關在伺服器（server.py）做，這裡只確認權限 */
+      publicLink: async () => { requireAnyPermission('public.manage'); return { on: false, status: 'off', url: '', local: true }; },
+      setPublicLink: async () => { requireAnyPermission('public.manage'); throw Errors.invalid('瀏覽器試用版沒有伺服器，沒有公開網址可以開；請用 start.command／start.bat 啟動'); },
+      async publicAllowed() {
+        requireAnyPermission('public.manage');
+        if (!SERVER) throw Errors.invalid('瀏覽器試用版沒有伺服器，沒有公開網址可以開');
+        return { ok: true };
+      },
       async storageAllowed() {
         requireAnyPermission('storage.manage');
         if (!SERVER) throw Errors.invalid('瀏覽器試用版的資料存在這個瀏覽器裡，沒有資料夾可以選');
