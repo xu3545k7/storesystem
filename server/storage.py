@@ -4,7 +4,7 @@
 
 位置（先找到的算）：
   資料                                  備份
-  1. --data 資料夾（試用版、測試用）      --backups 資料夾
+  1. --data 資料夾（測試用）      --backups 資料夾
   2. 環境變數 WF_DATA                    WF_BACKUPS
   3. server/storage.json 的 "data"       "backups"（範例：server/storage.example.json）
   4. 預設：server/data                   <資料夾>/backups

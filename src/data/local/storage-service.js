@@ -439,7 +439,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
         KEYS.announcements, KEYS.passwordResets, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks].forEach((k) => write(k, []));
       write(KEYS.rotations, {});
       write(KEYS.sequences, {});
-      write(KEYS.settings, {});
+      write(KEYS.settings, { setupPending: true }); // 管理員第一次登入：帶他匯入人員、領物
       write(KEYS.relations, { groups: [], dismissed: [] });
       svc.ensureElectronicArchive();
     },

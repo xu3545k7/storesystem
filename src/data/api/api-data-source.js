@@ -67,6 +67,8 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       saveTerms: (map) => http.put('/settings/terms', map),
       trash: () => http.get('/settings/trash'),
       saveTrash: (body) => http.put('/settings/trash', body),
+      setup: () => http.get('/settings/setup'),
+      finishSetup: () => http.post('/settings/setup/finish', {}),
       stocktake: () => http.get('/settings/stocktake'),
       saveStocktake: (body) => http.put('/settings/stocktake', body),
     },
@@ -144,7 +146,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       adjust: (input) => http.post('/inventory/adjustments', input),
       transfer: (input) => http.post('/inventory/transfers', input),
       stocktake: ({ warehouseId, month = '' }) => http.get(`/warehouses/${enc(warehouseId)}/stocktake?month=${enc(month)}`),
-      importStocktake: ({ warehouseId, ...body }) => http.post(`/warehouses/${enc(warehouseId)}/stocktake`, body),
+      importStocktake: ({ warehouseId, ...body }) => http.post(`/warehouses/${enc(warehouseId || '_new')}/stocktake`, body), // _new：要匯到還沒建的倉庫（只比對）
       removeItem: (id) => http.del(`/inventory/items/${enc(id)}`),
       deletedItems: ({ warehouseId }) => http.get(`/inventory/items/deleted?warehouseId=${enc(warehouseId)}`),
       restoreItem: (id) => http.post(`/inventory/items/${enc(id)}/restore`),

@@ -16,7 +16,7 @@ const CHIP = 'inline-flex items-center gap-1 rounded-full border-2 px-3 py-0.5 t
  * @param {string} p.format 'ods' | 'csv'
  */
 export function stocktakeModal(p) {
-  const canImport = p.warehouses.some((w) => w.canManage);
+  const canImport = p.warehouses.some((w) => w.canManage) || !!p.canAddWarehouse; // 剛架好還沒有倉庫：匯入時一起建
   const tabBtn = (id, label) => `<button type="button" role="tab" aria-selected="${p.tab === id}" onclick="App.stTab('${id}')"
     class="flex-1 min-h-[48px] px-4 rounded-xl font-bold border-2 ${p.tab === id ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 hover:bg-slate-100'}">${label}</button>`;
   return `
@@ -174,8 +174,12 @@ export function stocktakeImportBody(st, manageable, { canAddWarehouse = false } 
         <label for="st-to-${i}" class="font-bold">匯入到</label>
         <select id="st-to-${i}" onchange="App.stTarget(${i}, this.value)" class="min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white font-semibold">
           ${manageable.map((w) => `<option value="${esc(w.id)}" ${w.id === t.target ? 'selected' : ''}>${esc(w.icon || '📦')} ${esc(w.name)}</option>`).join('')}
+          ${canAddWarehouse ? `<option value="new:${i}" ${t.target === `new:${i}` ? 'selected' : ''}>＋ 新增倉庫「${esc(t.newName || '')}」</option>` : ''}
           <option value="" ${t.target ? '' : 'selected'}>（不匯入）</option>
         </select>
+        ${t.target === `new:${i}` ? `<label for="st-new-${i}" class="font-bold">倉庫名稱</label>
+        <input id="st-new-${i}" value="${esc(t.newName || '')}" maxlength="20" onchange="App.stNewName(${i}, this.value)" class="min-h-[48px] w-48 rounded-xl border-2 border-slate-400 px-3 bg-white font-semibold">
+        <span class="text-sm text-green-800">按「確定匯入」時一起建立</span>` : ''}
       </div>
       ${planHtml(t, { sharedNotice })}
     </section>`).join('');
@@ -188,7 +192,7 @@ export function stocktakeImportBody(st, manageable, { canAddWarehouse = false } 
     <p id="st-err" class="hidden text-red-700 font-semibold whitespace-pre-line" role="alert"></p>
     <div class="sticky bottom-0 bg-white pt-2 pb-1 space-y-2">
       ${ready.length && !dup ? `<p class="text-slate-800">${work.length
-        ? `會寫入 ${work.map((t) => esc(manageable.find((w) => w.id === t.target)?.name || '')).join('、')}：${[total('create') && `新增 ${total('create')} 個品項`, total('qty') && `調整 ${total('qty')} 個數量`, total('info') && `更新 ${total('info')} 個單位／備考`].filter(Boolean).join('、')}`
+        ? `會寫入 ${work.map((t) => esc(t.target.startsWith('new:') ? `${t.newName}（新倉庫）` : manageable.find((w) => w.id === t.target)?.name || '')).join('、')}：${[total('create') && `新增 ${total('create')} 個品項`, total('qty') && `調整 ${total('qty')} 個數量`, total('info') && `更新 ${total('info')} 個單位／備考`].filter(Boolean).join('、')}`
         : '沒有要改的數字；確定匯入會記下表的標題、類別和品項順序，下次匯出跟這張表一樣'}</p>` : ''}
       <div class="flex gap-3">
         <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>

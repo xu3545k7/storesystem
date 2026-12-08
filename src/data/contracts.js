@@ -272,6 +272,8 @@
  * @property {Object} settings
  * @property {() => Promise<Record<string,string>>}                   settings.terms      GET /api/settings/terms（所有人；只回傳改過的用詞，見 domain/terms.js）
  * @property {(map: Record<string,string>) => Promise<Record<string,string>>} settings.saveTerms PUT /api/settings/terms（需 settings.manage）
+ * @property {() => Promise<{pending: boolean, people?: number, warehouses?: number, items?: number}>} settings.setup GET /api/settings/setup（🚀 剛架好的系統：管理員要先匯入人員、領物）
+ * @property {() => Promise<{pending: false}>} settings.finishSetup POST /api/settings/setup/finish（需要 user.manage）
  * @property {() => Promise<{title: string, defaultTitle: string}>}    settings.stocktake  GET /api/settings/stocktake（📋 盤存表的標題）
  * @property {(b: {title: string}) => Promise<{title: string, defaultTitle: string}>} settings.saveStocktake PUT /api/settings/stocktake（能管理任何一個倉庫）
  *
