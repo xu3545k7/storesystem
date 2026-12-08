@@ -69,6 +69,7 @@ const RULES = [
   ['POST', '/locations/move', 'stock', () => '倉庫換地點'],
   ['POST', '/locations/remove', 'stock', () => '刪除地點'],
   ['PUT', '/settings/stocktake', 'stock', () => '修改盤點設定'],
+  ['POST', '/settings/setup/finish', 'people', () => '完成系統初始設定'],
 
   ['POST', '/assets', 'assets', (p, e, N) => `登錄財產${e.ref ? `「${N(e.ref)}」` : ''}`],
   ['PUT', '/assets/:id', 'assets', (p, e, N) => `修改財產「${N(p.id)}」`],

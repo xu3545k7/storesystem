@@ -309,7 +309,9 @@ POST 和 PUT 的規則：
 | POST | `/inventory/adjustments` | `{ itemId, counted, reason }` | `201 StockMovement`（type = ADJUST，qty = 差額） | 能管理品項所屬倉庫；數量相同回 422 |
 | POST | `/inventory/transfers` | `{ fromWarehouseId, toWarehouseId, note?, lines: [{ itemId, qty }] }` | `201 { transferNo, from, to, lines, movements, createdItems }` | **兩邊倉庫都能管理**（缺一邊回 403，訊息說明需要對方倉庫的權限） |
 | GET | `/warehouses/:id/stocktake?month=YYYY-MM` | `month` 省略 = 本月 | `200 { warehouseId, warehouseName, label, title, month, monthText, asOf, rows: [{ no, itemId, name, unit, opening, in, out, closing, note }], totals }` | 能查看該倉庫；未來的月份 422 |
-| POST | `/warehouses/:id/stocktake` | `{ rows: [{ line, name, unit, count, note }], fileName?, title?, label?, month?, apply? }` | `200 { create, change, same, missing, errors, warnings, monthNotice, applied }` | 能管理該倉庫；`apply` 不是 true 時只比對、不寫入；超過 500 列或沒有列 422 |
+| POST | `/warehouses/:id/stocktake` | `{ rows: [{ line, name, unit, count, note }], fileName?, title?, label?, month?, apply? }` | `200 { create, change, same, missing, errors, warnings, monthNotice, applied }` | 能管理該倉庫；`apply` 不是 true 時只比對、不寫入；超過 500 列或沒有列 422。**還沒有的倉庫**：`:id` 用 `_new`、帶 `newWarehouse: { name }` 只比對（全部算新品項，需要 `warehouse.manage`；名稱重複 422）；確定匯入時畫面先 `POST /warehouses`（同時建「○○領用」業務），再用新的 id 送 `apply: true` |
+| GET | `/settings/setup` | — | `200 { pending, people?, warehouses?, items? }` | 🚀 剛架好的系統（空資料夾第一次啟動）：有 `user.manage` 的人首頁先顯示「開始使用」（匯入人員、匯入盤存表）；其他人一律 `{ pending: false }` |
+| POST | `/settings/setup/finish` | — | `200 { pending: false }` | `user.manage`（按「完成，開始使用」） |
 | GET／PUT | `/settings/stocktake` | PUT `{ title }`（空白 = 預設「物品盤存表」） | `200 { title, defaultTitle }` | GET 已登入；PUT 能管理任何一個倉庫 |
 
 **📋 盤存表（`core/stocktake.js`、檔案在 `core/stocktake-file.js`、讀檔在 `shared/spreadsheet.js`）：**

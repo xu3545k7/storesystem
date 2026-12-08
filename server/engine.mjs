@@ -107,12 +107,14 @@ const ROUTES = [
   ['POST', '/locations/remove', (p, qs, b) => ds.locations.remove(b)],
   ['POST', '/locations/move', (p, qs, b) => ds.locations.move(b)],
   ['GET', '/warehouses/:id/stocktake', (p, qs) => ds.inventory.stocktake({ warehouseId: p.id, month: qs.month })],
-  ['POST', '/warehouses/:id/stocktake', (p, qs, b) => ds.inventory.importStocktake({ ...b, warehouseId: p.id })],
+  ['POST', '/warehouses/:id/stocktake', (p, qs, b) => ds.inventory.importStocktake({ ...b, warehouseId: p.id === '_new' ? '' : p.id })],
 
   ['GET', '/settings/terms', () => ds.settings.terms()],
   ['PUT', '/settings/terms', (p, qs, b) => ds.settings.saveTerms(b)],
   ['GET', '/settings/trash', () => ds.settings.trash()],
   ['PUT', '/settings/trash', (p, qs, b) => ds.settings.saveTrash(b)],
+  ['GET', '/settings/setup', () => ds.settings.setup()],
+  ['POST', '/settings/setup/finish', () => ds.settings.finishSetup()],
   ['GET', '/settings/stocktake', () => ds.settings.stocktake()],
   ['PUT', '/settings/stocktake', (p, qs, b) => ds.settings.saveStocktake(b)],
 
@@ -365,7 +367,7 @@ async function handle(msg) {
     setEntropy(msg.entropy);
     bridge.load(msg.data || {});
     ds = createLocalDataSource({ prefix: PREFIX, passwords: hasher, random, server: true });
-    // 全新的正式後端（不是試用版）：不要假資料，只建一個系統管理員
+    // 全新的資料夾（沒加 --demo）：不要假資料，只建一個系統管理員
     const admin = msg.clean ? ds._cleanStart() : null;
     const hashed = hashPlainPasswords();
     hasher.burn(''); // 先算好「帳號不存在」時比對用的雜湊，第一次登入失敗才不會比較慢

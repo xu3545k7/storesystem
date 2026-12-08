@@ -77,6 +77,7 @@ import { reportsView, reportRange, reportSheets, restockModal } from './views/re
 import { tablesOds, tablesCsv, tablesXlsx } from '../core/table-file.js';
 import { previewModal, previewTable, printSheet } from './views/preview.js';
 import { importRowsFromBook, importTemplateSheets, importStartModal, importPreview, importResultSheet } from './views/user-import.js';
+import { setupView } from './views/setup.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -317,6 +318,7 @@ export function createApp(ds, config) {
       this.org = createOrg(this.orgData);
       setTerms(await ds.settings.terms());
       this.trashDays = (await ds.settings.trash()).days; // 已刪除的資料保留幾天（刪除時提醒用）
+      this.setup = await ds.settings.setup().catch(() => ({ pending: false })); // 🚀 剛架好的系統：管理員先匯入人員、領物
       this.workflows = workflows;
       this.archives = archives;
       this.records = records;
@@ -550,6 +552,7 @@ export function createApp(ds, config) {
           break;
         }
         default:
+          if (this.setup?.pending && !this._setupLater) { main.innerHTML = setupView(this.setup, user); break; }
           main.innerHTML = homeView({
             ...ctx, records, todo, proxyTodo, toFix, delegators: this.session.delegators || [], todoSort: this.todoSort, proxyOpen: !!this.proxyOpen,
             workflows, announcements: this.announcements, expandedIds: this.expandedAnnouncements,
@@ -4405,10 +4408,11 @@ export function createApp(ds, config) {
     },
     _stRender() {
       const st = this._st;
-      const html = stocktakeModal({ ...st, warehouses: this.warehouses, months: monthOptions(nowISO()) });
+      const canAddWarehouse = this.access.can(this.user(), 'warehouse.manage');
+      const html = stocktakeModal({ ...st, warehouses: this.warehouses, months: monthOptions(nowISO()), canAddWarehouse });
       if ($('#st-root')) $('#st-root').outerHTML = html;
       else UI.openModal(html, { label: '盤存表', wide: true });
-      if (st.tab === 'export' || !this.warehouses.some((w) => w.canManage)) this.stRefresh();
+      if (st.tab === 'export' || !(this.warehouses.some((w) => w.canManage) || canAddWarehouse)) this.stRefresh();
       else this._stImportRender();
     },
     stTab(tab) {
@@ -4497,12 +4501,16 @@ export function createApp(ds, config) {
         const labels = Object.fromEntries(manage.map((w) => [w.id, w.sheetLabel || '']));
         const found = book.sheets.flatMap((s) => readTables(s.rows).map((t) => ({ sheet: s.name, ...t })));
         const used = new Set();
-        imp.tables = found.map((t) => {
+        const canAdd = this.access.can(this.user(), 'warehouse.manage');
+        imp.tables = found.map((t, i) => {
           let target = guessWarehouse(t, manage.filter((w) => !used.has(w.id)), labels);
           const cur = this.state.inv.warehouseId;
           if (!target && found.length === 1 && manage.some((w) => w.id === cur)) target = cur; // 只有一張表：猜不到就匯到目前的倉庫
+          // 新倉庫的名稱：表上的類別《文具用品》，沒有就用工作表名稱（去掉 _1202 這種日期）
+          const newName = (t.label || String(t.sheet || '').replace(/[_\s-]*\d{3,8}$/, '') || '倉庫').slice(0, 20);
+          if (!target && canAdd && !this.warehouses.some((w) => w.name === newName)) target = `new:${i}`; // 猜不到：新增一個倉庫（剛架好的系統）
           if (target) used.add(target);
-          return { ...t, target, plan: null, loading: !!target, error: '' };
+          return { ...t, target, newName, plan: null, loading: !!target, error: '' };
         });
       } catch (ex) {
         imp.error = ex.message;
@@ -4513,6 +4521,7 @@ export function createApp(ds, config) {
       await Promise.all((imp.tables || []).map((t, i) => (t.target ? this._stPlan(i) : null)));
     },
     _stInput(t, apply) {
+      if (t.target.startsWith('new:')) return { warehouseId: '', newWarehouse: { name: t.newName }, rows: t.rows, fileName: this._st.imp.fileName, title: t.title, label: t.label, month: t.month, apply };
       return { warehouseId: t.target, rows: t.rows, fileName: this._st.imp.fileName, title: t.title, label: t.label, month: t.month, apply };
     },
     async _stPlan(i) {
@@ -4540,13 +4549,25 @@ export function createApp(ds, config) {
       this._st.imp.tables[i].target = id;
       this._stPlan(i);
     },
+    /** 新倉庫改名字 → 再比對一次（名字重複會告訴他） */
+    stNewName(i, v) {
+      this._st.imp.tables[i].newName = String(v || '').trim().slice(0, 20);
+      this._stPlan(i);
+    },
     async stApply() {
       const imp = this._st.imp;
       const list = imp.tables.filter((t) => t.target && t.plan && !t.error);
       $('#st-apply').disabled = true;
       const done = [];
       try {
-        for (const t of list) done.push(await ds.inventory.importStocktake(this._stInput(t, true)));
+        for (const t of list) {
+          if (t.target.startsWith('new:')) { // 先建倉庫（可以的話順便建「○○領用」申請業務，同仁才申請得到）
+            const { warehouse } = await ds.warehouses.save({ name: t.newName, icon: '📦', location: '', note: '', active: true },
+              { createWorkflow: this.access.can(this.user(), 'workflow.manage') });
+            t.target = warehouse.id;
+          }
+          done.push(await ds.inventory.importStocktake(this._stInput(t, true)));
+        }
       } catch (ex) {
         if (ex?.status === 401) return this.handleError(ex);
         const el = $('#st-err');
@@ -5804,6 +5825,18 @@ export function createApp(ds, config) {
       });
     },
 
+
+    /* ---------- 🚀 剛架好的系統：開始使用 ---------- */
+    async finishSetup() {
+      try { await ds.settings.finishSetup(); } catch (ex) { return this.handleError(ex); }
+      UI.toast('✅ 設定完成，可以開始使用了', 'success');
+      await this.render();
+    },
+    /** 先跳過：這次登入不再出現，下次登入再提醒 */
+    setupLater() {
+      this._setupLater = true;
+      this.render();
+    },
 
     /* ---------- 📥 從 Excel 匯入人員 ---------- */
     openUserImport() {

@@ -1,15 +1,15 @@
 """
-雙擊啟動（Windows 的 start-trial.bat、start-backend.bat 會呼叫這個；Mac 也可以用）
+雙擊啟動系統（Windows 的 start-backend.bat、Mac 的 start-backend.command 都會呼叫這個）
 
-    python server/launch.py trial     # 給同事試用：同一個網路的電腦、手機都連得到；資料在 server/trial-data/
-    python server/launch.py backend   # 自己用：只有這台電腦連得到；資料在 server/data/
+    python server/launch.py
 
-做的事和 Mac 的 start-trial.command、start-backend.command 一樣，另外全部自動準備好：
+  - 同一個辦公室網路的電腦、手機都連得到（列出有線／Wi-Fi 的網址）；開著的時候電腦不會自己睡著
+  - 資料在 server/data/（或 server/storage.json 指定的位置，例如 NAS）
+  - 第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼顯示在視窗裡，也存在 server/data/管理員暫時密碼.txt
   - 已經有一個在跑 → 列網址、打開網頁就好，不會再開第二個
   - 找不到 Node.js（Windows 需要）→ 自動下載官方免安裝版到 runtime/node/（server/autosetup.py）
     （Python 也是：.bat 找不到 Python 會用 server/get-python.ps1 下載到 runtime/python/）
-  - 試用版、Windows：自動在防火牆開放這個系統（只限同一個網路；要按一次「是」，只有第一次）
-  - 試用版：第一次啟動把測試帳號換成新密碼（server/trial_setup.py）、列出有線／Wi-Fi 的網址、開著的時候電腦不會自己睡著
+  - Windows：自動在防火牆開放這個系統（只限同一個網路；要按一次「是」，只有第一次）
 關閉：在這個視窗按 Ctrl + C，或直接關掉視窗
 """
 import os
@@ -28,10 +28,7 @@ import autosetup  # noqa: E402
 import lan_info  # noqa: E402
 import server as srv  # noqa: E402  （只拿找引擎的函式；不會啟動伺服器）
 
-MODES = {
-    'trial': {'port': int(os.environ.get('TRIAL_PORT', 8092)), 'data': os.environ.get('TRIAL_DATA', os.path.join(ROOT, 'server', 'trial-data')), 'lan': True},
-    'backend': {'port': 8090, 'data': None, 'lan': False},
-}
+PORT = int(os.environ.get('WF_PORT', 8090))
 
 
 def listening(port):
@@ -67,7 +64,7 @@ def ensure_engine():
 
 
 def ensure_firewall(port):
-    """Windows 試用版：防火牆要開放這個系統，同事才連得進來。回傳 True／False／None（不是 Windows）"""
+    """Windows：防火牆要開放這個系統，同事才連得進來。回傳 True／False／None（不是 Windows）"""
     if os.name != 'nt':
         return None
     state = autosetup.firewall_state(port)
@@ -98,20 +95,13 @@ def main():
     for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), _quit)
-    mode = sys.argv[1] if len(sys.argv) > 1 else 'trial'
-    if mode not in MODES:
-        sys.exit('用法：python server/launch.py trial｜backend')
-    cfg = MODES[mode]
-    port = cfg['port']
+    port = PORT
     url = f'http://127.0.0.1:{port}'
 
     # 已經有一個在跑（之前開的視窗還沒關）→ 直接打開網頁，不要再開第二個
     if listening(port):
         print('已經在跑了。')
-        if cfg['lan']:
-            lan_info.show(port)
-        else:
-            print(f'網址：{url}')
+        lan_info.show(port)
         print('要重新啟動：先到原本那個視窗按 Ctrl + C 關掉，再開一次。')
         open_page(port)
         return 0
@@ -120,38 +110,25 @@ def main():
         return 1
     autosetup.write_runtime_readme(srv.RUNTIME_DIR)
 
-    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port)]
-    if cfg['lan']:
-        cmd += ['--lan', '--keep-awake']
-    if cfg['data']:
-        cmd += ['--data', os.path.abspath(cfg['data'])]
-    if mode == 'trial':
-        cmd += ['--demo']  # 試用版：全新的資料夾建立假資料（正式版只建一個系統管理員）
-
-    firewall = None
-    if mode == 'trial':
-        print('行政管理系統（給同事試用）')
-        print('第一次啟動約需 10 秒。')
-        firewall = ensure_firewall(port)  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
-        if sys.platform == 'darwin':
-            print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
-    else:
-        print(f'行政管理系統（後端模式）：{url}')
-        print('第一次啟動（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
+    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), '--lan', '--keep-awake']
+    print('行政管理系統')
+    print('第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
+    firewall = ensure_firewall(port)  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
+    if sys.platform == 'darwin':
+        print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
     print()
 
     proc = subprocess.Popen(cmd, cwd=ROOT)
     try:
-        if mode == 'trial':
-            subprocess.call([sys.executable, os.path.join(HERE, 'trial_setup.py'), str(port), os.path.abspath(cfg['data'])], cwd=ROOT)
+        for _ in range(60):  # 等伺服器開好再列網址、打開網頁
+            if listening(port) or proc.poll() is not None:
+                break
+            time.sleep(0.5)
+        if proc.poll() is None:
             print()
             lan_info.show(port, firewall_ready=firewall)
+            print(f'   這台電腦自己用：{url}')
             print('   連不進去：對方要和這台在同一個辦公室網路（訪客 Wi-Fi 通常不行）；這台電腦不能睡著或闔上。')
-        else:
-            for _ in range(60):  # 等伺服器開好再打開網頁
-                if listening(port) or proc.poll() is not None:
-                    break
-                time.sleep(0.5)
         if proc.poll() is None:
             print()
             print('關閉：按 Ctrl + C，或直接關掉這個視窗')

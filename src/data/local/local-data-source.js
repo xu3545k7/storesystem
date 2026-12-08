@@ -488,7 +488,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     _sweepTrash: () => sweepTrash({ force: true }),
     /**
      * 正式開始：清掉假資料，只建一個系統管理員（admin），給暫時密碼（不會過期），第一次登入要改
-     * 只有伺服器在「全新的資料夾、不是試用版」第一次啟動時呼叫（server/engine.mjs）
+     * 只有伺服器在「全新的資料夾、沒加 --demo」第一次啟動時呼叫（server/engine.mjs）
      * @returns {{ account: string, tempPassword: string }}
      */
     _cleanStart() {
@@ -1264,6 +1264,27 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         saveStocktakeCfg({ title: clean === STOCKTAKE_DEFAULT_TITLE ? '' : clean });
         return { title: clean || STOCKTAKE_DEFAULT_TITLE, defaultTitle: STOCKTAKE_DEFAULT_TITLE };
       },
+      /**
+       * 🚀 剛架好的系統（空資料夾第一次啟動）：管理員一登入先帶他做——匯入人員、匯入領物（盤存表）
+       *   pending：還沒按「完成」；people：除了自己以外有幾個人；items：品項數；warehouses：倉庫數
+       */
+      async setup() {
+        const me = requireUser();
+        const pending = !!db.getSettings().setupPending && serverAccess().can(me, 'user.manage');
+        if (!pending) return { pending: false };
+        return {
+          pending,
+          people: db.getUsers().filter((u) => !u.deleted && u.id !== me.id).length,
+          warehouses: db.getWarehouses().length,
+          items: db.getItems().filter((i) => i.active).length,
+        };
+      },
+      async finishSetup() {
+        requireAnyPermission('user.manage');
+        const { setupPending, ...rest } = db.getSettings();
+        db.saveSettings(rest);
+        return { pending: false };
+      },
       async saveTrash({ days } = {}) {
         requireAnyPermission('trash.manage');
         const d = Number(days);
@@ -1955,17 +1976,25 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
        * 同時記下表的標題、類別名稱、品項順序，下次匯出跟原本的表一樣
        * @param {{ warehouseId, rows: {line, name, unit, count, note}[], fileName?, title?, label?, month?, apply? }} input
        */
-      async importStocktake({ warehouseId, rows, fileName = '', title = '', label = '', month = '', apply = false } = {}) {
-        const { u: me, wh } = warehouseFor(String(warehouseId || ''), { manage: true });
+      async importStocktake({ warehouseId, rows, fileName = '', title = '', label = '', month = '', apply = false, newWarehouse = null } = {}) {
+        // 還沒有這個倉庫（剛架好的系統）：先比對（全部是新品項）；確定匯入時畫面先建倉庫，再用新的 warehouseId 送一次
+        const newName = !warehouseId && newWarehouse ? String(newWarehouse.name ?? '').trim() : '';
+        if (!warehouseId && newWarehouse) {
+          requireAnyPermission('warehouse.manage');
+          if (!newName) throw Errors.invalid('請輸入新倉庫的名稱');
+          if (db.getWarehouses().some((w) => w.name === newName)) throw Errors.invalid(`已有名為「${newName}」的倉庫，請在「匯入到」選它`);
+          if (apply) throw Errors.invalid('請先建立倉庫再匯入');
+        }
+        const { u: me, wh } = newName ? { u: requireUser(), wh: { id: '', name: newName } } : warehouseFor(String(warehouseId || ''), { manage: true });
         if (!Array.isArray(rows) || !rows.length) throw Errors.invalid('表上沒有品項');
         const reserved = reservedByItem(db.getRecords());
-        const { order, ...plan } = planStocktake(itemsOf(wh.id), rows, { reservedOf: (i) => reservedOf(reserved, i) });
+        const { order, ...plan } = planStocktake(newName ? [] : itemsOf(wh.id), rows, { reservedOf: (i) => reservedOf(reserved, i) });
         const at = nowISO();
         const fileMonth = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : '';
         const monthNotice = fileMonth && fileMonth !== monthKey(at)
           ? `表上寫的是 ${rocMonthShort(fileMonth)}，「本月餘存」會當成現在（${rocMonthShort(monthKey(at))}）的實際數量${fileMonth < monthKey(at) ? '；之後的進貨、領用如果不在表上，數字會不對' : ''}`
           : '';
-        const result = { warehouseId: wh.id, warehouseName: wh.name, ...plan, monthNotice, applied: null };
+        const result = { warehouseId: wh.id, warehouseName: wh.name, ...(newName ? { newWarehouse: true } : {}), ...plan, monthNotice, applied: null };
         if (!apply) return result;
         if (plan.errors.some((e) => !e.line)) throw Errors.invalid(plan.errors[0].message);
         const src = `匯入盤存表（${[String(fileName).slice(0, 40), cleanLabel(label) && `《${cleanLabel(label)}》`].filter(Boolean).join('')}）`;

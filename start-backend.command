@@ -1,21 +1,8 @@
 #!/bin/bash
-# 雙擊啟動「有後端」的版本（macOS）：資料存在 server/data/db.json，密碼雜湊、登入用 cookie
-#   原型（資料存在瀏覽器）仍然是 start.command
-# 關閉：在這個終端機視窗按 Ctrl + C
+# 雙擊啟動行政管理系統（macOS）：同一個辦公室網路的電腦、手機都連得到
+#   - 資料在 server/data/（或 server/storage.json 指定的位置，例如 NAS）
+#   - 第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼顯示在這個視窗，也存在 server/data/管理員暫時密碼.txt
+#   - 開著的時候這台 Mac 不會自己睡著（但闔上蓋子還是會）
+# 關閉：在這個終端機視窗按 Ctrl + C，或直接關掉視窗
 cd "$(dirname "$0")" || exit 1
-PORT=8090
-URL="http://127.0.0.1:$PORT"
-
-# 已經有一個在跑（之前開的視窗還沒關）→ 直接打開網頁，不要再開第二個
-if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "伺服器已經在跑了：$URL（直接幫你打開網頁）"
-  echo "要重新啟動：先到原本那個終端機視窗按 Ctrl + C 關掉，再雙擊這個檔案。"
-  open "$URL"
-  exit 0
-fi
-
-echo "行政管理系統（後端模式）：$URL"
-echo "第一次啟動（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）"
-echo "關閉伺服器請按 Ctrl + C"
-( sleep 7; open "$URL" ) &
-python3 server/server.py "$PORT"
+exec python3 server/launch.py
