@@ -5850,8 +5850,7 @@ export function createApp(ds, config) {
       const imp = this._imp;
       if (!imp) return;
       const ok = imp.sum.rows.filter((r) => r.status === 'new');
-      const rows = imp.rows.filter((r) => ok.some((x) => x.line === r.line))
-        .map((r) => ({ ...r, account: ok.find((x) => x.line === r.line).account })); // 自動編的帳號照預覽的
+      const rows = imp.rows.filter((r) => ok.some((x) => x.line === r.line)); // 只送預覽時會新增的列（帳號由系統給）
       const btn = $('#imp-go');
       const prog = $('#imp-progress');
       if (btn) btn.disabled = true;

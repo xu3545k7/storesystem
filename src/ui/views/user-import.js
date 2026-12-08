@@ -39,7 +39,7 @@ export function importRowsFromBook(book) {
   return { error: '找不到「姓名」這一欄。請用「⬇ 下載範本」的格式，第一列寫欄名：姓名、單位、職稱' };
 }
 
-/** 範本：人員（空白，只有欄名）＋說明（怎麼填、現有的單位和職稱、層級） */
+/** 範本：人員（空白，只有欄名：姓名、單位、職稱）＋說明（怎麼填、現有的單位和職稱） */
 export function importTemplateSheets({ units = [] }) {
   const help = [
     ['姓名', '必填，最多 20 字'],
@@ -69,7 +69,7 @@ export function importStartModal({ canUnits = false }) {
         <li>下載範本，一列填一個人：<b>姓名</b>（必填）、單位、職稱（範本第二張「說明」有現有的單位和職稱）</li>
         <li>選填好的檔案（.xlsx、.ods、.csv 都可以）→ 先 👀 預覽，確定了再匯入</li>
         <li>系統幫每個人產生<b>暫時帳號和暫時密碼</b>，匯入後下載或列印發給大家；第一次登入要兩個都換成自己的</li>
-        <li>範本只讓大家填姓名、單位、職稱；<b>層級、系統管理員</b>由你匯入後在 👥 人員清單、🗺️ 組織圖 設定（檔案裡有這兩欄也不會讀）</li>
+        <li><b>層級、系統管理員</b>不在範本裡，匯入後由你在 👥 人員清單、🗺️ 組織圖 設定</li>
       </ol>
       ${canUnits ? '' : '<p class="rounded-lg bg-amber-50 border-2 border-amber-300 px-2 py-1 text-amber-950">你沒有「設定單位」權限：單位、職稱要照現有的寫，不能新增。</p>'}
       <div class="flex flex-wrap gap-2">
@@ -97,18 +97,17 @@ export function importPreview(sum, fileName = '') {
     <section class="space-y-3" aria-label="匯入預覽">
       <p class="font-bold">👀 ${esc(fileName)}：<span class="text-green-800">${counts.new} 人會新增</span>${counts.skip ? `、${counts.skip} 人已經有了（略過）` : ''}${counts.error ? `、<span class="text-red-800">${counts.error} 列有問題（會略過，可以改好檔案再選一次）</span>` : ''}</p>
       ${newUnits.length ? `<p class="text-slate-800">🏢 會新增單位：<b>${newUnits.map(esc).join('、')}</b></p>` : ''}
-      ${newTitles.length ? `<p class="text-slate-800">🏷️ 會加上職稱：${newTitles.map((t) => `${esc(t.unit)}・<b>${esc(t.title)}</b>（${esc(t.rankName || '?')}）`).join('、')} <span class="text-sm text-slate-600">（層級之後可以在 🗺️ 組織圖改）</span></p>` : ''}
+      ${newTitles.length ? `<p class="text-slate-800">🏷️ 會加上職稱：${newTitles.map((t) => `${esc(t.unit)}・<b>${esc(t.title)}</b>`).join('、')} <span class="text-sm text-slate-600">（是哪一層，匯入後在 🗺️ 組織圖設定）</span></p>` : ''}
       <div class="overflow-auto max-h-[50vh] rounded-xl border-2 border-slate-200" tabindex="0" aria-label="要匯入的人員，可以捲動">
         <table class="min-w-full text-sm">
-          <thead class="sticky top-0 bg-slate-100"><tr>${['列', '', '姓名', '帳號', '單位', '職稱（層級）', '說明'].map((h) => `<th scope="col" class="px-2 py-2 text-left whitespace-nowrap">${h}</th>`).join('')}</tr></thead>
+          <thead class="sticky top-0 bg-slate-100"><tr>${['列', '', '姓名', '單位', '職稱', '說明'].map((h) => `<th scope="col" class="px-2 py-2 text-left whitespace-nowrap">${h}</th>`).join('')}</tr></thead>
           <tbody class="divide-y divide-slate-200 bg-white">
             ${rows.map((r) => `<tr class="${r.status === 'error' ? 'bg-red-50/50' : ''}">
               <td class="px-2 py-1.5 text-slate-500 tabular-nums">${r.line}</td>
               <td class="px-2 py-1.5 whitespace-nowrap"><span class="rounded px-1.5 py-0.5 font-semibold ${STATUS[r.status][1]}">${STATUS[r.status][0]}</span></td>
-              <td class="px-2 py-1.5 font-semibold whitespace-nowrap">${esc(r.name)}${r.admin ? ' <span class="text-xs rounded bg-slate-800 text-white px-1">系統管理員</span>' : ''}</td>
-              <td class="px-2 py-1.5 font-mono whitespace-nowrap">${esc(r.account)}${r.accountAuto ? ' <span class="text-xs text-slate-500 font-sans">（自動）</span>' : ''}</td>
+              <td class="px-2 py-1.5 font-semibold whitespace-nowrap">${esc(r.name)}</td>
               <td class="px-2 py-1.5 whitespace-nowrap">${esc(r.unitName)}${r.unitNew ? ' <span class="text-xs text-green-800">新</span>' : ''}</td>
-              <td class="px-2 py-1.5 whitespace-nowrap">${esc(r.title)}${r.rankName ? `<span class="text-slate-600">（${esc(r.rankName)}）</span>` : ''}${r.titleNew ? ' <span class="text-xs text-green-800">新</span>' : ''}</td>
+              <td class="px-2 py-1.5 whitespace-nowrap">${esc(r.title)}${r.titleNew ? ' <span class="text-xs text-green-800">新</span>' : ''}</td>
               <td class="px-2 py-1.5 ${r.status === 'error' ? 'text-red-800 font-semibold' : 'text-slate-600'}">${esc(r.error)}</td>
             </tr>`).join('')}
           </tbody>

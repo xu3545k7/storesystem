@@ -18,15 +18,35 @@ import socket
 import subprocess
 import sys
 import time
+import threading
+import traceback
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
 sys.path.insert(0, HERE)
-import autosetup  # noqa: E402
-import lan_info  # noqa: E402
-import server as srv  # noqa: E402  （只拿找引擎的函式；不會啟動伺服器）
+# 出錯時把訊息存成檔案（視窗裡的字常常沒辦法複製）：程式資料夾裡的「啟動錯誤.txt」
+ERROR_FILE = os.path.join(ROOT, '啟動錯誤.txt')
+
+
+def save_error(text):
+    try:
+        with open(ERROR_FILE, 'w', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")}　{sys.platform}　Python {sys.version.split()[0]}\n資料夾：{ROOT}\n\n{text}\n')
+        print(f'\n⚠ 錯誤訊息已存成檔案：{ERROR_FILE}\n   把這個檔案（或拍照）傳給幫你架設的人。')
+    except OSError:
+        pass
+
+
+try:
+    import autosetup  # noqa: E402
+    import lan_info  # noqa: E402
+    import server as srv  # noqa: E402  （只拿找引擎的函式；不會啟動伺服器）
+except BaseException:
+    print(traceback.format_exc())
+    save_error(traceback.format_exc())
+    sys.exit(1)
 
 PORT = int(os.environ.get('WF_PORT', 8090))
 
@@ -118,7 +138,22 @@ def main():
         print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
     print()
 
-    proc = subprocess.Popen(cmd, cwd=ROOT)
+    # 伺服器的錯誤訊息（stderr）一邊照樣顯示、一邊記下來：沒開起來就存成「啟動錯誤.txt」
+    proc = subprocess.Popen(cmd, cwd=ROOT, stderr=subprocess.PIPE)
+    errs = []
+
+    def pump():
+        for raw in iter(proc.stderr.readline, b''):
+            line = raw.decode('utf-8', 'replace')
+            errs.append(line)
+            del errs[:-200]
+            try:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+            except Exception:
+                pass
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
     try:
         for _ in range(60):  # 等伺服器開好再列網址、打開網頁
             if listening(port) or proc.poll() is not None:
@@ -133,7 +168,11 @@ def main():
             print()
             print('關閉：按 Ctrl + C，或直接關掉這個視窗')
             open_page(port)
-        return proc.wait()
+        code = proc.wait()
+        reader.join(timeout=2)
+        if code not in (0, None) and errs:
+            save_error('伺服器沒有開起來，訊息：\n\n' + ''.join(errs))
+        return code
     except KeyboardInterrupt:
         # Ctrl + C 會同時送給伺服器，等它好好收尾（關掉引擎）；沒收到的話（例如只有這個程式被結束）就叫它關
         for step in (lambda: None, proc.terminate, proc.kill):
@@ -147,4 +186,11 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException:
+        print(traceback.format_exc())
+        save_error(traceback.format_exc())
+        sys.exit(1)

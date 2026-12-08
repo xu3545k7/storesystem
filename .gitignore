@@ -22,3 +22,6 @@ node_modules/
 .env
 .env.*
 .claude/
+
+# 啟動失敗時 launch.py 存的錯誤訊息
+啟動錯誤.txt
