@@ -1,7 +1,7 @@
 /** 登入頁 */
 import { esc } from '../../shared/html.js';
 
-export function loginView({ demoAccounts = [], demoPassword = '' } = {}) {
+export function loginView({ demoAccounts = [], demoPassword = '', remember = false } = {}) {
   const input = 'w-full min-w-0 min-h-[52px] rounded-xl border-2 border-slate-400 px-3 text-lg focus:border-blue-700';
   return `
     <div class="max-w-md mx-auto mt-4 sm:mt-10">
@@ -23,6 +23,10 @@ export function loginView({ demoAccounts = [], demoPassword = '' } = {}) {
               class="shrink-0 min-h-[52px] px-3 rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">顯示</button>
           </div>
         </div>
+        <label class="flex items-start gap-3 min-h-[48px] rounded-xl border-2 border-slate-300 px-3 py-2 cursor-pointer hover:bg-slate-50">
+          <input id="login-remember" type="checkbox" ${remember ? 'checked' : ''} class="mt-1 w-6 h-6 shrink-0">
+          <span><b>保持登入</b><span class="block text-sm text-slate-600">這台電腦／手機下次打開不用再登入（30 天沒用才要重新登入）。共用的電腦不要勾。</span></span>
+        </label>
         <p id="login-err" class="hidden text-red-700 font-semibold" role="alert"></p>
         <button type="submit" class="w-full min-h-[52px] rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold">登入</button>
         <button type="button" onclick="App.openForgotPassword()" class="w-full min-h-[44px] rounded-xl text-blue-800 font-semibold underline hover:bg-blue-50">忘記密碼？</button>

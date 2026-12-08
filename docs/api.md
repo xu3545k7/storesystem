@@ -176,7 +176,7 @@
 
 | 方法 | 路徑 | Body | 回應 | 說明 |
 |---|---|---|---|---|
-| POST | `/auth/login` | `{ account, password }` | `200 Session` + Set-Cookie | 帳號不分大小寫；密碼錯誤回 401；帳號停用回 403；暫時密碼過期回 401 |
+| POST | `/auth/login` | `{ account, password, remember? }` | `200 Session` + Set-Cookie | 帳號不分大小寫；密碼錯誤回 401；帳號停用回 403；暫時密碼過期回 401。`remember: true`＝保持登入：cookie 留 400 天、伺服器記在 `sessions.json`（重開還在），30 天沒用才失效；沒帶＝瀏覽器關掉就登出（伺服器端 7 天沒用失效）。不會因為閒置幾分鐘就登出 |
 | POST | `/auth/logout` | — | `204` | 刪除 session |
 | GET | `/auth/me` | — | `200 Session`；未登入回 `401` | 前端每次重繪都會呼叫。`user.mustChangePassword = true` 表示要先設定新密碼 |
 | PATCH | `/auth/me` | `{ currentPassword?, account?, password? }` | `200 Session` | 改自己的帳號、密碼（見下方） |
@@ -785,7 +785,7 @@ POST 和 PUT 的規則：
 | GET | `/users` | — | `200 User[]`（照組織圖排的順序） | 需要 `user.manage` 或 `workflow.manage`（設定通知人時要選人） |
 | PUT | `/users/order` | `{ ids: string[] }` | `200 { count }` | 需要 `user.manage`。組織圖拖曳改人員順序：照 `ids` 排，沒列到的照原本順序排在後面；有不存在的人 404 |
 | POST | `/users` | `{ name, account, password, role, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
-| POST | `/users/import` | `{ rows: [{ name, account?, unit?, title?, rank?, admin? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, admin, status, error, tempPassword? }], counts, newUnits, newTitles, expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同帳號同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。帳號空白自動給 `u001…`（這時同單位同姓名＝已經有了，`skip`）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip` |
+| POST | `/users/import` | `{ rows: [{ line?, name, unit?, title? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, status, error, tempPassword? }], counts, newUnits, newTitles: [{ unit, title }], expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同單位同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。只讀姓名、單位、職稱：帳號一律系統給（`u001…`，暫時的），角色一律一般人員，新職稱的層級先跟別的單位同名職稱一樣、沒有就最低層（管理員之後在組織圖、人員清單設定）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip` |
 | PATCH | `/users/:id` | `{ name?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
 | DELETE | `/users/:id` | — | `200 { pending }` | 需要 `user.manage`。不能刪除自己（403）；最後一位系統管理員不能刪（409） |
 

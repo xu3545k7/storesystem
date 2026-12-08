@@ -2711,10 +2711,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const units = db.getUnits().filter((x) => !x.deleted);
         const ranks = db.getRanks();
         const s = (v) => String(v ?? '').trim();
-        const yes = (v) => /^(是|y|yes|v|✓|✔|1|true|系統管理員|管理員)$/i.test(s(v));
-        const rankOf = (name, title) => {
-          const r = ranks.find((x) => x.name === s(name)) || (s(name) ? ranks.find((x) => x.name.includes(s(name)) || s(name).includes(x.name)) : null);
-          if (r) return r;
+        // 新職稱先跟別的單位同名的職稱同一層，都沒有就最低層（層級由管理員之後在 🗺️ 組織圖設定）
+        const rankOf = (title) => {
           const same = units.flatMap((u) => u.titles || []).find((t) => t.title === title);
           return ranks.find((x) => x.id === same?.rankId) || ranks[0] || null;
         };
@@ -2726,23 +2724,14 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         let seq = Math.max(0, ...users.map((u) => Number(/^u(\d{3,})$/i.exec(u.account)?.[1] || 0)));
         const nextAccount = () => { let a; do { seq += 1; a = `u${String(seq).padStart(3, '0')}`; } while (taken.has(a) || seenAcc.has(a)); return a; };
         const out = rows.map((r, i) => {
-          const row = { line: Number(r.line) || i + 2, name: s(r.name), account: s(r.account), unitName: s(r.unit), title: s(r.title), admin: yes(r.admin), status: 'new', error: '' };
+          // 只讀姓名、單位、職稱：帳號一律系統給（暫時的），層級、系統管理員由管理員之後設定
+          const row = { line: Number(r.line) || i + 2, name: s(r.name), account: '', unitName: s(r.unit), title: s(r.title), status: 'new', error: '' };
           const fail = (msg) => Object.assign(row, { status: 'error', error: msg });
           if (!row.name) return fail('沒有姓名');
           if (row.name.length > 20) return fail('姓名最多 20 字');
           const titleErr = validateTitle(row.title);
           if (titleErr) return fail(titleErr);
-          if (row.account) {
-            const accErr = validateAccount(row.account);
-            if (accErr) return fail(accErr);
-            const key = row.account.toLowerCase();
-            if (seenAcc.has(key)) return fail('帳號和上面的重複');
-            const old = users.find((u) => !u.deleted && u.account.toLowerCase() === key);
-            if (old) return old.name === row.name ? Object.assign(row, { status: 'skip', error: '已經有這個帳號了，略過' }) : fail(`帳號已經給「${old.name}」用了`);
-            if (taken.has(key)) return fail('這個帳號以前用過（在已刪除的人員裡），請換一個');
-            seenAcc.add(key);
-          }
-          if (!row.account) { // 沒給帳號（範本不讓大家填）：同單位同姓名＝同一個人
+          { // 同單位同姓名＝同一個人
             const unitId = units.find((u) => u.name === row.unitName)?.id || '';
             const old = users.find((u) => !u.deleted && u.name === row.name && (u.unitId || '') === unitId);
             if (old) return Object.assign(row, { status: 'skip', account: old.account, error: `已經有這個人了（帳號 ${old.account}），略過` });
@@ -2762,17 +2751,16 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
             if (row.title && !(unit?.titles || []).some((t) => t.title === row.title)) {
               if (!canUnits) return fail(`「${row.unitName}」沒有「${row.title}」這個職稱（新增職稱要有「設定單位」權限）`);
               const key = `${row.unitName}|${row.title}`;
-              if (!newTitles.has(key)) newTitles.set(key, rankOf(r.rank, row.title));
+              if (!newTitles.has(key)) newTitles.set(key, rankOf(row.title));
               row.titleNew = true;
             }
-            const rk = row.titleNew ? newTitles.get(`${row.unitName}|${row.title}`) : ranks.find((x) => x.id === (unit?.titles || []).find((t) => t.title === row.title)?.rankId);
-            row.rankName = rk?.name || '';
           }
-          if (!row.account) { row.account = nextAccount(); row.accountAuto = true; seenAcc.add(row.account); }
+          row.account = nextAccount();
+          seenAcc.add(row.account);
           return row;
         });
         const counts = { new: out.filter((x) => x.status === 'new').length, skip: out.filter((x) => x.status === 'skip').length, error: out.filter((x) => x.status === 'error').length };
-        const summary = { rows: out, counts, newUnits: [...newUnits.keys()], newTitles: [...newTitles.entries()].map(([k, rk]) => { const [unit, title] = k.split('|'); return { unit, title, rankName: rk?.name || '' }; }) };
+        const summary = { rows: out, counts, newUnits: [...newUnits.keys()], newTitles: [...newTitles.keys()].map((k) => { const [unit, title] = k.split('|'); return { unit, title }; }) };
         if (input.dryRun) return summary;
 
         // 建立：單位、職稱 → 人員（每人一組暫時密碼，第一次登入要改；幾天內沒登入就失效）
@@ -2796,7 +2784,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           const tempPassword = makeTempPassword(random);
           const u = {
             id: `u${Date.now().toString(36)}${k.toString(36)}${uid().slice(0, 3)}`, account: row.account, name: row.name, title: row.title,
-            unitId: row.unitName ? unitByName.get(row.unitName)?.id || '' : '', role: row.admin ? 'admin' : 'staff', avatar: row.name.slice(0, 1), active: true,
+            unitId: row.unitName ? unitByName.get(row.unitName)?.id || '' : '', role: 'staff', avatar: row.name.slice(0, 1), active: true,
             password: passwords.hash(tempPassword), mustChangePassword: true, mustChangeAccount: true, tempPasswordExpiresAt: expiresAt, // 帳號、密碼都是暫時的：第一次登入兩個都要換
           };
           list.push(u);

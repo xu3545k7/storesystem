@@ -22,9 +22,6 @@ export const CONFIG = Object.freeze({
   /** 'api' 模式檢查新通知的間隔（毫秒）；local 模式是其他分頁一寫入就即時更新 */
   LIVE_POLL_MS: 15000,
 
-  /** 'api' 模式：多久沒有操作就自動登出（分鐘；護理站共用電腦）。0 = 不自動登出 */
-  IDLE_LOGOUT_MIN: 30,
-
   /** 'local' 模式在 localStorage 使用的鍵名前綴（資料格式改版時遞增，會重新載入假資料） */
   STORAGE_PREFIX: 'wfproto.v9.',
 
