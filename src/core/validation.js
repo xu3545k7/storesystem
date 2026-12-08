@@ -73,11 +73,15 @@ export function makeTempPassword(rand = Math.random) {
 /** 職稱（選填，例如：主任、組長、堂長、照服員） */
 export const validateTitle = (title) => (String(title ?? '').trim().length > 10 ? '職稱最多 10 字' : '');
 
+/** 分機（選填，例如：1234、#123、1234／1235） */
+export const validateExt = (ext) => (String(ext ?? '').trim().length > 20 ? '分機最多 20 字' : '');
+
 /** 新增帳號 */
 export function validateNewUser(input = {}) {
   const data = {
     name: String(input.name ?? '').trim(),
     title: String(input.title ?? '').trim(),
+    ext: String(input.ext ?? '').trim(),
     unitId: String(input.unitId ?? '').trim(),
     account: String(input.account ?? '').trim(),
     password: String(input.password ?? ''),
@@ -88,6 +92,8 @@ export function validateNewUser(input = {}) {
   else if (data.name.length > 20) errors.name = '姓名最多 20 字';
   const titleErr = validateTitle(data.title);
   if (titleErr) errors.title = titleErr;
+  const extErr = validateExt(data.ext);
+  if (extErr) errors.ext = extErr;
   const accountErr = validateAccount(data.account);
   if (accountErr) errors.account = accountErr;
   const pwErr = validatePassword(data.password);

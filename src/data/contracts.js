@@ -238,7 +238,7 @@
  * @property {(account: string, password: string) => Promise<Session>} auth.login   POST /api/auth/login
  * @property {() => Promise<void>}                                     auth.logout  POST /api/auth/logout
  * @property {() => Promise<Session|null>}                             auth.me      GET  /api/auth/me（未登入回傳 null；user.mustChangePassword = 用暫時密碼登入，要先改密碼）
- * @property {(i: {currentPassword?: string, account?: string, password?: string}) => Promise<Session>} auth.updateMe PATCH /api/auth/me（改自己的帳號、密碼）
+ * @property {(i: {currentPassword?: string, account?: string, password?: string, ext?: string}) => Promise<Session>} auth.updateMe PATCH /api/auth/me（改自己的帳號、密碼；只送 { ext } ＝改自己的分機，不用密碼）
  * @property {(i: {who: string, note?: string}) => Promise<{ok: true}>} auth.forgotPassword POST /api/auth/forgot-password（不用登入；通知系統管理員）
  * @property {() => Promise<MyAccess>}                                 auth.myAccess GET /api/auth/me/access（我的職權）
  *
@@ -343,8 +343,8 @@
  * @property {Object} users                                            需要 user.manage（list 也接受 workflow.manage）
  * @property {() => Promise<User[]>}                                   users.list    GET   /api/users
  * @property {(ids: string[]) => Promise<{count: number}>}            users.reorder PUT   /api/users/order（需 user.manage；組織圖拖曳改人員順序）
- * @property {(input: {name: string, account: string, password: string, role: Role}) => Promise<User>} users.create POST /api/users
- * @property {(id: string, patch: {name?: string, role?: Role, active?: boolean, password?: string}) => Promise<User>} users.update PATCH /api/users/:id
+ * @property {(input: {name: string, account: string, password: string, role: Role, ext?: string}) => Promise<User>} users.create POST /api/users
+ * @property {(id: string, patch: {name?: string, title?: string, ext?: string, unitId?: string, role?: Role, active?: boolean, password?: string}) => Promise<User>} users.update PATCH /api/users/:id
  * @property {(id: string) => Promise<{pending: number}>}             users.remove  DELETE /api/users/:id（不能刪自己、要留一位系統管理員；以前的單據保留姓名）
  *
  * @property {Object} permissions                                     權限綁位階：{ 權限: 位階 id }（'' = 只有系統管理員）
@@ -362,7 +362,9 @@
  * @property {(table: string, query?: Object) => Promise<Page>}        data.browse    GET  /api/admin/tables/:table?keyword=&sort=&dir=&page=&pageSize=
  * @property {(id: string, patch: {data?: Object, archiveTargetId?: string, reason: string}) => Promise<WorkflowRecord>} data.amendRecord POST /api/admin/records/:id/amend
  * @property {() => Promise<Object>}                                   data.backup    GET  /api/admin/backup
- * @property {(dump: Object) => Promise<void>}                         data.restore   POST /api/admin/restore
+ * @property {(dump: Object) => Promise<void>}                         data.restore   POST /api/admin/restore（下載的備份檔，或資料檔 db.json／自動備份 db-….json）
+ * @property {() => Promise<{folder: string, items: {name: string, time: string, reason: string, size: number}[]}>} data.autoBackups GET /api/admin/backups（伺服器 backups/ 裡的自動備份，新的在前）
+ * @property {(name: string) => Promise<void>}                         data.restoreAutoBackup POST /api/admin/backups/restore（直接用某一份自動備份還原）
  * @property {(opts: {olderThanDays: number}) => Promise<{removed: number}>} data.purgeNotifications POST /api/admin/notifications/purge
  *
  * @property {Object} system
@@ -404,7 +406,7 @@ export const DATA_SOURCE_CONTRACT = {
   permissions: ['get', 'save'],
   grants: ['list', 'forUser', 'create', 'revoke'],
   delegations: ['mine', 'list', 'create', 'cancel'],
-  data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'purgeNotifications'],
+  data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
   system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],
 };

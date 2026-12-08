@@ -25,6 +25,29 @@ import { buildSeedData, addUtilityOpeningStock } from './seed.js';
 
 export const BACKUP_SCHEMA = 12;
 
+/**
+ * 資料檔（db.json／自動備份）→ { dump: 完整備份的格式, upgrades }；不是資料檔回 null
+ * 資料檔長這樣：{ "srv.users": "[…]", "srv.records": "[…]", … }（值是 JSON 字串）
+ */
+export function storeDump(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.tables) return null;
+  const usersKey = Object.keys(raw).find((k) => /^[\w-]*\.users$/.test(k));
+  if (!usersKey) return null;
+  const prefix = usersKey.slice(0, -'users'.length);
+  const tables = {};
+  let upgrades = null;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k.startsWith(prefix)) continue;
+    let val;
+    try { val = typeof v === 'string' ? JSON.parse(v) : v; } catch { throw new Error(`資料檔裡的「${k}」壞掉了，沒辦法還原`); }
+    const name = k.slice(prefix.length);
+    if (name === 'session') continue;
+    if (name === 'upgrades') upgrades = val;
+    else tables[name] = val;
+  }
+  return { dump: { app: 'wfproto', schema: BACKUP_SCHEMA, exportedAt: '', tables }, upgrades };
+}
+
 /** 還沒有倉庫時代的「管理人員」預設權限（舊資料沒存角色權限時用） */
 const LEGACY_ROLE_PERMISSIONS = { staff: [], manager: ['record.view_all', 'report.export', 'inventory.view', 'inventory.manage', 'announcement.manage'] };
 /** 這些「全部」權限改成在「🔐 資料權限」個別設定 */
@@ -776,8 +799,14 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       };
     },
 
-    /** 從備份還原（整份覆蓋）；格式不符時丟出錯誤，不會寫入任何資料 */
+    /** 從備份還原（整份覆蓋）；格式不符時丟出錯誤，不會寫入任何資料
+     *  可以是「⬇ 下載完整備份」的檔案，也可以是資料檔本身（db.json、自動備份 db-….json） */
     importAll(dump) {
+      // 資料檔本身（伺服器的 db.json、backups/ 裡自動備份的 db-….json）：每個表一個「前綴.表名」→ JSON 字串
+      //   換成跟「⬇ 下載完整備份」一樣的格式再還原；連同它做過哪些一次性升級（舊資料下次啟動會自動升級）
+      let upgrades = null;
+      const fromStore = storeDump(dump);
+      if (fromStore) ({ dump, upgrades } = fromStore);
       const t = dump?.tables;
       const arrays = ['workflows', 'records', 'notifications', 'users', 'archiveTargets', 'units', 'items', 'movements', 'announcements'];
       const objects = ['rotations', 'sequences'];
@@ -790,6 +819,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
         throw new Error('備份檔內容不完整');
       }
       if (!t.users.some((u) => u.role === 'admin' && u.active)) throw new Error('備份檔中沒有啟用中的系統管理員，無法還原');
+      if (upgrades) write(KEYS.upgrades, upgrades);
       write(KEYS.workflows, t.workflows);
       write(KEYS.workflowTemplates, Array.isArray(t.workflowTemplates) ? t.workflowTemplates : []); // 舊備份沒有模板
       write(KEYS.records, t.records);

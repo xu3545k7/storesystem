@@ -16,7 +16,7 @@ import { validateAnnouncement } from '../../core/announcements.js';
 import { normalizeTerms } from '../../domain/terms.js';
 import { createAccess } from '../../core/access.js';
 import { createEngine } from '../../core/engine.js';
-import { validateFormData, validateNewUser, validatePassword, validateTitle, validateAccount, makeTempPassword, TEMP_PASSWORD_HOURS, tempDaysOf } from '../../core/validation.js';
+import { validateFormData, validateNewUser, validatePassword, validateTitle, validateExt, validateAccount, makeTempPassword, TEMP_PASSWORD_HOURS, tempDaysOf } from '../../core/validation.js';
 import { validateWorkflow, validateArchiveTarget, validateUnit, validateRanks, cleanSlots, validateTemplate } from '../../core/workflow-rules.js';
 import { BUILTIN_TEMPLATES, isBuiltInTemplate } from '../../domain/workflow-templates.js';
 import { checkQuota, usedThisMonth } from '../../core/quota.js';
@@ -532,6 +532,15 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const list = db.getUsers();
         const u = list.find((x) => x.id === me.id);
         const forced = !!u.mustChangePassword;
+        // 只改自己的分機：不用輸入密碼（不是登入用的資料）
+        if (input.ext !== undefined && input.account === undefined && input.password === undefined) {
+          const ext = String(input.ext ?? '').trim();
+          const msg = validateExt(ext);
+          if (msg) throw Errors.invalid(msg, { ext: msg });
+          u.ext = ext;
+          db.saveUsers(list);
+          return sessionOf(sanitize(u));
+        }
         const account = input.account === undefined ? u.account : String(input.account ?? '').trim();
         const password = String(input.password ?? '');
         if (forced && !password) throw Errors.invalid('請設定新密碼', { password: '請設定新密碼' });
@@ -2725,15 +2734,19 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const nextAccount = () => { let a; do { seq += 1; a = `u${String(seq).padStart(3, '0')}`; } while (taken.has(a) || seenAcc.has(a)); return a; };
         const out = rows.map((r, i) => {
           // 只讀姓名、單位、職稱：帳號一律系統給（暫時的），層級、系統管理員由管理員之後設定
-          const row = { line: Number(r.line) || i + 2, name: s(r.name), account: '', unitName: s(r.unit), title: s(r.title), status: 'new', error: '' };
+          const row = { line: Number(r.line) || i + 2, name: s(r.name), account: '', unitName: s(r.unit), title: s(r.title), ext: s(r.ext), status: 'new', error: '' };
           const fail = (msg) => Object.assign(row, { status: 'error', error: msg });
           if (!row.name) return fail('沒有姓名');
           if (row.name.length > 20) return fail('姓名最多 20 字');
           const titleErr = validateTitle(row.title);
           if (titleErr) return fail(titleErr);
+          const extErr = validateExt(row.ext);
+          if (extErr) return fail(extErr);
           { // 同單位同姓名＝同一個人
             const unitId = units.find((u) => u.name === row.unitName)?.id || '';
             const old = users.find((u) => !u.deleted && u.name === row.name && (u.unitId || '') === unitId);
+            // 已經有了：檔案有填分機、和現在的不一樣 → 只更新分機（之前匯入時還沒有分機欄）
+            if (old && row.ext && row.ext !== (old.ext || '')) return Object.assign(row, { status: 'ext', account: old.account, userId: old.id, error: `已經有這個人了，分機${old.ext ? ` ${old.ext} →` : '填上'} ${row.ext}` });
             if (old) return Object.assign(row, { status: 'skip', account: old.account, error: `已經有這個人了（帳號 ${old.account}），略過` });
             const key = `${row.name}|${row.unitName}`;
             const dup = seenPeople.get(key);
@@ -2759,7 +2772,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           seenAcc.add(row.account);
           return row;
         });
-        const counts = { new: out.filter((x) => x.status === 'new').length, skip: out.filter((x) => x.status === 'skip').length, error: out.filter((x) => x.status === 'error').length };
+        const counts = { new: out.filter((x) => x.status === 'new').length, ext: out.filter((x) => x.status === 'ext').length, skip: out.filter((x) => x.status === 'skip').length, error: out.filter((x) => x.status === 'error').length };
         const summary = { rows: out, counts, newUnits: [...newUnits.keys()], newTitles: [...newTitles.keys()].map((k) => { const [unit, title] = k.split('|'); return { unit, title }; }) };
         if (input.dryRun) return summary;
 
@@ -2783,7 +2796,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         out.filter((x) => x.status === 'new').forEach((row, k) => {
           const tempPassword = makeTempPassword(random);
           const u = {
-            id: `u${Date.now().toString(36)}${k.toString(36)}${uid().slice(0, 3)}`, account: row.account, name: row.name, title: row.title,
+            id: `u${Date.now().toString(36)}${k.toString(36)}${uid().slice(0, 3)}`, account: row.account, name: row.name, title: row.title, ext: row.ext,
             unitId: row.unitName ? unitByName.get(row.unitName)?.id || '' : '', role: 'staff', avatar: row.name.slice(0, 1), active: true,
             password: passwords.hash(tempPassword), mustChangePassword: true, mustChangeAccount: true, tempPasswordExpiresAt: expiresAt, // 帳號、密碼都是暫時的：第一次登入兩個都要換
           };
@@ -2791,8 +2804,16 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           Object.assign(row, { status: 'created', tempPassword, userId: u.id });
           created.push(u);
         });
+        let updated = 0;
+        out.filter((x) => x.status === 'ext').forEach((row) => {
+          const u = list.find((x) => x.id === row.userId && !x.deleted);
+          if (!u) return;
+          u.ext = row.ext;
+          row.status = 'updated';
+          updated += 1;
+        });
         db.saveUsers(list);
-        return { ...summary, expiresAt, counts: { ...counts, created: created.length } };
+        return { ...summary, expiresAt, counts: { ...counts, created: created.length, updated } };
       },
       async update(id, patch = {}) {
         const me = requireAnyPermission('user.manage');
@@ -2807,6 +2828,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (!name || name.length > 20) throw Errors.invalid('姓名需為 1–20 字');
         }
         if ('title' in patch) { const msg = validateTitle(patch.title); if (msg) throw Errors.invalid(msg); }
+        if ('ext' in patch) { const msg = validateExt(patch.ext); if (msg) throw Errors.invalid(msg); }
 
         const changesRole = 'role' in patch && patch.role !== u.role;
         const disables = patch.active === false && u.active;
@@ -2818,6 +2840,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
 
         if ('name' in patch) { u.name = String(patch.name).trim(); u.avatar = u.name.slice(0, 1); }
         if ('title' in patch) u.title = String(patch.title ?? '').trim();
+        if ('ext' in patch) u.ext = String(patch.ext ?? '').trim();
         if ('unitId' in patch) u.unitId = validUnitId(String(patch.unitId ?? '').trim());
         if ('role' in patch) u.role = patch.role;
         if ('active' in patch) u.active = !!patch.active;
@@ -3128,6 +3151,21 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       async backup() {
         requireAnyPermission('data.manage');
         return db.exportAll();
+      },
+      /** 伺服器上的自動備份（backups/）：列出、直接還原前確認權限 */
+      async backupsAllowed() {
+        requireAnyPermission('data.manage');
+        if (!SERVER) throw Errors.invalid('瀏覽器試用版沒有自動備份');
+        return { ok: true };
+      },
+      /** 自動備份只有伺服器版有（伺服器自己處理 /admin/backups；這裡是瀏覽器試用版） */
+      async autoBackups() {
+        requireAnyPermission('data.manage');
+        return { folder: '', items: [] };
+      },
+      async restoreAutoBackup() {
+        requireAnyPermission('data.manage');
+        throw Errors.invalid('瀏覽器試用版沒有自動備份；請用「⬆ 從備份檔還原」');
       },
       async restore(dump) {
         requireAnyPermission('data.manage');

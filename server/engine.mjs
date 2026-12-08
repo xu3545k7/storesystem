@@ -242,6 +242,7 @@ const ROUTES = [
   ['POST', '/admin/records/:id/amend', (p, qs, b) => ds.data.amendRecord(p.id, b)],
   ['GET', '/admin/backup', () => ds.data.backup()],
   ['POST', '/admin/restore', (p, qs, b) => ds.data.restore(b)],
+  ['GET', '/admin/backups/allowed', () => ds.data.backupsAllowed()], // 伺服器列自動備份、從自動備份還原前先問（data.manage）
   ['POST', '/admin/notifications/purge', (p, qs, b) => ds.data.purgeNotifications(b)],
 
   ['GET', '/relations', () => ds.relations.overview()],

@@ -383,6 +383,8 @@ export function csvText(rows) {
 
 /* ---------------- 讀檔 ---------------- */
 
+export const NUMBERS_FILE = '這是 Numbers 檔（.numbers），系統讀不了。請在 Numbers 打開它 → 選單「檔案」→「輸出至」→「Excel…」→ 存好後選那個 .xlsx 檔匯入。';
+
 /**
  * @param {Uint8Array} bytes
  * @param {string} fileName
@@ -391,6 +393,8 @@ export function csvText(rows) {
 export async function readSpreadsheetBytes(bytes, fileName = '') {
   const ext = (String(fileName).match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
   const isZip = bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+  // Mac 的 Numbers 檔（.numbers）是 Apple 自己的格式，讀不了：請先輸出成 Excel
+  if (ext === 'numbers') throw new Error(NUMBERS_FILE);
   if (ext === 'xls' || (bytes[0] === 0xd0 && bytes[1] === 0xcf)) throw new Error('舊的 .xls 格式讀不了，請用 Excel 或 LibreOffice「另存新檔」成 .xlsx 或 .ods 再匯入');
   if (isZip) {
     const zip = unzip(bytes);

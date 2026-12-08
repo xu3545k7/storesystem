@@ -95,7 +95,7 @@ function importPanel() {
       <span class="text-4xl" aria-hidden="true">📥</span>
       <span class="block font-bold text-lg text-blue-900">選擇盤存表檔案</span>
       <span class="block text-slate-700">.ods、.xlsx、.csv（電腦上也可以把檔案拖到這裡）</span>
-      <input id="st-file" type="file" accept=".ods,.xlsx,.csv,.tsv,.txt" class="sr-only" onchange="App.stPickFile(this)">
+      <input id="st-file" type="file" accept=".ods,.xlsx,.csv,.tsv,.txt,.numbers" class="sr-only" onchange="App.stPickFile(this)">
     </label>
     <p class="text-sm text-slate-700">表上要有「名稱」「單位」「本月餘存」欄。<b>本月餘存會當成現在的實際數量</b>：跟系統不一樣的記成盤點調整、表上的新品名直接新增品項，單位、備考跟著表更新。先看比對結果，按「確定匯入」才寫入。
       <button type="button" onclick="App.stTab('export')" class="underline font-semibold text-blue-800">沒有檔案？先匯出一份來填</button></p>

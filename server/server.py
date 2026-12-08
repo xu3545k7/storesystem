@@ -650,6 +650,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.finish_api(started, method, path, user, *err('TOO_MANY_ATTEMPTS', '申請太多次了，請稍後再試，或直接聯絡系統管理員', 429))
             LIMITER.add(('forgot', ip))
 
+        # ♻️ 自動備份（backups/ 裡的 db-….json）：列出來、直接挑一份還原（不用先下載再上傳）
+        #   權限由引擎檢查（data.manage）；還原時讀檔案內容，接著走一般的「還原備份」（先備份現在的資料）
+        if path in ('/admin/backups', '/admin/backups/restore'):
+            ok = ENGINE.call('GET', '/admin/backups/allowed', {}, {}, user)
+            if ok.get('status') != 200:
+                return self.finish_api(started, method, path, user, ok.get('status', 500), ok.get('body'))
+            if path == '/admin/backups' and method == 'GET':
+                return self.finish_api(started, method, path, user, 200, {'folder': BACKUP_DIR, 'items': list_backups()})
+            if path != '/admin/backups/restore' or method != 'POST':
+                return self.finish_api(started, method, path, user, *err('NOT_FOUND', '找不到這個 API', 404))
+            name = str(body.get('name') or '') if isinstance(body, dict) else ''
+            if name not in storage.backup_files(BACKUP_DIR):
+                return self.finish_api(started, method, path, user, *err('NOT_FOUND', '找不到這份備份（可能已經被輪替刪掉了），請重新整理', 404))
+            try:
+                with open(os.path.join(BACKUP_DIR, name), 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+            except (OSError, ValueError) as e:
+                return self.finish_api(started, method, path, user, *err('VALIDATION_ERROR', f'這份備份讀不出來：{e}', 422))
+            log(f'♻️ {user} 從自動備份還原：{name}')
+            path, body = '/admin/restore', data
         # 會蓋掉全部資料的動作：先自動備份（萬一按錯或被誤用，可以從 backups/ 找回來）；備份不了就不做
         if method == 'POST' and path in ('/system/reset', '/admin/restore') and user:
             try:
@@ -868,6 +888,24 @@ def storage_overview(out):
         **info, 'sep': os.sep, 'dataKind': folders.place_kind(DATA_DIR, mounts), 'dataReachable': data_ok, 'dataProblem': data_why,
         'backupKind': folders.place_kind(BACKUP_DIR, mounts), 'backupReachable': bk_ok, 'backupProblem': bk_why,
         'customBackups': LOC.custom_backups, 'canRelocate': can_relocate(), 'config': storage.shown(storage.CONFIG)}}
+
+
+BACKUP_REASONS = {'startup': '啟動時', 'before-reset': '重置前', 'before-restore': '還原前', 'before-move': '搬資料前', 'backup-folder': '換備份資料夾時'}
+
+
+def list_backups():
+    """backups/ 裡的自動備份，新的在前：{ name, time, reason, size }"""
+    out = []
+    for name in reversed(storage.backup_files(BACKUP_DIR)):
+        m = re.match(r'db-(\d{8})-(\d{6})-(.+)\.json$', name)
+        try:
+            size = os.path.getsize(os.path.join(BACKUP_DIR, name))
+        except OSError:
+            continue
+        when = f'{m[1][:4]}-{m[1][4:6]}-{m[1][6:]}T{m[2][:2]}:{m[2][2:4]}:{m[2][4:]}' if m else ''
+        reason = m[3] if m else ''
+        out.append({'name': name, 'time': when, 'reason': BACKUP_REASONS.get(reason, reason), 'size': size})
+    return out
 
 
 def storage_action(path, query, body):
