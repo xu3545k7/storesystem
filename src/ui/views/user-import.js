@@ -42,6 +42,7 @@ export function importRowsFromBook(book) {
 /** 範本：人員（空白，只有欄名：姓名、單位、職稱）＋說明（怎麼填、現有的單位和職稱） */
 export function importTemplateSheets({ units = [] }) {
   const help = [
+    ['怎麼填', '在第一張「人員」從第 2 列開始填，一列一個人'],
     ['姓名', '必填，最多 20 字'],
     ['單位', '選填：照下面現有的單位名稱寫；寫了沒有的單位會自動新增（要有「設定單位」權限）'],
     ['職稱', '選填：例如 主任、組長、同仁。照下面現有的職稱寫最好；寫了新的職稱，系統管理員之後會設定它是哪一層'],
@@ -52,7 +53,7 @@ export function importTemplateSheets({ units = [] }) {
     ...units.map((u) => [u.name, (u.titles || []).map((t) => t.title).join('、')]),
   ];
   return [
-    { name: '人員', title: '人員匯入（從第 3 列開始填，一列一個人）', headers: IMPORT_HEADERS, rows: [], widths: ['3cm', '3.5cm', '3cm'] },
+    { name: '人員', title: '人員匯入', noTitle: true, onlyColumns: true, headers: IMPORT_HEADERS, rows: [], widths: ['3cm', '3.5cm', '3cm'] },
     { name: '說明', title: '怎麼填', headers: ['欄位', '說明'], rows: help, widths: ['3.5cm', '16cm'] },
   ];
 }

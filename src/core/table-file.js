@@ -137,14 +137,17 @@ export function tablesXlsx(sheets, at = new Date()) {
   ];
   sheets.forEach((s, si) => {
     const widths = s.widths || s.headers.map(() => '3cm');
+    const top = s.noTitle ? 0 : 1; // noTitle：不要標題列，第一列就是欄名（給人填的範本）
+    // onlyColumns：後面用不到的欄藏起來，打開只看到要填的那幾欄
     const rows = [
-      `<row r="1">${xcell('A1', s.title || names[si], 1)}</row>`,
-      `<row r="2">${s.headers.map((h, ci) => xcell(`${colName(ci)}2`, h, 2)).join('')}</row>`,
-      ...s.rows.map((r, ri) => `<row r="${ri + 3}">${r.map((v, ci) => xcell(`${colName(ci)}${ri + 3}`, v, 3)).join('')}</row>`),
+      ...(top ? [`<row r="1">${xcell('A1', s.title || names[si], 1)}</row>`] : []),
+      `<row r="${top + 1}">${s.headers.map((h, ci) => xcell(`${colName(ci)}${top + 1}`, h, 2)).join('')}</row>`,
+      ...s.rows.map((r, ri) => `<row r="${ri + top + 2}">${r.map((v, ci) => xcell(`${colName(ci)}${ri + top + 2}`, v, 3)).join('')}</row>`),
     ];
     files.push({ name: `xl/worksheets/sheet${si + 1}.xml`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${si ? '' : ' tabSelected="1"'}><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${
-  widths.map((w, ci) => `<col min="${ci + 1}" max="${ci + 1}" width="${xlsxWidth(w)}" customWidth="1"/>`).join('')}</cols><sheetData>${rows.join('')}</sheetData></worksheet>` });
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${si ? '' : ' tabSelected="1"'}><pane ySplit="${top + 1}" topLeftCell="A${top + 2}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${
+  widths.map((w, ci) => `<col min="${ci + 1}" max="${ci + 1}" width="${xlsxWidth(w)}" customWidth="1"/>`).join('')}${
+  s.onlyColumns ? `<col min="${widths.length + 1}" max="16384" width="9" hidden="1" customWidth="1"/>` : ''}</cols><sheetData>${rows.join('')}</sheetData></worksheet>` });
   });
   return zipStore(files, at);
 }
