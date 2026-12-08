@@ -75,8 +75,12 @@ NODE_MIN = 18
 # Windows 的 os.open 預設是「文字模式」（會偷改換行）；資料檔一律用二進位寫
 O_BIN = getattr(os, 'O_BINARY', 0)
 
-IDLE_SECONDS = 30 * 60            # 閒置多久登出（伺服器端；畫面上另有 30 分鐘沒操作自動登出）
-MAX_SESSION_SECONDS = 12 * 3600   # 最長登入時間
+# 不會因為「一段時間沒操作」就登出：
+#   一般登入：瀏覽器關掉就登出（cookie 不留）；伺服器端 7 天沒用才失效
+#   ✓ 保持登入：瀏覽器關掉、伺服器重開都還在（記在資料夾的 sessions.json，只存雜湊）；30 天沒用才失效
+SESSION_IDLE_SECONDS = 7 * 86400
+REMEMBER_IDLE_SECONDS = 30 * 86400
+REMEMBER_COOKIE_SECONDS = 400 * 86400  # cookie 本身留久一點；真正多久失效由伺服器決定（30 天沒用）
 COOKIE = 'wf_sid'
 MAX_BODY = 3 * 1024 * 1024        # 一般請求最大 3 MB（品項照片會先縮小）
 MAX_RESTORE = 20 * 1024 * 1024    # 還原備份最大 20 MB
@@ -362,43 +366,101 @@ class Engine:
 # 登入狀態（伺服器端 session）與防暴力破解
 # ---------------------------------------------------------------------------
 class Sessions:
+    """登入狀態：記憶體裡一份；「保持登入」的另外寫到資料夾的 sessions.json（只存 token 的雜湊，伺服器重開還在）"""
+
     def __init__(self):
-        self.items = {}  # sha256(token) → { user, created, last }
+        self.items = {}  # sha256(token) → { user, created, last, remember }
         self.lock = threading.Lock()
+        self.saved_at = 0
 
     @staticmethod
     def _key(token):
         return hashlib.sha256(token.encode()).hexdigest()
 
+    @staticmethod
+    def _file():
+        return os.path.join(LOC.data, 'sessions.json')
+
+    @staticmethod
+    def _expired(s, t):
+        return t - s['last'] > (REMEMBER_IDLE_SECONDS if s.get('remember') else SESSION_IDLE_SECONDS)
+
+    def load(self):
+        try:
+            with open(self._file(), 'rb') as f:
+                data = json.loads(f.read().decode('utf-8'))
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            log(f'⚠ 讀不到保持登入的紀錄（{e}）：大家重新登入一次就好')
+            return
+        t = now()
+        with self.lock:
+            for k, s in (data or {}).items():
+                if isinstance(s, dict) and s.get('user') and s.get('remember') and not self._expired(s, t):
+                    self.items[k] = {'user': s['user'], 'created': s.get('created', t), 'last': s.get('last', t), 'remember': True}
+
+    def _save(self):
+        """呼叫的人要拿著 lock。只存「保持登入」的；寫暫存檔再換掉"""
+        data = {k: s for k, s in self.items.items() if s.get('remember')}
+        path = self._file()
+        tmp = path + '.tmp'
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_BIN, 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(json.dumps(data).encode('utf-8'))
+            os.replace(tmp, path)
+            self.saved_at = now()
+        except OSError as e:
+            log(f'⚠ 保持登入的紀錄存不了（{e}）：伺服器重開後要重新登入')
+
     def get(self, token):
         if not token:
             return None
         with self.lock:
-            s = self.items.get(self._key(token))
+            k = self._key(token)
+            s = self.items.get(k)
             if not s:
                 return None
             t = now()
-            if t - s['last'] > IDLE_SECONDS or t - s['created'] > MAX_SESSION_SECONDS:
-                self.items.pop(self._key(token), None)
+            if self._expired(s, t):
+                self.items.pop(k, None)
+                if s.get('remember'):
+                    self._save()
                 return None
             s['last'] = t
+            if s.get('remember') and t - self.saved_at > 3600:  # 最後使用時間：一小時存一次就夠
+                self._save()
             return s['user']
 
-    def create(self, user_id):
+    def remembered(self, token):
+        with self.lock:
+            s = self.items.get(self._key(token)) if token else None
+            return bool(s and s.get('remember'))
+
+    def create(self, user_id, remember=False):
         token = secrets.token_urlsafe(32)
         with self.lock:
-            self.items[self._key(token)] = {'user': user_id, 'created': now(), 'last': now()}
+            self.items[self._key(token)] = {'user': user_id, 'created': now(), 'last': now(), 'remember': bool(remember)}
+            if remember:
+                self._save()
         return token
 
     def drop(self, token):
         if token:
             with self.lock:
-                self.items.pop(self._key(token), None)
+                s = self.items.pop(self._key(token), None)
+                if s and s.get('remember'):
+                    self._save()
 
     def drop_user(self, user_id):
         with self.lock:
-            for k in [k for k, s in self.items.items() if user_id == '*' or s['user'] == user_id]:
+            gone = [k for k, s in self.items.items() if user_id == '*' or s['user'] == user_id]
+            had = any(self.items[k].get('remember') for k in gone)
+            for k in gone:
                 self.items.pop(k, None)
+            if had:
+                self._save()
 
 
 class Limiter:
@@ -461,10 +523,10 @@ class Handler(BaseHTTPRequestHandler):
         # 自己開 https（--cert/--key），或放在 NAS 的反向代理後面（代理會帶 X-Forwarded-Proto）
         return getattr(self.server, 'tls', False) or self.headers.get('X-Forwarded-Proto', '') == 'https'
 
-    def set_cookie(self, token):
+    def set_cookie(self, token, remember=False):
         attrs = 'HttpOnly; SameSite=Strict; Path=/' + ('; Secure' if self.is_https() else '')
-        if token:
-            return f'{COOKIE}={token}; {attrs}; Max-Age={MAX_SESSION_SECONDS}'
+        if token:  # 保持登入：瀏覽器關掉也留著；一般登入：不設 Max-Age，瀏覽器關掉就沒了
+            return f'{COOKIE}={token}; {attrs}' + (f'; Max-Age={REMEMBER_COOKIE_SECONDS}' if remember else '')
         return f'{COOKIE}=; {attrs}; Max-Age=0'
 
     def send(self, status, body=None, ctype='application/json; charset=utf-8', extra=None, raw=None):
@@ -634,18 +696,20 @@ class Handler(BaseHTTPRequestHandler):
         # 登入／登出：換新的 session（避免 session 固定攻擊）
         sess = res.get('session') or {}
         current = user
+        remember = SESSIONS.remembered(token)
         if sess.get('changed'):
             SESSIONS.drop(token)
             current = sess.get('userId')
-            token = SESSIONS.create(current) if current else None
-            cookies.append(self.set_cookie(token))
+            remember = bool(current and path == '/auth/login' and isinstance(body, dict) and body.get('remember'))
+            token = SESSIONS.create(current, remember) if current else None
+            cookies.append(self.set_cookie(token, remember))
         # 改密碼、發暫時密碼、刪除或停用帳號、還原備份：相關的人全部重新登入
         for uid in res.get('revoke') or []:
             SESSIONS.drop_user(uid)
             if uid == '*' or uid == current:
                 if res.get('rotate') and uid == current and current:
-                    token = SESSIONS.create(current)
-                    cookies.append(self.set_cookie(token))
+                    token = SESSIONS.create(current, remember)  # 改自己的密碼：這台繼續登入（保持登入的照樣保持）
+                    cookies.append(self.set_cookie(token, remember))
                 else:
                     cookies.append(self.set_cookie(None))
                     current = None
@@ -992,6 +1056,7 @@ def main():
     try:
         lock, fresh = storage.prepare(LOC, port, log)
         STORE = storage.Store(LOC, lock)
+        SESSIONS.load()  # 保持登入的人：伺服器重開也不用重新登入
         try:
             started = STORE.backup('startup')
             if started:

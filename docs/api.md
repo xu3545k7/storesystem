@@ -176,7 +176,7 @@
 
 | 方法 | 路徑 | Body | 回應 | 說明 |
 |---|---|---|---|---|
-| POST | `/auth/login` | `{ account, password }` | `200 Session` + Set-Cookie | 帳號不分大小寫；密碼錯誤回 401；帳號停用回 403；暫時密碼過期回 401 |
+| POST | `/auth/login` | `{ account, password, remember? }` | `200 Session` + Set-Cookie | 帳號不分大小寫；密碼錯誤回 401；帳號停用回 403；暫時密碼過期回 401。`remember: true`＝保持登入：cookie 留 400 天、伺服器記在 `sessions.json`（重開還在），30 天沒用才失效；沒帶＝瀏覽器關掉就登出（伺服器端 7 天沒用失效）。不會因為閒置幾分鐘就登出 |
 | POST | `/auth/logout` | — | `204` | 刪除 session |
 | GET | `/auth/me` | — | `200 Session`；未登入回 `401` | 前端每次重繪都會呼叫。`user.mustChangePassword = true` 表示要先設定新密碼 |
 | PATCH | `/auth/me` | `{ currentPassword?, account?, password? }` | `200 Session` | 改自己的帳號、密碼（見下方） |

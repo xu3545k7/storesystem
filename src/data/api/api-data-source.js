@@ -13,7 +13,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
 
   return {
     auth: {
-      login: (account, password) => http.post('/auth/login', { account, password }),
+      login: (account, password, { remember = false } = {}) => http.post('/auth/login', { account, password, remember: !!remember }),
       logout: () => http.post('/auth/logout'),
       async me() {
         try { return await http.get('/auth/me'); }

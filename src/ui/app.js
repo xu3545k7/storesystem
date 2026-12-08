@@ -82,6 +82,7 @@ import { setupView } from './views/setup.js';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const BOM = '\uFEFF'; // CSV 開頭加 BOM：Excel 開啟中文不亂碼
+const REMEMBER_KEY = 'wf.rememberLogin'; // 這台裝置上次有沒有勾「保持登入」（下次登入照著勾）
 /** 拖曳經過可以放的格子：變藍（搬過來）或變綠（複製）；用主題的 CSS 變數，深色模式自動對應（ui/theme.js） */
 const DROP_HI = {
   move: { background: 'rgb(var(--b-blue-50))', borderColor: 'rgb(var(--l-blue-600))' },
@@ -148,7 +149,6 @@ export function createApp(ds, config) {
     /* ================= 啟動 ================= */
     async init() {
       this.registerServiceWorker();
-      this.installIdleLogout();
       this.notifier = createNotifier({
         onOpenRecord: (n) => this.openNotification(n.id, n.recordId, n.link?.view, n.link?.warehouseId),
         onOpenList: () => this.openNotifications(),
@@ -175,32 +175,6 @@ export function createApp(ds, config) {
       if (this.navOpen) { this.closeNav(true); return; }
       if (UI.isModalOpen()) UI.closeModal();
       else if (this.state.openRecordId) this.closeDetail();
-    },
-
-    /**
-     * 閒置自動登出（後端模式；護理站共用電腦）：多久沒有點、打字、滑動就登出，前 1 分鐘先提醒
-     * 伺服器另外也會讓閒置的登入失效；畫面上這個是給「開著沒人顧」的情況
-     */
-    installIdleLogout() {
-      const min = Number(config.IDLE_LOGOUT_MIN) || 0;
-      if (config.DATA_SOURCE !== 'api' || min <= 0 || typeof document === 'undefined') return;
-      let last = Date.now();
-      let warned = false;
-      const touch = () => { last = Date.now(); warned = false; };
-      ['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach((ev) => document.addEventListener(ev, touch, { passive: true, capture: true }));
-      setInterval(async () => {
-        if (!this.session) { touch(); return; }
-        const idle = Date.now() - last;
-        if (!warned && idle > (min - 1) * 60000) {
-          warned = true;
-          UI.toast('⏳ 一段時間沒有操作，1 分鐘後會自動登出；動一下就會繼續', 'warn', { duration: 55000 });
-        }
-        if (idle > min * 60000) {
-          touch();
-          await this.logout();
-          UI.toast(`🔒 超過 ${min} 分鐘沒有操作，已自動登出`, 'warn', { duration: 15000 });
-        }
-      }, 15000);
     },
 
     /**
@@ -733,6 +707,7 @@ export function createApp(ds, config) {
       $('#app-main').innerHTML = loginView({
         demoAccounts: config.DEMO_MODE ? config.DEMO_ACCOUNTS : [],
         demoPassword: config.DEMO_PASSWORD,
+        remember: (() => { try { return localStorage.getItem(REMEMBER_KEY) === '1'; } catch { return false; } })(),
       });
       this.bindLogin();
     },
@@ -752,7 +727,9 @@ export function createApp(ds, config) {
         if (!account.trim() || !password) return fail('請輸入帳號與密碼');
 
         let session;
-        try { session = await ds.auth.login(account, password); }
+        const remember = !!$('#login-remember')?.checked;
+        try { localStorage.setItem(REMEMBER_KEY, remember ? '1' : '0'); } catch { /* 無痕模式 */ }
+        try { session = await ds.auth.login(account, password, { remember }); }
         catch (ex) { return fail(ex.message); }
 
         this.state = freshState();
