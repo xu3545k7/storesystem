@@ -195,7 +195,9 @@
 2. 管理員先**當面或電話確認是本人**，再 `POST /password-resets/:id/approve`：產生 8 碼暫時密碼（不用 0/O、1/l/I），**24 小時內有效**，原本的密碼立刻失效。暫時密碼只在這次回應裡出現，請管理員當面或電話告知。
 3. 本人用暫時密碼登入 → `mustChangePassword`，其他 API 都回 403 `PASSWORD_CHANGE_REQUIRED`，畫面只顯示「請設定新密碼」。
 4. `PATCH /auth/me { password, account? }`（這時不用 `currentPassword`）：新密碼不能和暫時密碼一樣；帳號想改可以順便改。成功後清掉 `mustChangePassword`。
-- 過期還沒改：登入回 401「暫時密碼已過期，請重新申請」。管理員直接幫他設密碼（`PATCH /users/:id { password }`）也會讓暫時密碼作廢。
+- 過期還沒改：登入回 401「暫時密碼已過期…」。
+
+**管理員給的密碼＝暫時密碼：** `POST /users`、`PATCH /users/:id` 帶 `temporary: true`（畫面一律這樣送：新增帳號、重設密碼、試用帳號）→ 同上 `mustChangePassword`，本人第一次登入要改成自己的；`tempDays`（1–30，預設 7）天內沒登入就失效。不帶 `temporary` 直接設密碼＝正式密碼，原本的暫時密碼作廢。
 
 | 方法 | 路徑 | Body | 回應 | 權限 |
 |---|---|---|---|---|
@@ -780,8 +782,9 @@ POST 和 PUT 的規則：
 |---|---|---|---|---|
 | GET | `/users` | — | `200 User[]`（照組織圖排的順序） | 需要 `user.manage` 或 `workflow.manage`（設定通知人時要選人） |
 | PUT | `/users/order` | `{ ids: string[] }` | `200 { count }` | 需要 `user.manage`。組織圖拖曳改人員順序：照 `ids` 排，沒列到的照原本順序排在後面；有不存在的人 404 |
-| POST | `/users` | `{ name, account, password, role }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
-| PATCH | `/users/:id` | `{ name?, role?, active?, password? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
+| POST | `/users` | `{ name, account, password, role, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
+| POST | `/users/import` | `{ rows: [{ name, account?, unit?, title?, rank?, admin? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, admin, status, error, tempPassword? }], counts, newUnits, newTitles, expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同帳號同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。帳號空白自動給 `u001…`（這時同單位同姓名＝已經有了，`skip`）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip` |
+| PATCH | `/users/:id` | `{ name?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
 | DELETE | `/users/:id` | — | `200 { pending }` | 需要 `user.manage`。不能刪除自己（403）；最後一位系統管理員不能刪（409） |
 
 **刪除人員（軟刪除）：** 畫面上以「刪除」取代「停用」。

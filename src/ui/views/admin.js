@@ -53,7 +53,10 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
     <section class="bg-white rounded-2xl border-2 border-slate-200 p-4 mb-4" aria-labelledby="h-users">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
         <h3 id="h-users" class="font-extrabold text-lg">人員帳號（${users.length}）</h3>
-        <button onclick="App.openUserForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增人員</button>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="App.openUserImport()" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-700 bg-white text-blue-800 font-bold hover:bg-blue-50">📥 從 Excel 匯入人員</button>
+          <button onclick="App.openUserForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增人員</button>
+        </div>
       </div>
       <ul class="divide-y divide-slate-200">
         ${users.map((u) => {
@@ -61,7 +64,7 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
           return `<li class="py-3 flex flex-wrap items-center gap-3">
             <span class="w-11 h-11 rounded-full ${u.active ? 'bg-blue-900 text-white' : 'bg-slate-300 text-slate-700'} font-extrabold text-lg flex items-center justify-center shrink-0" aria-hidden="true">${esc(u.avatar)}</span>
             <div class="flex-1 min-w-[150px]">
-              <div class="font-bold">${esc(u.name)}${titleLabel(u) ? ` <span class="font-semibold text-slate-700">${esc(titleLabel(u))}</span>` : ''}${rankBadge(u)}${self ? ' <span class="text-blue-800">（您）</span>' : ''}${u.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm text-slate-800">已停用</span>'}${u.mustChangePassword ? ` <span class="rounded-md bg-amber-100 px-2 py-0.5 text-sm text-amber-900">🔑 暫時密碼（到 ${esc(fmtTime(u.tempPasswordExpiresAt))}），等本人登入改密碼</span>` : ''}</div>
+              <div class="font-bold">${esc(u.name)}${titleLabel(u) ? ` <span class="font-semibold text-slate-700">${esc(titleLabel(u))}</span>` : ''}${rankBadge(u)}${self ? ' <span class="text-blue-800">（您）</span>' : ''}${u.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm text-slate-800">已停用</span>'}${u.mustChangePassword ? ` <span class="rounded-md bg-amber-100 px-2 py-0.5 text-sm text-amber-900">🔑 暫時${u.mustChangeAccount ? '帳號、' : ''}密碼（到 ${esc(fmtTime(u.tempPasswordExpiresAt))}），等本人登入改${u.mustChangeAccount ? '成自己的' : '密碼'}</span>` : ''}</div>
               <div class="text-sm text-slate-600"><span class="font-mono">帳號：${esc(u.account)}</span>・單位：${esc(units.find((x) => x.id === u.unitId)?.name || '未設定')}</div>
             </div>
             <label class="inline-flex items-center gap-2 min-h-[44px] ${self ? 'opacity-50' : 'cursor-pointer'}">
@@ -134,7 +137,7 @@ export function userFormModal(units = [], { canEditUnits = false, org = null, ca
       <div><label for="uf-unit" class="block font-bold mb-1">所屬單位</label>${unitSelect('uf-unit', units, '', { canEditUnits, onchange: "App.refreshTitleHint('uf')" })}</div>
       <div>${titleField('uf', org, '', '', { canEditOrg })}</div>
       <div><label for="uf-account" class="block font-bold mb-1">帳號（英數 3–20 字）</label><input id="uf-account" maxlength="20" autocapitalize="off" spellcheck="false" class="${input} font-mono"></div>
-      <div><label for="uf-password" class="block font-bold mb-1">初始密碼（至少 4 碼）</label><input id="uf-password" type="text" autocomplete="new-password" class="${input} font-mono"></div>
+      <div><label for="uf-password" class="block font-bold mb-1">暫時密碼（至少 4 碼）<span class="block text-sm font-normal text-slate-600">告訴本人；第一次登入會要他改成自己的密碼（7 天內要登入）</span></label><input id="uf-password" type="text" autocomplete="new-password" class="${input} font-mono"></div>
       <label class="flex items-center gap-3 min-h-[48px] cursor-pointer"><input id="uf-admin" type="checkbox" class="w-6 h-6 accent-slate-800">
         <span><b>系統管理員</b><span class="block text-sm text-slate-600">擁有全部權限。一般人員的權限跟著位階走（🔑 功能權限）。</span></span></label>
       <p id="uf-err" class="hidden text-red-700 font-semibold" role="alert"></p>

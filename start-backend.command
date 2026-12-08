@@ -15,7 +15,7 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
 fi
 
 echo "行政管理系統（後端模式）：$URL"
-echo "測試帳號：admin / wang / chen / zhang / zhou / lin / li，密碼都是 1234（第一次啟動約需 5 秒）"
+echo "第一次啟動（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）"
 echo "關閉伺服器請按 Ctrl + C"
 ( sleep 7; open "$URL" ) &
 python3 server/server.py "$PORT"

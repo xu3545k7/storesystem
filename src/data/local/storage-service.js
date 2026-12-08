@@ -423,6 +423,28 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     },
 
     /**
+     * 正式開始（全新的正式後端第一次啟動）：沒有假資料
+     *   留下：位階、權限門檻、單位與職稱（不含主管、領用上限）、財產類別、預設的「電子歸檔」
+     *   清空：人員（只剩 admin）、流程（用內建模板建）、單據、倉庫、品項、財產、公告…
+     * @param {object} admin 唯一的系統管理員（密碼已雜湊）
+     */
+    cleanData(admin) {
+      const seed = buildSeedData();
+      write(KEYS.users, [admin]);
+      write(KEYS.units, seed.units.map((u) => ({ ...u, supervisors: [], quotas: [] })));
+      write(KEYS.ranks, seed.ranks);
+      write(KEYS.rankPermissions, seed.rankPermissions);
+      write(KEYS.assetCategories, seed.assetCategories);
+      [KEYS.workflows, KEYS.records, KEYS.notifications, KEYS.archiveTargets, KEYS.workflowTemplates, KEYS.warehouses, KEYS.items, KEYS.movements,
+        KEYS.announcements, KEYS.passwordResets, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks].forEach((k) => write(k, []));
+      write(KEYS.rotations, {});
+      write(KEYS.sequences, {});
+      write(KEYS.settings, {});
+      write(KEYS.relations, { groups: [], dismissed: [] });
+      svc.ensureElectronicArchive();
+    },
+
+    /**
      * 永久刪除：把符合條件的資料列真的拿掉（只給「已刪除」的資料用；單據、進出紀錄裡的名字是存副本，不受影響）
      * @param {string} table KEYS 的名稱（陣列型的資料表）
      * @returns {number} 拿掉幾筆

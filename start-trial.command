@@ -34,7 +34,7 @@ fi
 echo "行政管理系統（給同事試用）"
 echo "第一次啟動約需 10 秒；macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。"
 echo
-python3 server/server.py "$PORT" --lan --data "$DATA" &
+python3 server/server.py "$PORT" --lan --demo --data "$DATA" &
 SERVER=$!
 caffeinate -i -w "$SERVER" &   # 開著的時候不要睡著；伺服器關掉就一起結束
 stop() { trap - INT TERM HUP EXIT; kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null; exit 0; }

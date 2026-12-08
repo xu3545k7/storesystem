@@ -151,12 +151,16 @@ export function forcePasswordView(user) {
       <form id="force-pw-form" class="bg-white rounded-2xl border-2 border-slate-200 shadow-sm p-6 space-y-4" novalidate onsubmit="event.preventDefault(); App.submitForcedPassword()">
         <div class="text-center">
           <div class="text-5xl" aria-hidden="true">🔒</div>
-          <h2 class="text-2xl font-extrabold mt-2">請設定新密碼</h2>
-          <p class="text-slate-700">${esc(user.name)}，你是用<b>暫時密碼</b>登入的${user.tempPasswordExpiresAt ? `（有效到 ${esc(fmtTime(user.tempPasswordExpiresAt))}）` : ''}。設定新密碼後才能繼續使用。</p>
+          <h2 class="text-2xl font-extrabold mt-2">${user.mustChangeAccount ? '請設定自己的帳號和密碼' : '請設定新密碼'}</h2>
+          <p class="text-slate-700">${esc(user.name)}，你是用<b>暫時${user.mustChangeAccount ? '帳號和' : ''}密碼</b>登入的${user.tempPasswordExpiresAt ? `（有效到 ${esc(fmtTime(user.tempPasswordExpiresAt))}）` : ''}。${user.mustChangeAccount ? '設定好' : '設定新密碼'}後才能繼續使用。</p>
         </div>
         <div>
-          <label for="fp-account" class="block font-bold mb-1">帳號 <span class="font-normal text-slate-600">（想改再改，不改也可以）</span></label>
-          <input id="fp-account" value="${esc(user.account)}" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="20" class="${INPUT}">
+          ${user.mustChangeAccount
+            ? `<label for="fp-account" class="block font-bold mb-1">你的帳號 <span class="text-red-700">*</span></label>
+          <input id="fp-account" value="" placeholder="例如 chen、mei.lin" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="20" class="${INPUT}">
+          <p class="text-sm text-slate-600 mt-1">「${esc(user.account)}」是暫時帳號，請換成自己好記的：英文、數字或 . _ -，3–20 字。以後用這個登入</p>`
+            : `<label for="fp-account" class="block font-bold mb-1">帳號 <span class="font-normal text-slate-600">（想改再改，不改也可以）</span></label>
+          <input id="fp-account" value="${esc(user.account)}" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="20" class="${INPUT}">`}
         </div>
         <div>
           <label for="fp-password" class="block font-bold mb-1">新密碼 <span class="text-red-700">*</span></label>

@@ -55,6 +55,9 @@ export const validateAccount = (account) => (/^[A-Za-z0-9._-]{3,20}$/.test(Strin
 
 /** 暫時密碼有效多久（忘記密碼 → 系統管理員同意後發給本人） */
 export const TEMP_PASSWORD_HOURS = 24;
+/** 管理員幫別人設的密碼（新增帳號、重設密碼）＝暫時密碼：預設幾天內要登入改掉；可以指定 1–30 天 */
+export const ADMIN_TEMP_PASSWORD_DAYS = 7;
+export const tempDaysOf = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= 1 ? Math.min(n, 30) : ADMIN_TEMP_PASSWORD_DAYS; };
 
 /** 暫時密碼：8 碼，不用容易看錯的字（0/O、1/l/I） */
 export function makeTempPassword(rand = Math.random) {

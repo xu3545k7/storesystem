@@ -26,6 +26,7 @@ const RULES = [
   ['POST', '/password-resets/:id/reject', 'people', (p, e, N) => `不核准忘記密碼：${N(p.id)}`],
 
   ['POST', '/users', 'people', (p, e, N) => `新增人員${e.ref ? `「${N(e.ref)}」` : ''}`],
+  ['POST', '/users/import', 'people', (p, e) => (e.detail?.dryRun ? '📥 檢查要匯入的人員（預覽）' : '📥 從 Excel 匯入人員')],
   ['PATCH', '/users/:id', 'people', (p, e, N) => `修改人員「${N(p.id)}」${userDetail(e.detail, N)}`],
   ['DELETE', '/users/:id', 'people', (p, e, N) => `刪除人員「${N(p.id)}」`],
   ['POST', '/users/:id/restore', 'people', (p, e, N) => `恢復人員「${N(p.id)}」`],
