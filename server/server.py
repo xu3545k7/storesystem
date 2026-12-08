@@ -538,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Storesystem', '1')  # launch.py 用來認出「這個 port 上跑的是我們的系統」（不是別的程式）
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
