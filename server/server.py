@@ -6,7 +6,7 @@
     python3 server/server.py 8090 --lan      # 讓同一個網路的其他電腦、手機也能連（請先看 README 的安全說明）
     python3 server/server.py 8091 --data /某個/資料夾   # 測試用：資料放在別的資料夾，不會動到平常用的資料
     python3 server/storage.py                          # 資料放在哪（可以放 NAS：server/storage.json，見 server/storage.py）
-    python3 server/server.py 8090 --lan --keep-awake   # 開著的時候電腦不要自己睡著（雙擊 start-backend 就是這樣開）
+    python3 server/server.py 8090 --lan --keep-awake   # 開著的時候電腦不要自己睡著（雙擊 start 就是這樣開）
     python3 server/server.py 8443 --lan --cert 憑證.pem --key 私鑰.pem   # https（手機跳出通知要 https，見 docs/security.md）
 
 需要：Python 3 標準函式庫 + 一個 JavaScript 引擎
@@ -153,7 +153,7 @@ def _node_version(path):
         return 0
 
 
-# 雙擊 start-backend.bat 時自動下載的免安裝版 Python、Node.js 放這裡（WF_RUNTIME 可以改位置，測試用）
+# 雙擊 start.bat 時自動下載的免安裝版 Python、Node.js 放這裡（WF_RUNTIME 可以改位置，測試用）
 RUNTIME_DIR = os.environ.get('WF_RUNTIME') or os.path.join(ROOT, 'runtime')
 RUNTIME_NODE = os.path.join(RUNTIME_DIR, 'node', 'node.exe' if os.name == 'nt' else 'node')
 
@@ -191,7 +191,7 @@ def engine_help(reason, path=None):
     head = (f'⚠ 這台電腦的 Node.js 太舊（{path}），需要 {NODE_MIN} 版以上。' if reason == 'old'
             else '⚠ 找不到 Node.js（Windows 上跑後端需要它，免費）。')
     return (head + '\n'
-            '  最簡單：雙擊 start-backend.bat，會自動下載免安裝版（要有網路）。\n'
+            '  最簡單：雙擊 start.bat，會自動下載免安裝版（要有網路）。\n'
             '  或自己安裝：到 https://nodejs.org 下載「LTS」版，一路按「下一步」，裝好再開一次。')
 
 

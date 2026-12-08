@@ -22,7 +22,7 @@
 
 NAS（例如 Synology）通常有「反向代理」和免費的 Let's Encrypt 憑證：
 
-1. 伺服器照常啟動：`python3 server/server.py 8090 --lan`（或用 start-backend.command）。
+1. 伺服器照常啟動：`python3 server/server.py 8090 --lan`（或雙擊 start.command／start.bat）。
 2. 在 NAS 設定反向代理：
    - 來源：`https://（NAS 的網域）:443`
    - 目的地：`http://（跑伺服器那台電腦的 IP）:8090`

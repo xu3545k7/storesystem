@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-本機伺服器（start.command 會用它）
+本機伺服器（瀏覽器原型 prototype.command 會用它）
 
 和 python3 -m http.server 一樣，只是關閉瀏覽器快取：
 改了程式之後，一般重新整理就會載入新版，不會卡在舊畫面。
