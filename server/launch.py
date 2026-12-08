@@ -3,7 +3,7 @@
 
     python server/launch.py
 
-  - 同一個辦公室網路的電腦、手機都連得到（列出有線／Wi-Fi 的網址）；開著的時候電腦不會自己睡著
+  - 預設只開在有線網路、埠 80（網址不用寫 port，不能用才改 8090）；也列出用電腦名稱的網址；開著的時候電腦不會自己睡著
   - 資料在 server/data/（或 server/storage.json 指定的位置，例如 NAS）
   - 第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼顯示在視窗裡，也存在 server/data/管理員暫時密碼.txt
   - 已經有一個在跑 → 列網址、打開網頁就好，不會再開第二個
@@ -50,7 +50,8 @@ except BaseException:
     save_error(traceback.format_exc())
     sys.exit(1)
 
-PORT = int(os.environ.get('WF_PORT', 8090))
+# 先試 80（網址不用寫 port：http://192.168.1.23），被佔走或不能用（例如 Mac 只開有線時）再用 8090～8109
+PORTS = [int(os.environ['WF_PORT'])] if os.environ.get('WF_PORT') else [80, *range(8090, 8110)]
 
 
 def listening(port):
@@ -76,17 +77,34 @@ def is_ours(port):
     return text.strip() == 'null' or '"UNAUTHORIZED"' in text or '"user"' in text
 
 
-def pick_port(first):
-    """8090 被別的程式佔走了 → 往後找：已經在跑的我們的系統、或空著的 port"""
-    for port in range(first, first + 20):
-        if not listening(port) or is_ours(port):
-            return port
+def can_bind(port, hosts):
+    """這幾個位址的這個 port 開不開得起來（Mac 一般帳號不能只在某個位址開 80）"""
+    for h in hosts:
+        s = socket.socket()
+        try:
+            s.bind((h, port))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return True
+
+
+def pick_port(hosts):
+    """已經在跑的我們的系統優先（不要開第二個）；不然用第一個空著、開得起來的 port"""
+    busy = [p for p in PORTS if listening(p)]
+    for p in busy:
+        if is_ours(p):
+            return p
+    for p in PORTS:
+        if p not in busy and can_bind(p, hosts):
+            return p
     return None
 
 
 def open_page(port):
     if not os.environ.get('NO_OPEN'):
-        webbrowser.open(f'http://127.0.0.1:{port}')
+        webbrowser.open(lan_info.url('127.0.0.1', port))
 
 
 def ensure_engine():
@@ -152,19 +170,20 @@ def main():
     for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), _quit)
-    port = pick_port(PORT)
+    net, wired_only = network_args()
+    hosts = ['0.0.0.0'] if net == ['--lan'] else ['127.0.0.1', *(net[1].split(',') if net else [])]
+    port = pick_port(hosts)
     if port is None:
-        print(f'⚠ {PORT}～{PORT + 19} 都被別的程式佔走了，沒辦法啟動。請關掉一些程式再試一次。')
-        save_error(f'{PORT}～{PORT + 19} 都被別的程式佔走了')
+        ports = f'{PORTS[0]}' if len(PORTS) == 1 else f'{PORTS[0]}、{PORTS[1]}～{PORTS[-1]}'
+        print(f'⚠ {ports} 都被別的程式佔走了，沒辦法啟動。請關掉一些程式再試一次。')
+        save_error(f'{ports} 都被別的程式佔走了')
         return 1
-    if port != PORT:
-        print(f'ℹ {PORT} 被這台電腦上別的程式用了，改用 {port}（網址跟著變，看下面列的）。\n')
-    url = f'http://127.0.0.1:{port}'
+    url = lan_info.url('127.0.0.1', port)
 
     # 已經有一個在跑（之前開的視窗還沒關）→ 直接打開網頁，不要再開第二個
     if listening(port):
         print('已經在跑了。')
-        lan_info.show(port, wired_only=network_args()[1])
+        lan_info.show(port, wired_only=wired_only)
         print('要重新啟動：先到原本那個視窗按 Ctrl + C 關掉，再開一次。')
         open_page(port)
         return 0
@@ -173,7 +192,6 @@ def main():
         return 1
     autosetup.write_runtime_readme(srv.RUNTIME_DIR)
 
-    net, wired_only = network_args()
     cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), *net, '--keep-awake']
     print('行政管理系統')
     print('第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
