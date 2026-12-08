@@ -1,10 +1,8 @@
 #!/bin/bash
-# 雙擊啟動本機伺服器並開啟瀏覽器（macOS）
-# 關閉：在這個終端機視窗按 Ctrl + C
+# 雙擊啟動行政管理系統（macOS）：同一個辦公室網路的電腦、手機都連得到
+#   - 資料在 server/data/（或 server/storage.json 指定的位置，例如 NAS）
+#   - 第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼顯示在這個視窗，也存在 server/data/管理員暫時密碼.txt
+#   - 開著的時候這台 Mac 不會自己睡著（但闔上蓋子還是會）
+# 關閉：在這個終端機視窗按 Ctrl + C，或直接關掉視窗
 cd "$(dirname "$0")" || exit 1
-PORT=8080
-echo "行政管理系統：http://localhost:$PORT"
-echo "關閉伺服器請按 Ctrl + C"
-( sleep 1; open "http://localhost:$PORT" ) &
-# 用 serve.py：關閉瀏覽器快取，改了程式重新整理就會生效
-python3 serve.py "$PORT"
+exec python3 server/launch.py

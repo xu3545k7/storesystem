@@ -35,7 +35,7 @@ export function auditRows(data, f) {
 export function auditView({ data, f }) {
   if (data?.local) {
     return `<div class="space-y-3"><h2 class="text-xl font-extrabold">📜 操作紀錄</h2>
-      <p class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-900">現在是原型模式（資料在瀏覽器裡），沒有伺服器，所以沒有操作紀錄。接上後端（start-backend.command）之後，每個寫入動作都會記下來。</p></div>`;
+      <p class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-900">現在是原型模式（資料在瀏覽器裡），沒有伺服器，所以沒有操作紀錄。接上後端（雙擊 start.command／start.bat）之後，每個寫入動作都會記下來。</p></div>`;
   }
   const rows = auditRows(data, f);
   const shown = rows.slice(0, f.limit);

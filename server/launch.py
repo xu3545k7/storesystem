@@ -1,5 +1,5 @@
 """
-雙擊啟動系統（Windows 的 start-backend.bat、Mac 的 start-backend.command 都會呼叫這個）
+雙擊啟動系統（Windows 的 start.bat、Mac 的 start.command 都會呼叫這個）
 
     python server/launch.py
 

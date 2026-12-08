@@ -21,8 +21,8 @@ import zipfile
 NODE_DIST = 'https://nodejs.org/dist'
 RULE = '行政管理系統'
 OLD_RULES = ('行政管理系統（給同事試用）', '機構行政流程系統（給同事試用）',)  # 改名前建立的規則：一樣認得，重新設定時一起換掉
-RULE_DESC = '讓同一個網路的同事連到行政管理系統（start-backend.bat 自動加的；不用時可以刪除）'
-RUNTIME_README = """這個資料夾是 start-backend.bat 自動下載的「免安裝版」程式：
+RULE_DESC = '讓同一個網路的同事連到行政管理系統（start.bat 自動加的；不用時可以刪除）'
+RUNTIME_README = """這個資料夾是 start.bat 自動下載的「免安裝版」程式：
   python\\   Python（https://www.python.org 官方 embeddable 版）
   node\\     Node.js（https://nodejs.org 官方版，已核對校驗碼）
 沒有安裝到系統、也沒有改系統設定。刪掉這個資料夾也沒關係，下次啟動會再自動下載。

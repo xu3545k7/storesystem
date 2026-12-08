@@ -43,8 +43,8 @@
 - 資料想放 NAS：先看下面「🗄️ 資料放在 NAS 或別的磁碟」（也可以架好之後在畫面上搬）。
 
 **2. 雙擊啟動**
-- Mac：`start-backend.command`（第一次 macOS 可能擋下：右鍵 →「打開」）
-- Windows：`start-backend.bat`（第一次會自動下載免安裝版 Python、Node.js，約 1～2 分鐘；跳出「要允許此應用程式變更您的裝置嗎？」按「是」，防火牆才會讓同事連進來，詳見下面「🪟 在 Windows 電腦上跑」）
+- Mac：`start.command`（第一次 macOS 可能擋下：右鍵 →「打開」）
+- Windows：`start.bat`（第一次會自動下載免安裝版 Python、Node.js，約 1～2 分鐘；跳出「要允許此應用程式變更您的裝置嗎？」按「是」，防火牆才會讓同事連進來，詳見下面「🪟 在 Windows 電腦上跑」）
 - macOS 問「要讓 Python 接受連入的連線嗎？」→ 按「允許」。
 
 **3. 記下視窗裡的兩樣東西**
@@ -74,15 +74,15 @@
 
 ES 模組不能用 `file://` 開啟，**請不要直接雙擊 index.html**。用以下任一種方式啟動：
 
-- 雙擊 `start.command`（macOS），會自動開啟 http://localhost:8080
+- 開發用的瀏覽器原型（資料存在瀏覽器裡，不用後端）：雙擊 `prototype.command`（macOS），會自動開啟 http://localhost:8080
 - 或在本資料夾執行 `python3 serve.py 8080`，再開啟 http://localhost:8080
 - `serve.py` 會關閉瀏覽器快取，改了程式一般重新整理就會生效。如果改用 `python3 -m http.server`，瀏覽器可能一直用舊的程式，要按 Cmd + Shift + R 強制重新整理。
 
-第一次雙擊 `start.command` 時，macOS 可能會擋下。請改用右鍵 →「打開」。
+第一次雙擊 `.command` 檔時，macOS 可能會擋下。請改用右鍵 →「打開」。
 
-### 🖥️ 後端（`start-backend`）的細節
+### 🖥️ 後端（`start`）的細節
 
-- 雙擊 `start-backend.command`／`start-backend.bat` ＝ `python3 server/launch.py`：埠 8090、同一個網路連得到（`--lan`）、開著不睡（`--keep-awake`）。只給這台電腦用：`python3 server/server.py 8090`（不加 `--lan`）。
+- 雙擊 `start.command`／`start.bat` ＝ `python3 server/launch.py`：埠 8090、同一個網路連得到（`--lan`）、開著不睡（`--keep-awake`）。只給這台電腦用：`python3 server/server.py 8090`（不加 `--lan`）。
 - Mac 不用安裝任何東西：用 macOS 內建的 Python 3 和 JavaScriptCore；Windows 第一次啟動會自動下載免安裝版 Python、Node.js。商業規則（權限、驗證、流程、庫存）跑的是和原型**同一份** `src/` 程式碼（`server/engine.mjs`），畫面自動切成 `api` 模式。
 - 資料存在 `server/data/db.json`（只有自己讀得到；可以改放 NAS，見下面「資料放在 NAS」）。
 - 第一次啟動（資料夾是空的）＝乾淨的系統：只建一個系統管理員 `admin`（暫時密碼），沒有假資料；單位、位階、權限設定先用預設的。想看假資料（展示、測試）：`python3 server/server.py 8091 --demo --data /別的/資料夾`。
@@ -140,7 +140,7 @@ ES 模組不能用 `file://` 開啟，**請不要直接雙擊 index.html**。用
 和 Mac 版是同一份程式，資料檔也通用（`server/data/` 整個複製過去就能接著用）。**什麼都不用先裝**：
 
 1. **複製整個資料夾**到 Windows 電腦，放在自己的「文件」底下（別的帳號讀不到）。資料夾名稱最後如果有空白，請拿掉。
-2. **雙擊** `start-backend.bat`（網址會標「有線」「Wi-Fi」）
+2. **雙擊** `start.bat`（網址會標「有線」「Wi-Fi」）
 3. 第一次會自動準備好（要有網路，約 1～2 分鐘）：
    - 沒有 Python → 下載官方**免安裝版**（約 12 MB），確認是 Python 官方簽章才用
    - 沒有 Node.js → 下載官方**免安裝版**（約 30 MB），核對官方校驗碼才用
@@ -719,9 +719,9 @@ ES 模組不能用 `file://` 開啟，**請不要直接雙擊 index.html**。用
 
 ```
 index.html                    只負責載入樣式、腳本與畫面掛載點
-start.command                 本機啟動腳本
-start-backend.command         雙擊架起系統（Mac；呼叫 server/launch.py）
-start-backend.bat             雙擊架起系統（Windows；呼叫 server/launch.py）
+start.command                 雙擊架起系統（Mac；呼叫 server/launch.py）
+start.bat                     雙擊架起系統（Windows；呼叫 server/launch.py）
+prototype.command             開發用：瀏覽器原型（不用後端，資料在瀏覽器）
 package.json                  只有一行 "type": "module"：讓 Node.js 把 src/ 當成 ES 模組（不需要 npm install）
 runtime/                      Windows 自動下載的免安裝版 Python、Node.js（刪掉會再下載；不會被網頁下載）
 server/

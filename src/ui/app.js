@@ -1748,7 +1748,7 @@ export function createApp(ds, config) {
       } catch (ex) {
         if (!this.templates?.length) this.templates = JSON.parse(JSON.stringify(BUILTIN_TEMPLATES)); // 內建的還是可以用
         this.deletedTemplates ||= [];
-        this.templatesError = ex?.status === 404 ? '後端還是舊的版本：重新啟動後端（start-backend.command）就有模板了' : (ex?.message || '模板載入失敗');
+        this.templatesError = ex?.status === 404 ? '後端還是舊的版本：重新啟動後端（start.command／start.bat）就有模板了' : (ex?.message || '模板載入失敗');
       }
     },
     _tplCtx() {

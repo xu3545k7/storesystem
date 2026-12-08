@@ -1,4 +1,4 @@
-# Called by start-backend.bat when no Python 3 is found.
+# Called by start.bat when no Python 3 is found.
 # Downloads the official *embeddable* Python (no installer, no admin rights, no system changes)
 # into runtime\python, and only keeps it if python.exe carries a valid signature from the
 # Python Software Foundation. Delete the runtime folder to remove it.
