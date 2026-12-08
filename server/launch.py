@@ -18,6 +18,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import threading
 import traceback
 import webbrowser
@@ -57,6 +59,29 @@ def listening(port):
             return True
     except OSError:
         return False
+
+
+def is_ours(port):
+    """這個 port 上跑的是不是我們的系統（不是別的程式剛好用了同一個 port）"""
+    try:
+        res = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/auth/me', timeout=3)
+        headers, body = res.headers, res.read(2000)
+    except urllib.error.HTTPError as e:
+        headers, body = e.headers, e.read(2000)
+    except Exception:
+        return False
+    if headers.get('X-Storesystem') == '1':
+        return True
+    text = body.decode('utf-8', 'replace')  # 舊版沒有那個標頭：看回應長得像不像
+    return text.strip() == 'null' or '"UNAUTHORIZED"' in text or '"user"' in text
+
+
+def pick_port(first):
+    """8090 被別的程式佔走了 → 往後找：已經在跑的我們的系統、或空著的 port"""
+    for port in range(first, first + 20):
+        if not listening(port) or is_ours(port):
+            return port
+    return None
 
 
 def open_page(port):
@@ -115,7 +140,13 @@ def main():
     for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), _quit)
-    port = PORT
+    port = pick_port(PORT)
+    if port is None:
+        print(f'⚠ {PORT}～{PORT + 19} 都被別的程式佔走了，沒辦法啟動。請關掉一些程式再試一次。')
+        save_error(f'{PORT}～{PORT + 19} 都被別的程式佔走了')
+        return 1
+    if port != PORT:
+        print(f'ℹ {PORT} 被這台電腦上別的程式用了，改用 {port}（網址跟著變，看下面列的）。\n')
     url = f'http://127.0.0.1:{port}'
 
     # 已經有一個在跑（之前開的視窗還沒關）→ 直接打開網頁，不要再開第二個
