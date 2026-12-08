@@ -251,6 +251,8 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       amendRecord: (id, patch) => http.post(`/admin/records/${enc(id)}/amend`, patch),
       backup: () => http.get('/admin/backup'),
       restore: (dump) => http.post('/admin/restore', dump),
+      autoBackups: () => http.get('/admin/backups'),
+      restoreAutoBackup: (name) => http.post('/admin/backups/restore', { name }),
       purgeNotifications: (opts = {}) => http.post('/admin/notifications/purge', opts),
     },
 

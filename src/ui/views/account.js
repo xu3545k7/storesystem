@@ -86,6 +86,11 @@ export function accountView({ session, my, items = [], delegations = null, canRe
             </form>
             <p class="text-sm text-slate-600 mt-1">單位、職稱在「👥 人員清單」或「🗺️ 組織圖」改。${u.role === 'admin' ? '系統管理員會在職稱後面標「（系統管理員）」。' : ''}</p>`
           : '<p class="text-sm text-slate-600">姓名、單位、職稱由管理員設定；要改的話可以請系統管理員協助。</p>'}
+          <form class="mt-3 flex flex-wrap items-end gap-2" novalidate onsubmit="event.preventDefault(); App.saveMyExt()">
+            <div class="flex-1 min-w-[10rem] max-w-xs"><label for="me-ext" class="block font-bold mb-1">☎ 我的分機</label>
+              <input id="me-ext" value="${esc(u.ext || '')}" maxlength="20" inputmode="tel" placeholder="例：1234" class="${INPUT}"></div>
+            <button class="min-h-[52px] px-4 rounded-xl border-2 border-blue-700 bg-white text-blue-800 font-bold hover:bg-blue-50">儲存分機</button>
+          </form>
         </div>
       </div>
     </section>

@@ -36,6 +36,14 @@ export function rankHint(org, unitId, title, canEditOrg = false) {
     : `<span class="font-semibold text-amber-800">⚠ 「${esc(title)}」不在「${esc(org.unitName(unitId))}」的職稱方塊裡，目前沒有位階。</span>${canEditOrg ? ` <button type="button" onclick="App.jumpTo('org')" class="underline font-semibold text-blue-800">前往位階與職稱 ↗</button>` : ''}`;
 }
 
+/** 人員依單位分組：照單位的順序（和組織圖一樣），還沒有單位的放最後；組裡照人員順序 */
+export function unitGroups(users, units) {
+  const known = new Set(units.map((u) => u.id));
+  const groups = units.map((unit) => ({ unit, people: users.filter((u) => u.unitId === unit.id) })).filter((g) => g.people.length);
+  const none = users.filter((u) => !u.unitId || !known.has(u.unitId));
+  return none.length ? [...groups, { unit: null, people: none }] : groups;
+}
+
 export function adminView({ me, users, units = [], org = null, resets = [], deleted = [] }) {
   const btn = 'min-h-[44px] px-3 rounded-xl border-2 font-semibold';
   const rankBadge = (u) => {
@@ -58,14 +66,24 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
           <button onclick="App.openUserForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增人員</button>
         </div>
       </div>
-      <ul class="divide-y divide-slate-200">
-        ${users.map((u) => {
+      <label class="block mb-3"><span class="sr-only">找人</span>
+        <input type="search" oninput="App.filterPeople(this.value)" placeholder="🔍 找人：姓名、職稱、分機或帳號" class="w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 text-lg bg-white">
+      </label>
+      <p id="people-none" class="hidden py-3 text-slate-700">找不到符合的人。</p>
+      ${unitGroups(users, units).map(({ unit, people }) => `
+      <details open class="people-group mb-3 rounded-xl border-2 border-slate-200" data-group>
+        <summary class="cursor-pointer min-h-[48px] px-3 flex items-center gap-2 bg-slate-50 rounded-xl font-extrabold text-lg">
+          <span class="flex-1">${unit ? `🏢 ${esc(unit.name)}${unit.active === false ? ' <span class="text-sm font-semibold text-slate-600">（已停用）</span>' : ''}` : '❔ 還沒有單位'}</span>
+          <span class="text-base font-semibold text-slate-600" data-count>${people.length} 人</span>
+        </summary>
+        <ul class="divide-y divide-slate-200 px-3">
+        ${people.map((u) => {
           const self = u.id === me.id;
-          return `<li class="py-3 flex flex-wrap items-center gap-3">
+          return `<li class="py-3 flex flex-wrap items-center gap-3" data-person="${esc([u.name, u.title, u.ext, u.account].filter(Boolean).join(' ').toLowerCase())}">
             <span class="w-11 h-11 rounded-full ${u.active ? 'bg-blue-900 text-white' : 'bg-slate-300 text-slate-700'} font-extrabold text-lg flex items-center justify-center shrink-0" aria-hidden="true">${esc(u.avatar)}</span>
             <div class="flex-1 min-w-[150px]">
               <div class="font-bold">${esc(u.name)}${titleLabel(u) ? ` <span class="font-semibold text-slate-700">${esc(titleLabel(u))}</span>` : ''}${rankBadge(u)}${self ? ' <span class="text-blue-800">（您）</span>' : ''}${u.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm text-slate-800">已停用</span>'}${u.mustChangePassword ? ` <span class="rounded-md bg-amber-100 px-2 py-0.5 text-sm text-amber-900">🔑 暫時${u.mustChangeAccount ? '帳號、' : ''}密碼（到 ${esc(fmtTime(u.tempPasswordExpiresAt))}），等本人登入改${u.mustChangeAccount ? '成自己的' : '密碼'}</span>` : ''}</div>
-              <div class="text-sm text-slate-600"><span class="font-mono">帳號：${esc(u.account)}</span>・單位：${esc(units.find((x) => x.id === u.unitId)?.name || '未設定')}</div>
+              <div class="text-sm text-slate-600">${u.ext ? `<span class="font-bold text-slate-900">☎ 分機 ${esc(u.ext)}</span>・` : ''}<span class="font-mono">帳號：${esc(u.account)}</span></div>
             </div>
             <label class="inline-flex items-center gap-2 min-h-[44px] ${self ? 'opacity-50' : 'cursor-pointer'}">
               <input type="checkbox" class="w-6 h-6 accent-slate-800" ${u.role === 'admin' ? 'checked' : ''} ${self ? 'disabled title="不能變更自己的系統管理員身分"' : ''}
@@ -77,7 +95,9 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
               class="${btn} border-red-600 text-red-700 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed">🗑 刪除</button>
           </li>`;
         }).join('')}
-      </ul>
+        </ul>
+        <div class="px-3 pb-3"><button type="button" onclick="App.openUserForm({ preset: { unitId: '${unit ? esc(unit.id) : ''}' } })" class="min-h-[44px] px-3 rounded-xl border-2 border-dashed border-slate-400 text-slate-700 font-semibold hover:bg-slate-100">＋ 新增人員${unit ? `到「${esc(unit.name)}」` : ''}</button></div>
+      </details>`).join('')}
     </section>
     <p class="text-slate-700">「誰可以發起、誰審核、通知誰」在 <button onclick="App.jumpTo('settings')" class="underline font-semibold text-blue-800 min-h-[44px]">⚙️ 流程設定</button>；「看得到哪個倉庫、哪個業務的全部單據」在 <button onclick="App.jumpTo('data-access')" class="underline font-semibold text-blue-800 min-h-[44px]">🔐 資料權限</button>。</p>
     ${deletedSection({ kind: 'user', title: '人員', rows: deleted, note: (r) => `<span class="text-sm">（帳號 ${esc(r.originalAccount)}）</span>`, hint: '恢復後帳號、密碼、單位主管都和刪除前一樣；原本的帳號被別人用了的話，會請你換一個。' })}`;
@@ -98,7 +118,7 @@ export function userEditModal(u, units = [], { canEditUnits = false, org = null,
     return `
     <div id="user-edit-form" class="p-5 space-y-4">
       ${head(`👤 ${esc(u.name)}`)}
-      <p class="text-slate-700">${esc([unitName, titleLabel(u)].filter(Boolean).join('・') || '還沒有單位、職稱')}</p>
+      <p class="text-slate-700">${esc([unitName, titleLabel(u), u.ext ? `☎ 分機 ${u.ext}` : ''].filter(Boolean).join('・') || '還沒有單位、職稱')}</p>
       ${grantsHtml}
       ${delegationsHtml}
       <button type="button" onclick="UI.closeModal()" class="w-full min-h-[48px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">關閉</button>
@@ -110,6 +130,7 @@ export function userEditModal(u, units = [], { canEditUnits = false, org = null,
       <div><label for="ue-name" class="block font-bold mb-1">姓名</label><input id="ue-name" value="${esc(u.name)}" maxlength="20" class="${input}"></div>
       <div><label for="ue-unit" class="block font-bold mb-1">所屬單位</label>${unitSelect('ue-unit', units, u.unitId || '', { canEditUnits, onchange: "App.refreshTitleHint('ue')" })}</div>
       <div>${titleField('ue', org, u.unitId || '', u.title || '', { canEditOrg })}</div>
+      <div><label for="ue-ext" class="block font-bold mb-1">☎ 分機 <span class="font-normal text-slate-600">（選填）</span></label><input id="ue-ext" value="${esc(u.ext || '')}" maxlength="20" inputmode="tel" placeholder="例：1234" class="${input}"></div>
       <p class="text-slate-600">單位決定領用上限與超量時由誰審核。流程可以用「職稱」指派審核或處理，例如所有「水電師傅」輪流處理報修。舊單據上的姓名會保留當時的紀錄。</p>
       ${grantsHtml}
       ${delegationsHtml}
@@ -136,6 +157,7 @@ export function userFormModal(units = [], { canEditUnits = false, org = null, ca
       <div><label for="uf-name" class="block font-bold mb-1">姓名</label><input id="uf-name" maxlength="20" class="${input}"></div>
       <div><label for="uf-unit" class="block font-bold mb-1">所屬單位</label>${unitSelect('uf-unit', units, '', { canEditUnits, onchange: "App.refreshTitleHint('uf')" })}</div>
       <div>${titleField('uf', org, '', '', { canEditOrg })}</div>
+      <div><label for="uf-ext" class="block font-bold mb-1">☎ 分機 <span class="font-normal text-slate-600">（選填）</span></label><input id="uf-ext" maxlength="20" inputmode="tel" placeholder="例：1234" class="${input}"></div>
       <div><label for="uf-account" class="block font-bold mb-1">帳號（英數 3–20 字）</label><input id="uf-account" maxlength="20" autocapitalize="off" spellcheck="false" class="${input} font-mono"></div>
       <div><label for="uf-password" class="block font-bold mb-1">暫時密碼（至少 4 碼）<span class="block text-sm font-normal text-slate-600">告訴本人；第一次登入會要他改成自己的密碼（7 天內要登入）</span></label><input id="uf-password" type="text" autocomplete="new-password" class="${input} font-mono"></div>
       <label class="flex items-center gap-3 min-h-[48px] cursor-pointer"><input id="uf-admin" type="checkbox" class="w-6 h-6 accent-slate-800">

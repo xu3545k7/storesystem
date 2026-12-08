@@ -179,14 +179,14 @@
 | POST | `/auth/login` | `{ account, password, remember? }` | `200 Session` + Set-Cookie | 帳號不分大小寫；密碼錯誤回 401；帳號停用回 403；暫時密碼過期回 401。`remember: true`＝保持登入：cookie 留 400 天、伺服器記在 `sessions.json`（重開還在），30 天沒用才失效；沒帶＝瀏覽器關掉就登出（伺服器端 7 天沒用失效）。不會因為閒置幾分鐘就登出 |
 | POST | `/auth/logout` | — | `204` | 刪除 session |
 | GET | `/auth/me` | — | `200 Session`；未登入回 `401` | 前端每次重繪都會呼叫。`user.mustChangePassword = true` 表示要先設定新密碼 |
-| PATCH | `/auth/me` | `{ currentPassword?, account?, password? }` | `200 Session` | 改自己的帳號、密碼（見下方） |
+| PATCH | `/auth/me` | `{ currentPassword?, account?, password? }` 或 `{ ext }` | `200 Session` | 改自己的帳號、密碼（見下方）；只送 `{ ext }`＝改自己的分機（最多 20 字，不用密碼） |
 | POST | `/auth/forgot-password` | `{ who, note? }` | `200 { ok: true }` | **不用登入**。忘記密碼：通知系統管理員（見下方） |
 | GET | `/auth/me/access` | — | `200 MyAccess` | 我的職權（只算自己的） |
 
 **改自己的帳號、密碼（`PATCH /auth/me`）：**
 - 平常一定要帶 `currentPassword`（不對回 422，`details.currentPassword`）。可以只改帳號、只改密碼，或兩個都改。
 - 帳號規則同新增人員（3–20 個英文、數字或 `. _ -`，不分大小寫不能重複，重複回 422 `details.account`）。新密碼不能和目前的一樣。
-- 姓名、單位、職稱不能自己改（影響位階與權限），由 `user.manage` 的人改。
+- 姓名、單位、職稱不能自己改（影響位階與權限），由 `user.manage` 的人改。分機可以自己改（`{ ext }`，不用 `currentPassword`）。
 
 **忘記密碼：**
 1. 登入頁「忘記密碼？」→ `POST /auth/forgot-password`，`who` 填帳號或姓名（帳號也忘了可以填姓名），`note` 填怎麼聯絡（選填）。
@@ -785,9 +785,9 @@ POST 和 PUT 的規則：
 |---|---|---|---|---|
 | GET | `/users` | — | `200 User[]`（照組織圖排的順序） | 需要 `user.manage` 或 `workflow.manage`（設定通知人時要選人） |
 | PUT | `/users/order` | `{ ids: string[] }` | `200 { count }` | 需要 `user.manage`。組織圖拖曳改人員順序：照 `ids` 排，沒列到的照原本順序排在後面；有不存在的人 404 |
-| POST | `/users` | `{ name, account, password, role, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
-| POST | `/users/import` | `{ rows: [{ line?, name, unit?, title? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, status, error, tempPassword? }], counts, newUnits, newTitles: [{ unit, title }], expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同單位同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。只讀姓名、單位、職稱：帳號一律系統給（`u001…`，暫時的），角色一律一般人員，新職稱的層級先跟別的單位同名職稱一樣、沒有就最低層（管理員之後在組織圖、人員清單設定）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip` |
-| PATCH | `/users/:id` | `{ name?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
+| POST | `/users` | `{ name, account, password, role, title?, unitId?, ext?, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
+| POST | `/users/import` | `{ rows: [{ line?, name, unit?, title?, ext? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, ext, status, error, tempPassword? }], counts, newUnits, newTitles: [{ unit, title }], expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同單位同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。只讀姓名、單位、職稱：帳號一律系統給（`u001…`，暫時的），角色一律一般人員，新職稱的層級先跟別的單位同名職稱一樣、沒有就最低層（管理員之後在組織圖、人員清單設定）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip`。☎ 分機（`ext`，選填，最多 20 字）：新的人一起存；已經有的人（同單位同姓名）分機不一樣時 status `ext`，正式送出只更新分機（status `updated`，`counts.updated`），不重建帳號 |
+| PATCH | `/users/:id` | `{ name?, title?, unitId?, ext?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
 | DELETE | `/users/:id` | — | `200 { pending }` | 需要 `user.manage`。不能刪除自己（403）；最後一位系統管理員不能刪（409） |
 
 **刪除人員（軟刪除）：** 畫面上以「刪除」取代「停用」。
@@ -813,7 +813,9 @@ POST 和 PUT 的規則：
 | GET | `/admin/tables/:table` | `?keyword=&sort=&dir=asc｜desc&page=&pageSize=` | `200 Page` | 見下方說明 |
 | POST | `/admin/records/:id/amend` | `{ data?, archiveTargetId?, reason }` | `200 WorkflowRecord` | 規則見 `src/core/amend.js` |
 | GET | `/admin/backup` | — | `200 { app, schema, exportedAt, tables }` | 完整備份 |
-| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋 |
+| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋。也接受資料檔本身（`db.json`、自動備份 `db-….json`：`{ "srv.users": "[…]", … }`） |
+| GET | `/admin/backups` | — | `200 { folder, items: [{ name, time, reason, size }] }` | 伺服器 `backups/` 裡的自動備份，新的在前（`data.manage`） |
+| POST | `/admin/backups/restore` | `{ name }` | `204` | 直接用某一份自動備份還原（`name` 必須是上面列出的檔名，否則 404）；跟 `/admin/restore` 一樣先備份現在的資料、所有人重新登入 |
 | POST | `/admin/notifications/purge` | `{ olderThanDays }` | `200 { removed }` | 只刪已讀 |
 
 **`/admin/tables/:table`**：

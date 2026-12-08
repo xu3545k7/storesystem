@@ -117,13 +117,53 @@ function cellHtml(value, kind) {
 /* ======================================================================
  * 主畫面
  * ====================================================================== */
-export function databaseView({ tab, stats, archives, deletedArchives = [] }) {
+const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const when = (t) => (t ? t.replace('T', ' ').slice(0, 16) : '');
+
+/** 選備份檔（下載的完整備份、db.json、自動備份 db-….json 都可以） */
+export const restoreFilePicker = (label = '⬆ 從備份檔還原', cls = '') => `
+  <label class="${cls || 'min-h-[48px] px-4 rounded-xl font-bold border-2 border-slate-400 bg-white hover:bg-slate-100'} inline-flex items-center cursor-pointer focus-within:ring-4 focus-within:ring-blue-300">
+    ${label}<input type="file" accept="application/json,.json" class="sr-only" onchange="App.restoreBackup(this)">
+  </label>`;
+
+export const RESTORE_FILES_HINT = '可以選：這裡下載的「行政管理備份_日期.json」，或舊電腦的 <code>server/data/db.json</code>、<code>server/data/backups/db-….json</code>（自動備份）。';
+
+/**
+ * 💾 備份與還原：下載、從檔案還原、♻️ 伺服器上的自動備份直接還原
+ * @param {{ folder: string, items: { name, time, reason, size }[] } | null} auto 伺服器版才有
+ */
+export function backupSection(auto = null) {
+  const items = auto?.items || [];
+  const row = (b) => `
+    <li class="py-2 flex flex-wrap items-center gap-2">
+      <span class="flex-1 min-w-[12rem]"><b class="tabular-nums">${esc(when(b.time) || b.name)}</b> <span class="text-slate-600">${esc(b.reason)}・${esc(kb(b.size))}</span></span>
+      <button type="button" onclick="App.restoreAutoBackup('${esc(b.name)}')" class="min-h-[44px] px-3 rounded-xl border-2 border-amber-600 bg-white text-amber-900 font-bold hover:bg-amber-50">♻️ 還原這份</button>
+    </li>`;
+  return `
+      <h3 class="font-extrabold text-lg mb-2">💾 備份與還原</h3>
+      <p class="text-slate-700 mb-3">備份檔包含所有單據、流程、人員帳號與密碼，請妥善保管。還原會<b>整份覆蓋</b>目前的資料（伺服器會先自動備份目前的資料），還原後大家要重新登入。</p>
+      <div class="flex flex-wrap gap-3">
+        <button onclick="App.downloadBackup()" class="min-h-[48px] px-4 rounded-xl font-bold border-2 border-blue-700 bg-blue-700 text-white hover:bg-blue-800">⬇ 下載完整備份</button>
+        ${restoreFilePicker()}
+      </div>
+      <p class="mt-2 text-sm text-slate-600">${RESTORE_FILES_HINT}</p>
+      ${auto ? `
+      <div class="mt-4">
+        <h4 class="font-extrabold">♻️ 自動備份（${items.length} 份）</h4>
+        <p class="text-sm text-slate-600 break-all">啟動時、重置／還原前自動存的，在 ${esc(auto.folder)}。按「還原這份」直接回到那時候，不用先下載。</p>
+        ${items.length ? `<ul class="divide-y divide-slate-200">${items.slice(0, 8).map(row).join('')}</ul>
+          ${items.length > 8 ? `<details><summary class="cursor-pointer min-h-[44px] flex items-center font-semibold text-blue-800">更早的 ${items.length - 8} 份</summary><ul class="divide-y divide-slate-200">${items.slice(8).map(row).join('')}</ul></details>` : ''}`
+          : '<p class="text-slate-600">還沒有自動備份（下次啟動就會有）。</p>'}
+      </div>` : ''}`;
+}
+
+export function databaseView({ tab, stats, archives, deletedArchives = [], autoBackups = null }) {
   const tabBtn = (id, label) => `<button role="tab" aria-selected="${tab === id}" onclick="App.dbTab('${id}')"
     class="min-h-[48px] px-4 rounded-xl font-bold border-2 ${tab === id ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 hover:bg-slate-100'}">${label}</button>`;
   let body = '';
   if (tab === 'browse') body = '<div id="db-browse"></div>';
   else if (tab === 'archives') body = archivesTab(archives, deletedArchives);
-  else body = overviewTab(stats);
+  else body = overviewTab(stats, autoBackups);
   return `
     <h2 class="text-xl font-extrabold mb-1">🗄️ 資料庫管理</h2>
     <p class="text-slate-700 mb-4">只有具「資料庫管理」權限的人看得到。修正單據會在歷程留下紀錄，不會無聲修改。</p>
@@ -157,7 +197,7 @@ function serverStorage(v) {
     </section>`;
 }
 
-function overviewTab(s) {
+function overviewTab(s, auto = null) {
   if (!s) return '<p class="text-slate-600">載入中…</p>';
   const card = (label, value, sub = '', onclick = '') => `
     <${onclick ? `button onclick="${onclick}"` : 'div'} class="text-left ${BOX} ${onclick ? 'hover:border-blue-600' : ''}">
@@ -191,16 +231,7 @@ function overviewTab(s) {
       <p class="mt-1 text-slate-700">已使用 ${(s.storageBytes / 1024).toFixed(1)} KB／約 ${(s.storageLimitBytes / 1024 / 1024).toFixed(0)} MB（${pct}%）。原型資料存在這台電腦的瀏覽器裡；接上後端後改存資料庫。</p>
     </section>`}
 
-    <section class="${BOX} mt-4">
-      <h3 class="font-extrabold text-lg mb-2">💾 備份與還原</h3>
-      <p class="text-slate-700 mb-3">備份檔包含所有單據、流程、人員帳號與密碼，請妥善保管。還原會<b>整份覆蓋</b>目前的資料。</p>
-      <div class="flex flex-wrap gap-3">
-        <button onclick="App.downloadBackup()" class="${BTN} border-blue-700 bg-blue-700 text-white hover:bg-blue-800">⬇ 下載完整備份</button>
-        <label class="${BTN} border-slate-400 bg-white hover:bg-slate-100 inline-flex items-center cursor-pointer">
-          ⬆ 從備份檔還原<input type="file" accept="application/json,.json" class="sr-only" onchange="App.restoreBackup(this)">
-        </label>
-      </div>
-    </section>
+    <section class="${BOX} mt-4">${backupSection(auto)}</section>
 
     <section class="${BOX} mt-4">
       <h3 class="font-extrabold text-lg mb-2">🧹 資料整理</h3>

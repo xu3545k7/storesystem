@@ -4,8 +4,10 @@
  *   2. 📥 匯入人員（Excel：姓名、單位、職稱）→ 每人一組暫時帳號密碼
  *   3. 📥 匯入領物紀錄（盤存表 .ods：每張工作表一個倉庫，本月餘存＝現在的數量）
  *   做完按「完成，開始使用」；還沒做完可以先跳過，下次登入再提醒
+ *   換電腦／重新架設：直接 ⬆ 從備份還原（舊電腦的 db.json 或下載的備份檔），全部資料一次回來，不用再匯入
  */
 import { esc } from '../../shared/html.js';
+import { restoreFilePicker, RESTORE_FILES_HINT } from './database.js';
 
 const BTN = 'inline-flex items-center justify-center min-h-[48px] px-4 rounded-xl font-bold';
 
@@ -25,7 +27,7 @@ function step(n, { done, title, body, actions }) {
  * @param {{ people: number, warehouses: number, items: number }} setup
  * @param {object} user 目前登入的管理員
  */
-export function setupView(setup, user) {
+export function setupView(setup, user, { canRestore = false } = {}) {
   const people = setup.people > 0;
   const stock = setup.items > 0;
   const all = people && stock;
@@ -36,6 +38,14 @@ export function setupView(setup, user) {
         <h2 id="setup-h" class="text-2xl font-extrabold">🚀 開始使用：先把資料放進來</h2>
         <p class="text-slate-700">${esc(user.name)}，系統剛架好、裡面還是空的。照下面的順序做完，大家就可以登入申請、領物了。</p>
       </div>
+      ${canRestore ? `
+      <div class="rounded-2xl border-2 border-blue-600 bg-blue-50 p-4 space-y-2">
+        <h3 class="text-lg font-extrabold">♻️ 換電腦、重新架設？直接從備份還原</h3>
+        <p class="text-slate-800">以前用過這個系統，就不用再匯入：選舊電腦的資料檔，人員、帳號密碼、倉庫庫存、單據、流程<b>全部一次回來</b>。還原後用<b>以前的帳號密碼</b>重新登入（現在這個 admin 暫時帳號就不用了）。</p>
+        <p class="text-sm text-slate-700">${RESTORE_FILES_HINT}</p>
+        ${restoreFilePicker('⬆ 選備份檔還原…', 'min-h-[48px] px-4 rounded-xl font-bold bg-blue-700 hover:bg-blue-800 text-white')}
+      </div>
+      <p class="font-bold text-slate-700">第一次用這個系統：照下面的順序做</p>` : ''}
       <ol class="space-y-3">
         ${step(1, { done: true, title: '🔑 系統管理員密碼', body: '已經換成你自己的密碼了。' })}
         ${step(2, {
@@ -43,7 +53,7 @@ export function setupView(setup, user) {
           title: '👥 匯入人員（Excel）',
           body: people
             ? `已經有 <b>${setup.people}</b> 個人。之後有新同事，可以再匯入一次（已經有的會略過），或在 👥 人員清單一個一個加。`
-            : `<p>下載範本發給各單位填：只有<b>姓名、單位、職稱</b>三欄。收回來後選檔案 → 先 👀 預覽 → 匯入。</p>
+            : `<p>下載範本發給各單位填：<b>姓名、單位、職稱、分機</b>（分機選填）。收回來後選檔案 → 先 👀 預覽 → 匯入。</p>
                <p class="mt-1">系統幫每個人產生<b>暫時帳號和暫時密碼</b>，清單只出現一次：下載或列印發下去；本人第一次登入要換成自己的。</p>`,
           actions: `
             <button type="button" onclick="App.openUserImport()" class="${BTN} ${people ? 'border-2 border-blue-700 text-blue-800 bg-white hover:bg-blue-50' : 'bg-blue-700 hover:bg-blue-800 text-white'}">📥 從 Excel 匯入人員</button>

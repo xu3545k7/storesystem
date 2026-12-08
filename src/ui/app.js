@@ -12,7 +12,7 @@ import { PERMISSION_DEFS, PERMISSION_KEYS, grantUntil } from '../domain/permissi
 import { grantsSection, grantUntilText } from './views/grants.js';
 import { userDelegationsSection } from './views/delegations.js';
 import { createAccess } from '../core/access.js';
-import { validateFormData, validateNewUser, validatePassword, validateTitle } from '../core/validation.js';
+import { validateFormData, validateNewUser, validatePassword, validateTitle, validateExt } from '../core/validation.js';
 import { validateWorkflow, validateArchiveTarget, validateUnit, newId, newFieldKey, ITEM_TYPES } from '../core/workflow-rules.js';
 import { templateFromFlow, templateFromSelection, insertTemplate, applyTemplateAsBase, BUILTIN_TEMPLATES } from '../domain/workflow-templates.js';
 import { buildArchiveIndex } from '../core/query.js';
@@ -50,6 +50,7 @@ import { validateItem, validateReceipt, validateAdjustment, validateTransfer } f
 import { monthOptions, readTables, guessWarehouse, cleanTitle, STOCKTAKE_DEFAULT_TITLE } from '../core/stocktake.js';
 import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake-file.js';
 import { readSpreadsheet } from '../shared/spreadsheet.js';
+import { storeDump } from '../data/local/storage-service.js';
 import { stocktakeModal, stocktakePreview, stocktakeImportBody } from './views/stocktake.js';
 import { locationsModal, locationsBody } from './views/locations.js';
 import { archiveSetupView, archiveSetupBody, archiveWfModal, archivePlaceOptions, archivePickTargetModal } from './views/archive-setup.js';
@@ -375,7 +376,9 @@ export function createApp(ds, config) {
           const { tab } = this.state.db;
           const stats = tab === 'overview' ? await ds.data.stats() : null;
           const deletedArchives = tab === 'archives' ? await ds.archives.deleted() : [];
-          if (!(live && tab === 'browse' && $('#db-browse'))) main.innerHTML = databaseView({ tab, stats, archives, deletedArchives });
+          // ♻️ 伺服器上的自動備份（伺服器版才有）
+          const autoBackups = tab === 'overview' && config.DATA_SOURCE === 'api' ? await ds.data.autoBackups().catch(() => null) : null;
+          if (!(live && tab === 'browse' && $('#db-browse'))) main.innerHTML = databaseView({ tab, stats, archives, deletedArchives, autoBackups });
           if (tab === 'browse') await this.renderDbBrowse();
           break;
         }
@@ -531,7 +534,7 @@ export function createApp(ds, config) {
           break;
         }
         default:
-          if (this.setup?.pending && !this._setupLater) { main.innerHTML = setupView(this.setup, user); break; }
+          if (this.setup?.pending && !this._setupLater) { main.innerHTML = setupView(this.setup, user, { canRestore: this.access.can(user, 'data.manage') }); break; }
           main.innerHTML = homeView({
             ...ctx, records, todo, proxyTodo, toFix, delegators: this.session.delegators || [], todoSort: this.todoSort, proxyOpen: !!this.proxyOpen,
             workflows, announcements: this.announcements, expandedIds: this.expandedAnnouncements,
@@ -823,6 +826,35 @@ export function createApp(ds, config) {
     },
 
     /* ================= 👤 我的帳號 ================= */
+    /** 自己的分機：不用輸入密碼 */
+    async saveMyExt() {
+      const ext = $('#me-ext')?.value.trim() || '';
+      const msg = validateExt(ext);
+      if (msg) return UI.toast(`⚠ ${msg}`, 'error');
+      try { this.session = await ds.auth.updateMe({ ext }); }
+      catch (ex) { if (ex?.status === 401) return this.handleError(ex); return UI.toast(`⚠ ${ex.message}`, 'error'); }
+      UI.toast(ext ? `✅ 分機改成 ${ext}` : '✅ 已清除分機', 'success');
+      await this.render();
+    },
+    /** 👥 人員清單：找人（姓名、職稱、分機、帳號）；只留有符合的人的單位 */
+    filterPeople(q) {
+      const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+      let any = false;
+      document.querySelectorAll('[data-group]').forEach((g) => {
+        let n = 0;
+        g.querySelectorAll('[data-person]').forEach((li) => {
+          const hit = words.every((w) => li.dataset.person.includes(w));
+          li.classList.toggle('hidden', !hit);
+          if (hit) n += 1;
+        });
+        g.classList.toggle('hidden', !n);
+        if (words.length && n) g.open = true;
+        const c = g.querySelector('[data-count]');
+        if (c) c.textContent = words.length ? `${n}／${g.querySelectorAll('[data-person]').length} 人` : `${g.querySelectorAll('[data-person]').length} 人`;
+        any = any || n > 0;
+      });
+      $('#people-none')?.classList.toggle('hidden', any);
+    },
     async saveMyAccount() {
       const account = $('#me-account')?.value.trim() || '';
       const password = $('#me-password')?.value || '';
@@ -2426,9 +2458,13 @@ export function createApp(ds, config) {
       if (!file) return;
       let dump;
       try { dump = JSON.parse(await file.text()); }
-      catch { UI.toast('⚠ 檔案不是有效的備份檔', 'error'); return; }
-      const when = dump?.exportedAt ? fmtTime(dump.exportedAt) : '未知';
-      const tables = dump?.tables || {};
+      catch { UI.toast('⚠ 檔案不是有效的備份檔（要選 .json：下載的備份檔、db.json 或 backups 裡的 db-….json）', 'error', { duration: 8000 }); return; }
+      // 資料檔本身（db.json、自動備份）：換成備份的格式來數筆數；時間用檔案的修改時間
+      let parsed = null;
+      try { parsed = storeDump(dump); } catch (ex) { UI.toast(`⚠ ${ex.message}`, 'error'); return; }
+      const when = dump?.exportedAt ? fmtTime(dump.exportedAt) : file.lastModified ? `${fmtTime(new Date(file.lastModified).toISOString())}（檔案修改時間）` : '未知';
+      const tables = (parsed ? parsed.dump.tables : dump?.tables) || {};
+      if (!parsed && dump?.app !== 'wfproto') { UI.toast('⚠ 這不是本系統的備份檔（要選：下載的備份檔、db.json 或 backups 裡的 db-….json）', 'error', { duration: 8000 }); return; }
       const count = (k) => (Array.isArray(tables[k]) ? tables[k].filter((x) => !x?.deleted).length : 0);
       // 危險動作：先看清楚是哪一份，再打字確認；後端會先自動備份目前的資料
       const typed = await UI.prompt({
@@ -2443,12 +2479,29 @@ export function createApp(ds, config) {
         confirmText: '整份還原', confirmClass: 'bg-red-700 hover:bg-red-800 text-white',
       });
       if (typed === null) return;
+      await this._afterRestore(() => ds.data.restore(dump));
+    },
+
+    /** ♻️ 用伺服器上的某一份自動備份還原（不用先下載） */
+    async restoreAutoBackup(name) {
+      const m = /^db-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(name);
+      const typed = await UI.prompt({
+        title: '♻️ 從自動備份還原',
+        desc: '目前所有資料會被這份自動備份整份覆蓋（伺服器會先把現在的資料再備份一份，按錯還可以還原回來）。還原後大家都要重新登入。',
+        notice: `<p class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3">備份時間：<b>${esc(m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : name)}</b><br><span class="text-sm break-all">${esc(name)}</span></p>`,
+        label: '確定要還原，請輸入「還原」', required: true, match: '還原', rows: 1,
+        confirmText: '整份還原', confirmClass: 'bg-red-700 hover:bg-red-800 text-white',
+      });
+      if (typed === null) return;
+      await this._afterRestore(() => ds.data.restoreAutoBackup(name));
+    },
+    async _afterRestore(doRestore) {
       await this.run(async () => {
-        await ds.data.restore(dump);
+        await doRestore();
         this.notifier.reset();
         this.closeDetail();
+        UI.toast('✓ 已從備份還原，請用備份裡的帳號密碼重新登入', 'success', { duration: 10000 });
         await this._render();
-        UI.toast('✓ 已從備份還原', 'success');
       });
     },
 
@@ -5632,7 +5685,7 @@ export function createApp(ds, config) {
         e.preventDefault();
         const show = (msg) => { const el = $('#uf-err'); el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); };
         const { ok, data, errors } = validateNewUser({
-          name: $('#uf-name').value, title: $('#uf-title').value, unitId: $('#uf-unit').value, account: $('#uf-account').value,
+          name: $('#uf-name').value, title: $('#uf-title').value, ext: $('#uf-ext')?.value || '', unitId: $('#uf-unit').value, account: $('#uf-account').value,
           password: $('#uf-password').value, role: $('#uf-admin')?.checked ? 'admin' : 'staff',
         });
         if (!ok) return show(Object.values(errors)[0]);
@@ -5676,8 +5729,11 @@ export function createApp(ds, config) {
         if (!name) return show('請輸入姓名');
         const titleErr = validateTitle(title);
         if (titleErr) return show(titleErr);
+        const ext = $('#ue-ext')?.value.trim() || '';
+        const extErr = validateExt(ext);
+        if (extErr) return show(extErr);
         try {
-          const saved = await ds.users.update(id, { name, title, unitId: $('#ue-unit').value });
+          const saved = await ds.users.update(id, { name, title, ext, unitId: $('#ue-unit').value });
           UI.closeModal();
           UI.toast(`已更新為「${displayName(saved)}」`, 'success');
           await this.render();
@@ -5874,29 +5930,36 @@ export function createApp(ds, config) {
     async userImportCommit() {
       const imp = this._imp;
       if (!imp) return;
-      const ok = imp.sum.rows.filter((r) => r.status === 'new');
-      const rows = imp.rows.filter((r) => ok.some((x) => x.line === r.line)); // 只送預覽時會新增的列（帳號由系統給）
+      const ok = imp.sum.rows.filter((r) => r.status === 'new' || r.status === 'ext');
+      const rows = imp.rows.filter((r) => ok.some((x) => x.line === r.line)); // 只送預覽時會新增、會更新分機的列（帳號由系統給）
       const btn = $('#imp-go');
       const prog = $('#imp-progress');
       if (btn) btn.disabled = true;
       prog.classList.remove('hidden');
       const created = [];
+      let updated = 0;
       let expiresAt = '';
       try {
         for (let i = 0; i < rows.length; i += 8) {
-          prog.textContent = `建立中… ${created.length}／${rows.length} 人（請不要關掉）`;
+          prog.textContent = `處理中… ${created.length + updated}／${rows.length} 人（請不要關掉）`;
           const r = await ds.users.importMany({ rows: rows.slice(i, i + 8) });
           created.push(...r.rows.filter((x) => x.status === 'created'));
+          updated += r.counts?.updated || 0;
           expiresAt = r.expiresAt || expiresAt;
         }
       } catch (ex) {
         if (ex?.status === 401) return this.handleError(ex);
         prog.textContent = `⚠ 建立到第 ${created.length} 人時出錯：${ex.message}${created.length ? '（已建立的帳號密碼在下面，先下載）' : ''}`;
-        if (!created.length) { if (btn) btn.disabled = false; return; }
+        if (!created.length && !updated) { if (btn) btn.disabled = false; return; }
+      }
+      if (!created.length) { // 只有更新分機：沒有新的帳號密碼要發
+        UI.closeModal();
+        UI.toast(`✅ 已更新 ${updated} 人的分機`, 'success', { duration: 6000 });
+        return this.render();
       }
       this._impResult = importResultSheet(created, expiresAt);
       this.userImportShow();
-      UI.toast(`✅ 已建立 ${created.length} 個帳號；請先下載或列印帳號密碼清單`, 'success', { duration: 8000 });
+      UI.toast(`✅ 已建立 ${created.length} 個帳號${updated ? `、更新 ${updated} 人的分機` : ''}；請先下載或列印帳號密碼清單`, 'success', { duration: 8000 });
       await this.render();
     },
     userImportShow() {
