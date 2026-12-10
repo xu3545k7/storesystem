@@ -97,6 +97,7 @@ const RULES = [
   ['POST', '/workflows/:id/restore', 'settings', (p, e, N) => `恢復申請業務「${N(p.id)}」`],
   ['POST', '/workflows/:id/purge', 'settings', (p, e, N) => `永久刪除申請業務「${N(p.id)}」`],
   ['PUT', '/workflows/:id/viewers', 'settings', (p, e, N) => `設定誰能看「${N(p.id)}」的全部單據`],
+  ['PUT', '/workflows/:id/start-by', 'settings', (p, e, N) => `設定誰可以申請「${N(p.id)}」`],
   ['POST', '/workflow-templates', 'settings', () => '新增流程範本'],
   ['PUT', '/workflow-templates/:id', 'settings', (p, e, N) => `修改流程範本「${N(p.id)}」`],
   ['DELETE', '/workflow-templates/:id', 'settings', (p, e, N) => `刪除流程範本「${N(p.id)}」`],

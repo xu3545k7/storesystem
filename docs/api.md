@@ -217,6 +217,7 @@
 | POST | `/workflows` | `Workflow`（不含 id）＋ `announce?: { enabled, message }` ＋ `asDraft?: boolean`（先存草稿：沒設定完也能存，不上線） | `201 Workflow` | `workflow.manage` |
 | PUT | `/workflows/:id` | `Workflow` ＋ `announce?` ＋ `asDraft?` | `200 Workflow` | `workflow.manage`（`viewers` 只有 `access.manage` 能改，否則保留原值） |
 | PUT | `/workflows/:id/viewers` | `{ viewers: slot[] }` | `200 Workflow` | `access.manage`（🔐 資料權限：誰可以查看此業務的全部單據） |
+| PUT | `/workflows/:id/start-by` | `{ start_by: slot[] }` | `200 Workflow` | `access.manage` 或 `workflow.manage`（🔐 資料權限：誰可以申請；`['everyone']` = 所有人，新業務預設；空的 = 只有系統管理員） |
 
 - 有「庫存連動」的流程，`GET /workflows` 回傳時品項欄位的 `options` 自動等於所選倉庫的啟用中品項，並標 `auto_options: true`；儲存時這個欄位的選項不必送（會清空，讀取時再帶入）。
 - `people` 另含 key `warehouse_managers`：「○○管理人員：姓名」，給申請頁的流程說明用。
@@ -787,6 +788,7 @@ POST 和 PUT 的規則：
 | PUT | `/users/order` | `{ ids: string[] }` | `200 { count }` | 需要 `user.manage`。組織圖拖曳改人員順序：照 `ids` 排，沒列到的照原本順序排在後面；有不存在的人 404 |
 | POST | `/users` | `{ name, account, password, role, title?, unitId?, ext?, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
 | POST | `/users/import` | `{ rows: [{ line?, name, unit?, title?, ext? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, ext, status, error, tempPassword? }], counts, newUnits, newTitles: [{ unit, title }], expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同單位同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。只讀姓名、單位、職稱：帳號一律系統給（`u001…`，暫時的），角色一律一般人員，新職稱的層級先跟別的單位同名職稱一樣、沒有就最低層（管理員之後在組織圖、人員清單設定）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip`。☎ 分機（`ext`，選填，最多 20 字）：新的人一起存；已經有的人（同單位同姓名）分機不一樣時 status `ext`，正式送出只更新分機（status `updated`，`counts.updated`），不重建帳號 |
+| POST | `/users/temp-passwords` | `{ ids: string[], tempDays? }` | `200 { expiresAt, rows: [{ id, name, account, unitName, title, ext, mustChangeAccount, tempPassword }], skipped: [{ id, name, reason }], urls }` | 需要 `user.manage`。🔑 匯出暫時帳密：還沒登入設定的人（`mustChangePassword`）重新產生一組暫時密碼（只存雜湊、讀不回舊的，所以一定是新的；舊的那組立刻失效、用舊的登入中的會被登出）。一次最多 20 人。`urls`＝給同事的網址（伺服器加的：只開有線就是有線的位址） |
 | PATCH | `/users/:id` | `{ name?, title?, unitId?, ext?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
 | DELETE | `/users/:id` | — | `200 { pending }` | 需要 `user.manage`。不能刪除自己（403）；最後一位系統管理員不能刪（409） |
 
@@ -813,7 +815,7 @@ POST 和 PUT 的規則：
 | GET | `/admin/tables/:table` | `?keyword=&sort=&dir=asc｜desc&page=&pageSize=` | `200 Page` | 見下方說明 |
 | POST | `/admin/records/:id/amend` | `{ data?, archiveTargetId?, reason }` | `200 WorkflowRecord` | 規則見 `src/core/amend.js` |
 | GET | `/admin/backup` | — | `200 { app, schema, exportedAt, tables }` | 完整備份 |
-| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋。也接受資料檔本身（`db.json`、自動備份 `db-….json`：`{ "srv.users": "[…]", … }`） |
+| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋。也接受資料檔本身（舊版 `db.json`、自動備份 `db-….json`：`{ "srv.users": "[…]", … }`） |
 | GET | `/admin/backups` | — | `200 { folder, items: [{ name, time, reason, size }] }` | 伺服器 `backups/` 裡的自動備份，新的在前（`data.manage`） |
 | POST | `/admin/backups/restore` | `{ name }` | `204` | 直接用某一份自動備份還原（`name` 必須是上面列出的檔名，否則 404）；跟 `/admin/restore` 一樣先備份現在的資料、所有人重新登入 |
 | POST | `/admin/notifications/purge` | `{ olderThanDays }` | `200 { removed }` | 只刪已讀 |
@@ -928,12 +930,12 @@ POST 和 PUT 的規則：
 
 ### 資料存放（後端）
 
-資料（`db.json`：單據、電子歸檔、庫存、帳號…）可以放在 NAS 或別的磁碟，和程式分開；規則在 `server/storage.py`：
+資料（`db.sqlite`，SQLite：單據、電子歸檔、庫存、帳號…；一張 `kv(k, v)` 表，每個鍵一列，`meta` 表記 `app`、`rev`；舊的 `db.json` 啟動時自動轉換）可以放在 NAS 或別的磁碟，和程式分開；規則在 `server/storage.py`：
 
 - 位置：`--data` → 環境變數 `WF_DATA` → `server/storage.json` 的 `data` → 預設 `server/data`；備份另外用 `--backups`／`WF_BACKUPS`／`backups` 指定（預設在資料夾裡的 `backups/`）。
 - 找不到資料夾（NAS 沒連上）、資料檔不見但資料夾用過、資料檔讀不懂 → **不啟動**，不會另外建一份空的或假資料。
 - 同一份資料只給一個伺服器寫：`server.lock`（主機、port、每 15 秒更新）；別台電腦開著也擋。
-- 每次存檔：確認 `server.lock` 還是自己的、`db.json` 沒被別的程式改過 → 寫暫存檔、`fsync`、換掉。失敗 → 503 `STORAGE_ERROR`，引擎重新載入檔案上的資料（那次動作不算）；讀取（GET）照常。
+- 每次存檔：確認 `server.lock` 還是自己的、`db.sqlite` 沒被換掉、`meta.rev` 還是上次自己寫的 → 一個交易只寫改到的鍵、`rev + 1`（`journal_mode=DELETE`、`synchronous=FULL`；不用 WAL，放 NAS 才可靠）。失敗 → 503 `STORAGE_ERROR`，引擎重新載入檔案上的資料（那次動作不算）；讀取（GET）照常。
 - 正式資料庫（PostgreSQL…）也是同樣原則：連不到就停、不要自己建空的；交易失敗整筆不算。
 
 ---

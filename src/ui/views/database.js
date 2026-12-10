@@ -126,7 +126,7 @@ export const restoreFilePicker = (label = '⬆ 從備份檔還原', cls = '') =>
     ${label}<input type="file" accept="application/json,.json" class="sr-only" onchange="App.restoreBackup(this)">
   </label>`;
 
-export const RESTORE_FILES_HINT = '可以選：這裡下載的「行政管理備份_日期.json」，或舊電腦的 <code>server/data/db.json</code>、<code>server/data/backups/db-….json</code>（自動備份）。';
+export const RESTORE_FILES_HINT = '可以選：這裡下載的「行政管理備份_日期.json」，或舊電腦的 <code>server/data/backups/db-….json</code>（自動備份，最新的在最後）、舊版的 <code>server/data/db.json</code>。';
 
 /**
  * 💾 備份與還原：下載、從檔案還原、♻️ 伺服器上的自動備份直接還原

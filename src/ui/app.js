@@ -30,6 +30,7 @@ import { searchWords } from '../shared/search.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { unitsView, unitModal } from './views/units.js';
 import { inventoryView, ledgerView, stockResults, itemsResults, emptyInvList, receiveModal, receiptLineHtml, NEW_ITEM, OTHER_UNIT, readUnitPick, adjustModal, itemModal, imagePreviewModal, warehouseModal, transferModal, transferLineHtml } from './views/inventory.js';
+import { slotChips } from './views/access-picker.js';
 import { dataAccessView, warehouseAccessModal, workflowViewersModal, dataAccessPeopleFilters, dataAccessPeopleBody, dataAccessPersonModal, dataAccessUnitModal } from './views/data-access.js';
 import { orgView } from './views/org.js';
 import { orgTabs } from './views/org-tabs.js';
@@ -50,6 +51,7 @@ import { validateItem, validateReceipt, validateAdjustment, validateTransfer } f
 import { monthOptions, readTables, guessWarehouse, cleanTitle, STOCKTAKE_DEFAULT_TITLE } from '../core/stocktake.js';
 import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake-file.js';
 import { readSpreadsheet } from '../shared/spreadsheet.js';
+import { tempExportPickModal, tempExportResultModal, tempMessage } from './views/temp-export.js';
 import { storeDump } from '../data/local/storage-service.js';
 import { stocktakeModal, stocktakePreview, stocktakeImportBody } from './views/stocktake.js';
 import { locationsModal, locationsBody } from './views/locations.js';
@@ -2283,6 +2285,7 @@ export function createApp(ds, config) {
       box.insertAdjacentHTML('beforeend', `<label class="flex items-center gap-3 min-h-[44px] px-2 rounded-lg hover:bg-slate-50 cursor-pointer">
         <input type="checkbox" class="w-6 h-6 accent-blue-700 shrink-0" data-picker="${esc(name)}" value="${esc(slot)}" checked>
         <span>${esc(slotLabel(slot, orgNames(this.org)))}</span></label>`);
+      if (name === 'wf-start') this.wfStartSync();
     },
 
     wfAddSlot(path, slot) {
@@ -2295,6 +2298,13 @@ export function createApp(ds, config) {
     wfStartEveryone(on) {
       this.editor.draft.start_by = on ? [EVERYONE] : [];
       this.renderEditor();
+    },
+    /** 流程設定的「誰可以申請」（跟 🔐 資料權限同一個勾選器）：勾了就記到草稿，上面的小標籤跟著更新 */
+    wfStartSync() {
+      if (!this.editor?.draft || !document.querySelector('[data-picker="wf-start"]')) return;
+      this.editor.draft.start_by = this._readPicker('wf-start');
+      const chips = $('#wf-start-chips');
+      if (chips) chips.innerHTML = slotChips(this.editor.draft.start_by, { ...namesOf(this.editor.users), ...orgNames(this.org) }, '（只有系統管理員）');
     },
 
     /** 清單內移動（欄位、階段、依序審核人） */
@@ -3913,15 +3923,20 @@ export function createApp(ds, config) {
       });
     },
 
-    /** 🔐 資料權限：誰可以查看某業務的全部單據 */
+    /** 🔐 資料權限：誰可以申請、誰可以查看某業務的全部單據（只存有改的） */
     openWorkflowViewers(id) {
       return this.run(async () => {
         const wf = this.workflows.find((w) => w.id === id);
         if (!wf) return;
         const users = await ds.users.list();
+        const same = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
         this._invForm(workflowViewersModal(wf, users, this.org), `${wf.name} 資料權限`, async () => {
-          await ds.workflows.setViewers(id, this._readPicker('wf-viewers'));
-          return `✅ 已更新「${wf.name}」的資料權限`;
+          const startBy = this._readPicker('wf-start');
+          const viewers = this._readPicker('wf-viewers');
+          if (!startBy.length && (wf.start_by || []).length && !confirm(`「${wf.name}」沒有勾任何人可以申請：之後只有系統管理員能申請。確定？`)) return false;
+          if (!same(startBy, wf.start_by)) await ds.workflows.setStartBy(id, startBy);
+          if (!same(viewers, wf.viewers)) await ds.workflows.setViewers(id, viewers);
+          return `✅ 已更新「${wf.name}」的權限`;
         }, { wide: true });
       });
     },
@@ -5984,6 +5999,96 @@ export function createApp(ds, config) {
       window.print();
     },
 
+    /* ================= 🔑 匯出暫時帳密（還沒登入設定的人） ================= */
+    openTempExport() {
+      UI.openModal(tempExportPickModal(this.admin.users, this.units), { label: '匯出暫時帳密', wide: true });
+    },
+    /** 勾單位＝整個單位；全選＝全部；改下面的人 → 上面跟著變（全勾／半勾／沒勾） */
+    tempPickAll(on) {
+      document.querySelectorAll('[data-te-person]').forEach((x) => { x.checked = on; });
+      this.tempPickSync();
+    },
+    tempPickUnit(gi, on) {
+      document.querySelectorAll(`[data-te-of="${gi}"]`).forEach((x) => { x.checked = on; });
+      this.tempPickSync();
+    },
+    tempPickSync() {
+      const mark = (box, list) => {
+        const n = list.filter((x) => x.checked).length;
+        box.checked = n > 0 && n === list.length;
+        box.indeterminate = n > 0 && n < list.length;
+      };
+      document.querySelectorAll('[data-te-unit]').forEach((box) => mark(box, [...document.querySelectorAll(`[data-te-of="${box.dataset.teUnit}"]`)]));
+      const all = [...document.querySelectorAll('[data-te-person]')];
+      if ($('#te-all')) mark($('#te-all'), all);
+      const n = all.filter((x) => x.checked).length;
+      const go = $('#te-go');
+      if (go) { go.disabled = !n; go.textContent = n ? `🔑 產生 ${n} 人的暫時密碼` : '🔑 產生暫時密碼'; }
+    },
+    async tempExportGo() {
+      const ids = [...document.querySelectorAll('[data-te-person]')].filter((x) => x.checked).map((x) => x.dataset.tePerson);
+      if (!ids.length) return;
+      const go = $('#te-go');
+      const prog = $('#te-progress');
+      go.disabled = true;
+      prog.classList.remove('hidden');
+      const out = { rows: [], skipped: [], urls: [], expiresAt: '' };
+      try {
+        for (let i = 0; i < ids.length; i += 8) {
+          prog.textContent = `產生中… ${out.rows.length}／${ids.length} 人（請不要關掉）`;
+          const r = await ds.users.reissueTemp({ ids: ids.slice(i, i + 8) });
+          out.rows.push(...r.rows);
+          out.skipped.push(...(r.skipped || []));
+          out.urls = r.urls || out.urls;
+          out.expiresAt = r.expiresAt || out.expiresAt;
+        }
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        const el = $('#te-err');
+        el.textContent = `⚠ 產生到第 ${out.rows.length} 人時出錯：${ex.message}${out.rows.length ? '（已產生的在下面，先複製或下載）' : ''}`;
+        el.classList.remove('hidden');
+        if (!out.rows.length) { go.disabled = false; prog.classList.add('hidden'); return; }
+      }
+      if (!out.urls.length && !['127.0.0.1', 'localhost'].includes(location.hostname)) out.urls = [location.origin]; // 瀏覽器試用版、或伺服器沒給：用現在開的網址
+      this._tempOut = out;
+      this.tempShow();
+      UI.toast(`🔑 已產生 ${out.rows.length} 人的暫時密碼；關掉前先複製或下載`, 'success', { duration: 8000 });
+      await this.render();
+    },
+    tempShow() {
+      if (this._tempOut) UI.openModal(tempExportResultModal(this._tempOut), { label: '暫時帳密', wide: true });
+    },
+    _tempMsg(r) { const o = this._tempOut; return tempMessage(r, { url: o.urls[0] || '', expiresAt: o.expiresAt }); },
+    tempCopy(i) {
+      const r = this._tempOut?.rows[i];
+      if (r) this.copyText(this._tempMsg(r));
+    },
+    tempCopyAll() {
+      if (this._tempOut) this.copyText(this._tempOut.rows.map((r) => this._tempMsg(r)).join('\n\n────────\n\n'));
+    },
+    _tempSheet() {
+      const o = this._tempOut;
+      const sheet = importResultSheet(o.rows, o.expiresAt);
+      return { ...sheet, sub: `${o.urls[0] ? `網址：${o.urls[0]}。` : ''}${sheet.sub}` };
+    },
+    tempExcel() {
+      if (!this._tempOut) return;
+      UI.download(`暫時帳號與密碼_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([this._tempSheet()])], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載：裡面有密碼，發完就刪掉，不要轉寄', 'success', { duration: 6000 });
+    },
+    tempPrint() {
+      if (!this._tempOut) return;
+      UI.closeModal();
+      $('#print-area').innerHTML = printSheet(this._tempSheet(), displayName(this.user()));
+      document.body.classList.add('printing');
+      const done = () => {
+        document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done);
+        this.tempShow(); // 印完回到訊息清單
+      };
+      window.addEventListener('afterprint', done);
+      window.print();
+    },
+
     async resetPassword(id) {
       const u = this.admin.users.find((x) => x.id === id);
       if (!u) return;
@@ -6079,6 +6184,11 @@ export function createApp(ds, config) {
           changes.push({ kind: 'wh', x: w, managers: m.slots, viewers: vw.slots, split: [...m.split, ...vw.split] });
         });
         d.workflows.filter((w) => w.active !== false).forEach((w) => {
+          const a = picked(`ap:${w.id}`);
+          if (a) {
+            const r = setPersonIn(w.start_by, user, a === 'apply', d.users, org);
+            changes.push({ kind: 'ap', x: w, start_by: r.slots, split: r.split });
+          }
           const v = picked(`wf:${w.id}`);
           if (!v) return;
           const r = setPersonIn(w.viewers, user, v === 'all', d.users, org);
@@ -6087,12 +6197,14 @@ export function createApp(ds, config) {
         if (!changes.length) return '';
         const names = { ...namesOf(d.users), ...orgNames(org) };
         const splits = changes.filter((c) => c.split.length);
-        if (splits.length && !confirm(`${user.name} 是跟著整組一起看得到的：\n${splits.map((c) => `・${c.x.name}：${[...new Set(c.split)].map((x) => slotLabel(x, names)).join('、')}`).join('\n')}\n\n只拿掉他，這幾組會改成逐一列出其他人（之後新來的人不會自動有）。確定？`)) return false;
+        const everyoneSplit = splits.some((c) => c.split.includes(EVERYONE));
+        if (splits.length && !confirm(`${user.name} 是跟著整組一起有權限的：\n${splits.map((c) => `・${c.kind === 'ap' ? '申請' : ''}${c.x.name}：${[...new Set(c.split)].map((x) => slotLabel(x, names)).join('、')}`).join('\n')}\n\n只拿掉他，這幾組會拆開：${everyoneSplit ? '「所有人」改成其他每個單位（整個單位，以後新來的也有）＋同單位的其他人；' : ''}單位、職稱改成逐一列出其他人（之後新來的人不會自動有）。確定？`)) return false;
         for (const c of changes) {
           if (c.kind === 'wh') await ds.warehouses.save({ id: c.x.id, managers: c.managers, viewers: c.viewers });
+          else if (c.kind === 'ap') await ds.workflows.setStartBy(c.x.id, c.start_by);
           else await ds.workflows.setViewers(c.x.id, c.viewers);
         }
-        return `✅ 已更新 ${user.name} 的資料權限：${changes.map((c) => c.x.name).join('、')}`;
+        return `✅ 已更新 ${user.name} 的權限：${[...new Set(changes.map((c) => `${c.kind === 'ap' ? '申請' : ''}${c.x.name}`))].join('、')}`;
       }, { wide: true });
       if (focus) setTimeout(() => document.querySelector(`[data-da-key="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'center' }), 50);
     },
@@ -6120,6 +6232,22 @@ export function createApp(ds, config) {
       }
       const w = d?.workflows.find((x) => x.id === id);
       if (!w) return null;
+      if (key.startsWith('ap:')) {
+        // 誰可以申請：開放所有人時，「不開」＝改成其他每個單位（拿掉這個單位）；其他照一般的加／拿掉這個單位
+        const cur = w.start_by || [];
+        const before = cur.includes(EVERYONE) ? 'everyone' : cur.includes(slot) ? 'apply' : 'none';
+        let startBy;
+        if (level === 'everyone') startBy = [EVERYONE];
+        else if (cur.includes(EVERYONE)) {
+          if (level === 'apply') return { name: `申請${w.name}`, before, level: 'apply' };
+          startBy = d.units.filter((u) => u.active !== false && !u.deleted && u.id !== unitId).map((u) => `unit:${u.id}`);
+          // 沒有單位的人：本來就可以申請，逐一列出
+          startBy.push(...d.users.filter((u) => u.active && u.role !== 'admin' && (!u.unitId || !d.units.some((x) => x.id === u.unitId && x.active !== false && !x.deleted))).map((u) => userSlot(u.id)));
+        } else startBy = [...cur.filter((x) => x !== slot), ...(level === 'apply' ? [slot] : [])];
+        await ds.workflows.setStartBy(id, startBy);
+        Object.assign(w, { start_by: startBy });
+        return { name: `申請${w.name}`, before, level };
+      }
       const before = (w.viewers || []).includes(slot) ? 'all' : 'none';
       const viewers = (w.viewers || []).filter((x) => x !== slot);
       if (level === 'all') viewers.push(slot);
@@ -6129,7 +6257,7 @@ export function createApp(ds, config) {
     },
     /** 改完整個單位的權限：提示＋↩ 復原（照原本的一個一個放回去） */
     _daUnitDone(unit, done) {
-      const LV = { manage: '🛠 可以管理', view: '👀 可以查看', all: '✓ 看得到全部單據', none: '不開' };
+      const LV = { manage: '🛠 可以管理', view: '👀 可以查看', all: '✓ 看得到全部單據', apply: '📝 可以申請', everyone: '所有人都可以申請', none: '不開' };
       const text = done.length === 1
         ? (done[0].level === 'none' ? `🏢 整個${unit.name} 拿掉「${done[0].name}」的權限` : `🏢 整個${unit.name} →「${done[0].name}」${LV[done[0].level]}（以後新來的人也一樣）`)
         : `🏢 已更新整個${unit.name}的權限：${done.map((c) => `${c.name}（${LV[c.level]}）`).join('、')}`;
@@ -6177,6 +6305,16 @@ export function createApp(ds, config) {
       if (key.startsWith('wf:')) {
         const w = d.workflows.find((x) => x.id === key.slice(3));
         if (w) apply((w.viewers || []).includes(slot) ? 'none' : 'all');
+        return;
+      }
+      if (key.startsWith('ap:')) {
+        const w = d.workflows.find((x) => x.id === key.slice(3));
+        if (!w) return;
+        const sb = w.start_by || [];
+        if (!sb.includes(EVERYONE)) { apply(sb.includes(slot) ? 'none' : 'apply'); return; }
+        this._cellPop(btn, `🏢 整個${unit.name}・${w.icon || '📝'} 申請${w.name}`, [
+          { v: 'none', label: '✕ 這個單位不能申請', hint: '改成其他每個單位都可以，只拿掉這個單位', cls: 'border-slate-400 text-slate-800 hover:bg-slate-100' },
+        ], (v) => apply(v), '現在開放所有人申請（預設）。');
         return;
       }
       const w = d.warehouses.find((x) => x.id === key.slice(3));

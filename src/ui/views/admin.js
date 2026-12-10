@@ -52,6 +52,7 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
     return rk ? ` <span class="rounded-md bg-violet-100 px-2 py-0.5 text-sm text-violet-900">🪜 ${esc(org.rankName(rk))}</span>`
       : ' <span class="rounded-md bg-amber-100 px-2 py-0.5 text-sm text-amber-900">沒有位階</span>';
   };
+  const pending = users.filter((u) => u.active && u.mustChangePassword).length; // 還沒登入設定自己帳密的人
   return `
     <h2 class="text-xl font-extrabold mb-1">👥 人員清單</h2>
     <p class="text-slate-700 mb-1">權限跟著<b>位階</b>走（單位＋職稱決定位階）：到「🔑 功能權限」設定每個權限從哪個位階以上開始有。</p>
@@ -62,6 +63,7 @@ export function adminView({ me, users, units = [], org = null, resets = [], dele
       <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
         <h3 id="h-users" class="font-extrabold text-lg">人員帳號（${users.length}）</h3>
         <div class="flex flex-wrap gap-2">
+          ${pending ? `<button onclick="App.openTempExport()" class="min-h-[48px] px-4 rounded-xl border-2 border-amber-600 bg-white text-amber-900 font-bold hover:bg-amber-50">🔑 匯出暫時帳密（${pending} 人還沒設定）</button>` : ''}
           <button onclick="App.openUserImport()" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-700 bg-white text-blue-800 font-bold hover:bg-blue-50">📥 從 Excel 匯入人員</button>
           <button onclick="App.openUserForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增人員</button>
         </div>

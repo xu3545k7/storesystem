@@ -2,6 +2,7 @@
 server/data/
 server/trial-data/
 server/storage.json
+server/.data-locations.json
 *.ods
 *.xlsx
 *.xls

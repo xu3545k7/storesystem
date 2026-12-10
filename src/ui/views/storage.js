@@ -104,7 +104,7 @@ export function storageView(s) {
     <div class="space-y-4">
       ${card({
         n: 1, icon: '🗃️', title: '資料庫',
-        desc: '所有單據、流程、帳號、庫存都在這裡（db.json）；同一份資料只能有一個伺服器在用',
+        desc: '所有單據、流程、帳號、庫存都在這裡（db.sqlite）；同一份資料只能有一個伺服器在用',
         action: move('data', '搬到別的位置…'),
         body: `<div class="flex flex-wrap items-center gap-2">${place(v.dataKind)} ${okBadge(v.dataReachable, v.dataProblem)}
             <span class="text-sm text-slate-600">資料大小 ${size(v.dbBytes || 0)}</span></div>
@@ -177,7 +177,7 @@ export function folderPicker(purpose, b, { current = '', newName = null } = {}) 
       </form>` : `<button type="button" onclick="App.storageNewFolder(true)" class="${BTN} border-slate-400 hover:bg-slate-100">＋ 新資料夾</button>`}
       ${typeof b.freeBytes === 'number' ? `<p class="text-sm text-slate-600">這裡剩餘空間 ${size(b.freeBytes)}</p>` : ''}
       ${!b.writable ? '<p class="rounded-lg border-2 border-red-300 bg-red-50 px-3 py-2 text-red-900 font-semibold">⚠ 這個資料夾沒有寫入的權限（NAS 的話確認這台電腦登入的帳號可以寫）</p>' : ''}
-      ${warnDb ? '<p class="rounded-lg border-2 border-red-300 bg-red-50 px-3 py-2 text-red-900 font-semibold">⚠ 這裡已經有一份資料庫（db.json），不會覆蓋；請選空的資料夾，或建一個新資料夾</p>' : ''}
+      ${warnDb ? '<p class="rounded-lg border-2 border-red-300 bg-red-50 px-3 py-2 text-red-900 font-semibold">⚠ 這裡已經有一份資料庫（db.sqlite 或 db.json），不會覆蓋；請選空的資料夾，或建一個新資料夾</p>' : ''}
       <div class="flex gap-3 pt-1">
         <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[48px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>
         <button type="button" ${can ? '' : 'disabled'} onclick="App.storageChoose()" class="flex-1 min-h-[48px] rounded-xl font-bold ${can ? 'bg-blue-700 hover:bg-blue-800 text-white' : 'bg-slate-200 text-slate-500 cursor-not-allowed'}">${esc(p.confirm)}</button>

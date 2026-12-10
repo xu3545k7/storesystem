@@ -83,6 +83,7 @@ const ROUTES = [
   ['GET', '/workflows/deleted', () => ds.workflows.deleted()],
   ['POST', '/workflows', (p, qs, b) => ds.workflows.save(omit(b, 'announce', 'asDraft'), { announce: b.announce || null, asDraft: !!b.asDraft })],
   ['PUT', '/workflows/:id/viewers', (p, qs, b) => ds.workflows.setViewers(p.id, b.viewers)],
+  ['PUT', '/workflows/:id/start-by', (p, qs, b) => ds.workflows.setStartBy(p.id, b.start_by)],
   ['PUT', '/workflows/:id', (p, qs, b) => ds.workflows.save({ ...omit(b, 'announce', 'asDraft'), id: p.id }, { announce: b.announce || null, asDraft: !!b.asDraft })],
   ['DELETE', '/workflows/:id', (p) => ds.workflows.remove(p.id)],
   ['POST', '/workflows/:id/restore', (p) => ds.workflows.restore(p.id)],
@@ -221,6 +222,7 @@ const ROUTES = [
   ['PUT', '/users/order', (p, qs, b) => ds.users.reorder(b.ids)],
   ['POST', '/users', (p, qs, b) => ds.users.create(b)],
   ['POST', '/users/import', (p, qs, b) => ds.users.importMany(b)],
+  ['POST', '/users/temp-passwords', (p, qs, b) => ds.users.reissueTemp(b)],
   ['PATCH', '/users/:id', (p, qs, b) => ds.users.update(p.id, b)],
   ['DELETE', '/users/:id', (p) => ds.users.remove(p.id)],
   ['POST', '/users/:id/restore', (p, qs, b) => ds.users.restore(p.id, b)],
@@ -281,6 +283,7 @@ function revokeAfter(method, pattern, params, body, result, userId) {
   if (method === 'POST' && pattern === '/password-resets/:id/approve') return { revoke: [result?.userId].filter(Boolean) };
   if (method === 'PATCH' && pattern === '/users/:id' && ('password' in body || body.active === false || 'role' in body)) return { revoke: [params.id] };
   if (method === 'DELETE' && pattern === '/users/:id') return { revoke: [params.id] };
+  if (method === 'POST' && pattern === '/users/temp-passwords') return { revoke: (result?.rows || []).map((r) => r.id) }; // 換了暫時密碼：用舊的那組登入中的也登出
   // 還原備份、重置假資料：帳號可能整個換掉 → 所有人（包含自己）都要重新登入
   if (method === 'POST' && (pattern === '/admin/restore' || pattern === '/system/reset')) return { revoke: ['*'] };
   return {};

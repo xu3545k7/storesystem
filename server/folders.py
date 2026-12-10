@@ -157,7 +157,7 @@ def browse(path, extra=()):
     parent = os.path.dirname(real)
     return {'path': real, 'parent': parent if parent != real else '', 'dirs': dirs, 'truncated': len(dirs) >= MAX_DIRS,
             'writable': os.access(real, os.W_OK), 'kind': place_kind(real), 'freeBytes': free_bytes(real),
-            'roots': roots(extra), 'hasDb': os.path.exists(os.path.join(real, storage.DB_NAME))}
+            'roots': roots(extra), 'hasDb': any(os.path.exists(os.path.join(real, n)) for n in (storage.DB_NAME, storage.LEGACY_NAME))}
 
 
 def make_folder(path, name):

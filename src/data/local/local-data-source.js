@@ -838,6 +838,14 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const clean = cleanSlots(viewers, { userIds: db.getUsers().map((u) => u.id), ...orgIds(), allowEveryone: true });
         return db.saveWorkflow({ ...wf, viewers: clean, updatedAt: nowISO() });
       },
+      /** 🔐 資料權限：誰可以申請這個業務（['everyone'] = 所有人；空的 = 只有系統管理員）；流程設定裡的「誰可以申請」是同一個 */
+      async setStartBy(id, startBy = []) {
+        requireAnyPermission('access.manage', 'workflow.manage');
+        const wf = db.getWorkflows().find((w) => w.id === id);
+        if (!wf) throw Errors.notFound('找不到此流程');
+        const clean = cleanSlots(startBy, { userIds: db.getUsers().map((u) => u.id), ...orgIds(), allowEveryone: true });
+        return db.saveWorkflow({ ...wf, start_by: clean.includes('everyone') ? ['everyone'] : clean, updatedAt: nowISO() });
+      },
     },
 
     /* ---------- workflowTemplates：📐 流程模板（設定流程的人用） ---------- */
@@ -1566,6 +1574,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const u = requireUser();
         const wf = findWorkflow(workflowId);
         if (!wf) throw Errors.notFound('找不到此流程');
+        if (!serverAccess().canStart(u, wf.id)) throw Errors.forbidden('您沒有申請這個業務的權限，或業務已停用（請洽系統管理員）');
         return submitRecord(u, wf, input, opts);
       },
       /**
@@ -2814,6 +2823,38 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         });
         db.saveUsers(list);
         return { ...summary, expiresAt, counts: { ...counts, created: created.length, updated } };
+      },
+      /**
+       * 🔑 匯出暫時帳密：還沒登入設定的人（mustChangePassword）重新產生一組暫時密碼
+       *   密碼只存雜湊、讀不回原本那組，所以一定是新的一組：之前發的紙條（同一個人）就不能用了
+       *   暫時帳號照舊（還沒換成自己的就是 u001 那種）；一次最多 20 人（每個密碼要雜湊）
+       * @param {{ ids: string[], tempDays?: number }} input
+       * @returns {Promise<{ expiresAt: string, rows: object[], skipped: { id, name, reason }[] }>}
+       */
+      async reissueTemp(input = {}) {
+        requireAnyPermission('user.manage');
+        const ids = [...new Set((Array.isArray(input.ids) ? input.ids : []).map(String))];
+        if (!ids.length) throw Errors.invalid('請選要匯出的人');
+        if (ids.length > 20) throw Errors.invalid('一次最多 20 人，請分批');
+        const list = db.getUsers();
+        const units = db.getUnits();
+        const expiresAt = new Date(Date.now() + tempDaysOf(input.tempDays) * 86400000).toISOString();
+        const rows = [];
+        const skipped = [];
+        ids.forEach((id) => {
+          const u = list.find((x) => x.id === id && !x.deleted);
+          if (!u) return skipped.push({ id, name: '', reason: '找不到（可能剛被刪除）' });
+          if (!u.active) return skipped.push({ id, name: u.name, reason: '已停用' });
+          if (!u.mustChangePassword) return skipped.push({ id, name: u.name, reason: '已經登入設定好自己的密碼了' });
+          const tempPassword = makeTempPassword(random);
+          Object.assign(u, { password: passwords.hash(tempPassword), tempPasswordExpiresAt: expiresAt });
+          rows.push({
+            id: u.id, name: u.name, account: u.account, unitName: units.find((x) => x.id === u.unitId)?.name || '', title: u.title || '', ext: u.ext || '',
+            mustChangeAccount: !!u.mustChangeAccount, tempPassword,
+          });
+        });
+        db.saveUsers(list);
+        return { expiresAt, rows, skipped };
       },
       async update(id, patch = {}) {
         const me = requireAnyPermission('user.manage');

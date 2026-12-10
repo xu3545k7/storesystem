@@ -36,6 +36,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
         ? http.put(`/workflows/${enc(def.id)}`, { ...def, announce, asDraft })
         : http.post('/workflows', { ...def, announce, asDraft })),
       setViewers: (id, viewers) => http.put(`/workflows/${enc(id)}/viewers`, { viewers }),
+      setStartBy: (id, startBy) => http.put(`/workflows/${enc(id)}/start-by`, { start_by: startBy }),
       remove: (id) => http.del(`/workflows/${enc(id)}`),
       deleted: () => http.get('/workflows/deleted'),
       restore: (id) => http.post(`/workflows/${enc(id)}/restore`),
@@ -218,6 +219,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       list: () => http.get('/users'),
       reorder: (ids) => http.put('/users/order', { ids }),
       create: (input) => http.post('/users', input),
+      reissueTemp: (input) => http.post('/users/temp-passwords', input),
       importMany: (input) => http.post('/users/import', input),
       update: (id, patch) => http.patch(`/users/${enc(id)}`, patch),
       remove: (id) => http.del(`/users/${enc(id)}`),

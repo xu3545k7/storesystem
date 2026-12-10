@@ -7,6 +7,7 @@ import { orgPickRow } from './org-picker.js';
 import { addLink, jumpLink, setLink } from './links.js';
 import { deductTaskOf, DEDUCT_TYPES } from '../../domain/workflows.js';
 import { warehouseIdsOf } from '../../domain/warehouses.js';
+import { accessPicker, slotChips, START_BY_HINT } from './access-picker.js';
 
 /**
  * 目前編輯中的流程：是否有庫存連動（決定能不能選「倉庫管理人員」）、所選倉庫、
@@ -683,13 +684,19 @@ function basicSection(draft, users, categories = []) {
             </div>
           </div>
         </div>
-        <div class="mt-3">
-          <p class="font-bold">誰可以發起？</p>
-          <label class="${CHECK}"><input type="checkbox" class="${CHECKBOX}" ${everyone ? 'checked' : ''} onchange="App.wfStartEveryone(this.checked)">所有人都可以發起</label>
-          ${everyone ? '' : slotPicker({ path: 'start_by', slots: draft.start_by || [], users, addLabel: '＋ 加入可發起的人員或職稱' })}
-          <p class="text-sm text-slate-600 mt-1">系統管理員一律可以發起。</p>
+        <!-- 誰可以申請：跟 🔐 資料權限同一個勾選器、同一個設定；勾了就記到草稿（App.wfStartSync） -->
+        <details class="group mt-3 rounded-xl border-2 border-slate-200 p-3" ${everyone ? '' : 'open'}>
+          <summary class="cursor-pointer min-h-[44px] flex flex-wrap items-center gap-2">
+            <span class="font-bold">📝 誰可以申請：</span>
+            <span id="wf-start-chips">${slotChips(draft.start_by || [], { ...namesOf(users), ...orgNames(editorCtx.org) }, '（只有系統管理員）')}</span>
+            <span class="ml-auto text-sm font-semibold text-blue-800 group-open:hidden" aria-hidden="true">設定 ▾</span>
+            <span class="ml-auto text-sm font-semibold text-blue-800 hidden group-open:inline" aria-hidden="true">收起 ▴</span>
+          </summary>
+          <div class="mt-2" onchange="App.wfStartSync()">
+            ${accessPicker('wf-start', draft.start_by || [], { users, org: editorCtx.org, legend: '📝 誰可以申請', hint: START_BY_HINT, allowEveryone: true })}
+          </div>
           ${newPersonHint()}
-        </div>
+        </details>
       </section>`;
 }
 
