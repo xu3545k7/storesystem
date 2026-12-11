@@ -33,12 +33,31 @@ ERROR_FILE = os.path.join(ROOT, '啟動錯誤.txt')
 
 
 def save_error(text):
-    try:
-        with open(ERROR_FILE, 'w', encoding='utf-8') as f:
-            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")}　{sys.platform}　Python {sys.version.split()[0]}\n資料夾：{ROOT}\n\n{text}\n')
-        print(f'\n⚠ 錯誤訊息已存成檔案：{ERROR_FILE}\n   把這個檔案（或拍照）傳給幫你架設的人。')
-    except OSError:
-        pass
+    # 程式資料夾不能寫（唯讀、權限不足）→ 改存到桌面／暫存資料夾
+    home = os.path.expanduser('~')
+    for path in (ERROR_FILE, os.path.join(home, 'Desktop', '啟動錯誤.txt'),
+                 os.path.join(os.environ.get('TEMP') or home, '啟動錯誤.txt')):
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")}　{sys.platform}　Python {sys.version.split()[0]}\n資料夾：{ROOT}\n\n{text}\n')
+            print(f'\n⚠ 錯誤訊息已存成檔案：{path}\n   把這個檔案（或拍照）傳給幫你架設的人。')
+            return
+        except OSError:
+            continue
+
+
+def explain(e):
+    """把常見的錯誤講成看得懂的話（Windows 的系統訊息在視窗裡常變亂碼）"""
+    if isinstance(e, PermissionError):
+        where = getattr(e, 'filename', None)
+        return ('⚠ 權限不足（PermissionError）' + (f'：{where}' if where else '') + '\n'
+                '   常見原因：\n'
+                '   1. 程式資料夾不能寫入（放在 C:\\Program Files、唯讀的隨身碟／光碟、別人的共用資料夾，或還在 zip 裡沒解壓縮）\n'
+                '      → 整個資料夾複製到「文件」或「桌面」，再雙擊 start.bat\n'
+                '   2. 防毒軟體擋住了 runtime 資料夾裡的 python.exe／node.exe\n'
+                '      → 在防毒軟體把這個資料夾設成例外，或請電腦管理員幫忙\n'
+                '   3. 已經有另一個視窗開著這個系統 → 先關掉那個視窗再開一次')
+    return None
 
 
 try:
@@ -190,7 +209,10 @@ def main():
 
     if not ensure_engine():
         return 1
-    autosetup.write_runtime_readme(srv.RUNTIME_DIR)
+    try:
+        autosetup.write_runtime_readme(srv.RUNTIME_DIR)
+    except OSError:
+        pass  # 只是說明檔，寫不進去不影響
 
     cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), *net, '--keep-awake']
     print('行政管理系統')
@@ -252,7 +274,16 @@ if __name__ == '__main__':
         sys.exit(main())
     except SystemExit:
         raise
-    except BaseException:
-        print(traceback.format_exc())
-        save_error(traceback.format_exc())
+    except BaseException as e:
+        detail = traceback.format_exc()
+        if getattr(e, 'winerror', None) or getattr(e, 'errno', None):
+            detail += f'\n（errno={getattr(e, "errno", None)} winerror={getattr(e, "winerror", None)} filename={getattr(e, "filename", None)!r}）\n'
+        hint = explain(e)
+        try:
+            print(detail)
+            if hint:
+                print(hint)
+        except Exception:
+            pass
+        save_error((hint + '\n\n' if hint else '') + detail)
         sys.exit(1)
