@@ -44,6 +44,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
+# Windows 自動下載的免安裝版 Python（embeddable）不會把這個資料夾加進 sys.path：自己加，才 import 得到 storage 等
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import storage  # noqa: E402  同一個資料夾：資料放哪裡、怎麼安全地讀寫
 from storage import StorageError, shown as _shown  # noqa: E402
 import folders  # noqa: E402  💽 存放位置：瀏覽資料夾、電子歸檔存成檔案
@@ -238,6 +240,17 @@ class Engine:
             err = os.fdopen(os.open(ENGINE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | O_BIN, 0o600), 'a', encoding='utf-8')
         except OSError:  # 資料夾暫時連不到（NAS）：引擎的錯誤訊息先丟掉，不影響使用
             err = open(os.devnull, 'w')
+        try:
+            self._spawn(err)
+        except OSError as e:  # 防毒擋住 node.exe、資料夾權限不足（PermissionError 13）：講清楚，不要整段英文錯誤
+            err.close()
+            raise StorageError(f'⚠ 商業規則引擎（{self.path}）啟動不了：{storage._why(e)}\n'
+                               '  常見原因：防毒軟體擋住了 node.exe（請把程式資料夾設成例外），'
+                               '或程式資料夾放在不能執行的地方（隨身碟、共用資料夾、還在 zip 裡）。')
+        err.close()  # 引擎自己有一份
+        self._after_start(strict)
+
+    def _spawn(self, err):
         if self.kind == 'jsc':
             import pty, tty  # 只有 Mac／Linux 有
             master, slave = pty.openpty()
@@ -253,7 +266,8 @@ class Engine:
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
             self.lines = queue.Queue()
             threading.Thread(target=_pump, args=(self.proc.stdout, self.lines), daemon=True).start()
-        err.close()  # 引擎自己有一份
+
+    def _after_start(self, strict):
         first = not self.store.data
         # 全新的資料夾：只建一個系統管理員（暫時密碼，第一次登入要改）；--demo 才建立假資料（展示、測試用）
         clean = first and '--demo' not in sys.argv
@@ -1223,4 +1237,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import safe_console  # 視窗寫不出字（Windows 的 PermissionError 13）也不要當掉
+    safe_console.install()
     main()

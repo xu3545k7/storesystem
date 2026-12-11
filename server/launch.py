@@ -28,6 +28,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
 sys.path.insert(0, HERE)
+import safe_console  # noqa: E402  視窗寫不出字（Windows 的 PermissionError 13）也不要當掉，改存「視窗訊息.txt」
+safe_console.install()
 # 出錯時把訊息存成檔案（視窗裡的字常常沒辦法複製）：程式資料夾裡的「啟動錯誤.txt」
 ERROR_FILE = os.path.join(ROOT, '啟動錯誤.txt')
 
