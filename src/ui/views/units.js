@@ -6,6 +6,7 @@ import { limitText, quotaRule } from '../../domain/units.js';
 import { deletedSection } from './trash.js';
 import { stockStatus } from '../../domain/inventory.js';
 import { t } from '../terms.js';
+import { shouldGroup, groupItems, itemCategory } from '../../domain/item-groups.js';
 
 const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
@@ -173,6 +174,8 @@ export function unitModal(unit, { users, workflows, canEditWorkflows = false, qu
             <p class="text-sm text-slate-600">依倉庫分開，點倉庫展開。沒填的品項＝不限。</p>
             ${groups.map((g, gi) => {
               const set = setIn(wf.id, g.items.map((i) => i.name));
+              const groupCats = shouldGroup(g.items);
+              if (groupCats) g = { ...g, items: groupItems(g.items).flatMap((x) => x.list) }; // 同一類排在一起
               return `
               <details data-quota-group class="group mt-2 rounded-xl border-2 border-slate-200 bg-white">
                 <summary class="cursor-pointer min-h-[52px] px-3 flex flex-wrap items-center gap-x-2 font-bold hover:bg-slate-50 rounded-xl">
@@ -185,9 +188,13 @@ export function unitModal(unit, { users, workflows, canEditWorkflows = false, qu
                   <thead><tr class="text-slate-600"><th class="py-1 pl-3">品項${g.canView ? `／${esc(t('stock.available'))}` : ''}</th><th class="py-1 text-center">單次上限</th><th class="py-1 pr-3 text-center">每月上限</th></tr></thead>
                   <tbody>
                     ${g.items.map((it, i) => {
+                      // 品項多：依分類插一行小標題（打字找的時候整組沒有就藏起來，見 App 的 un-q 搜尋）
+                      const cat = groupCats ? itemCategory(it) : '';
+                      const head = cat && cat !== (i ? itemCategory(g.items[i - 1]) : null)
+                        ? `<tr data-quota-cat="${esc(cat)}" class="bg-slate-100"><th colspan="3" scope="colgroup" class="py-1.5 pl-3 text-left font-extrabold">📂 ${esc(cat)}<span class="ml-2 text-sm font-normal text-slate-600">${g.items.filter((x) => itemCategory(x) === cat).length} 項</span></th></tr>` : '';
                       const rule = quotaRule(u, wf.id, it.name);
                       const id = `uq-${wi}-${gi}-${i}`;
-                      return `<tr class="border-t border-slate-200" data-quota-row data-wf="${esc(wf.id)}" data-item="${esc(it.name)}" data-id="${id}">
+                      return `${head}<tr class="border-t border-slate-200" data-quota-row data-cat="${esc(cat)}" data-wf="${esc(wf.id)}" data-item="${esc(it.name)}" data-id="${id}">
                         <td class="py-2 pl-3 pr-2">${esc(it.name)}${stockLine(it)}</td>
                         <td class="py-2 text-center">${num(`${id}-per`, rule?.per_request, `${it.name} 單次上限`)}</td>
                         <td class="py-2 pr-3 text-center">${num(`${id}-mon`, rule?.monthly, `${it.name} 每月上限`)}</td>

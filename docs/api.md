@@ -217,6 +217,7 @@
 | POST | `/workflows` | `Workflow`（不含 id）＋ `announce?: { enabled, message }` ＋ `asDraft?: boolean`（先存草稿：沒設定完也能存，不上線） | `201 Workflow` | `workflow.manage` |
 | PUT | `/workflows/:id` | `Workflow` ＋ `announce?` ＋ `asDraft?` | `200 Workflow` | `workflow.manage`（`viewers` 只有 `access.manage` 能改，否則保留原值） |
 | PUT | `/workflows/:id/viewers` | `{ viewers: slot[] }` | `200 Workflow` | `access.manage`（🔐 資料權限：誰可以查看此業務的全部單據） |
+| PUT | `/workflows/:id/start-by` | `{ start_by: slot[] }` | `200 Workflow` | `access.manage` 或 `workflow.manage`（🔐 資料權限：誰可以申請；`['everyone']` = 所有人，新業務預設；空的 = 只有系統管理員） |
 
 - 有「庫存連動」的流程，`GET /workflows` 回傳時品項欄位的 `options` 自動等於所選倉庫的啟用中品項，並標 `auto_options: true`；儲存時這個欄位的選項不必送（會清空，讀取時再帶入）。
 - `people` 另含 key `warehouse_managers`：「○○管理人員：姓名」，給申請頁的流程說明用。
@@ -304,7 +305,8 @@ POST 和 PUT 的規則：
 |---|---|---|---|---|
 | GET | `/inventory/catalog` | — | `200 [{ id, name, unit, image, warehouseId }]`（啟用中倉庫的啟用中品項，不含數量） | 已登入（填單看圖選品項） |
 | POST | `/inventory/items` | `{ warehouseId, name, unit, safety_stock, note, image }` | `201 InventoryItem`（stock = 0） | 能管理該倉庫；名稱在同一倉庫內不可重複 |
-| PUT | `/inventory/items/:id` | `{ unit, safety_stock, note, active, image }` | `200 InventoryItem` | 能管理品項所屬倉庫；`name`、`warehouseId` 不可改。只換圖片時也送整筆（`image: ""` = 移除圖片） |
+| PUT | `/inventory/types` | `{ warehouseId, types: [{ name, words, from? }], items?: [{ id, category }] }` | `200 { warehouse, types, changed }` | 能管理該倉庫。🗂️ 類型設定：類型清單照順序存在倉庫（`itemTypes`）；`from`＝原本名稱（改名時品項跟著換）；拿掉的類型、`category: ""` ＝依關鍵字自動。品項回傳時帶 `type`（實際類型）、`typeAt`（順序） |
+| PUT | `/inventory/items/:id` | `{ unit, safety_stock, note, category, active, image }` | `200 InventoryItem` | 能管理品項所屬倉庫；`name`、`warehouseId` 不可改。只換圖片時也送整筆（`image: ""` = 移除圖片） |
 | POST | `/inventory/receipts` | 進貨單，見下方（帶 `warehouseId`） | `201 Receipt` | 能管理該倉庫 |
 | POST | `/inventory/adjustments` | `{ itemId, counted, reason }` | `201 StockMovement`（type = ADJUST，qty = 差額） | 能管理品項所屬倉庫；數量相同回 422 |
 | POST | `/inventory/transfers` | `{ fromWarehouseId, toWarehouseId, note?, lines: [{ itemId, qty }] }` | `201 { transferNo, from, to, lines, movements, createdItems }` | **兩邊倉庫都能管理**（缺一邊回 403，訊息說明需要對方倉庫的權限） |
@@ -787,6 +789,7 @@ POST 和 PUT 的規則：
 | PUT | `/users/order` | `{ ids: string[] }` | `200 { count }` | 需要 `user.manage`。組織圖拖曳改人員順序：照 `ids` 排，沒列到的照原本順序排在後面；有不存在的人 404 |
 | POST | `/users` | `{ name, account, password, role, title?, unitId?, ext?, temporary?, tempDays? }` | `201 User` | 需要 `user.manage`。帳號重複回 409；密碼雜湊後才寫入 |
 | POST | `/users/import` | `{ rows: [{ line?, name, unit?, title?, ext? }], dryRun?, tempDays? }` | `200 { rows: [{ line, name, account, unitName, title, ext, status, error, tempPassword? }], counts, newUnits, newTitles: [{ unit, title }], expiresAt? }` | 需要 `user.manage`；要建新單位／職稱還要 `unit.manage`。`dryRun: true` 只檢查（status：`new`／`skip` 同單位同姓名已經有了／`error`），不寫入；正式送出時建立單位、職稱，再建帳號，每人一組暫時密碼（同 `temporary: true`，`tempDays` 預設 7），回傳 status `created` 和 `tempPassword`（只回這一次）。只讀姓名、單位、職稱：帳號一律系統給（`u001…`，暫時的），角色一律一般人員，新職稱的層級先跟別的單位同名職稱一樣、沒有就最低層（管理員之後在組織圖、人員清單設定）；匯入的人有 `mustChangeAccount: true`：`PATCH /auth/me` 要帶不一樣的 `account`（否則 422），換好就拿掉。可以分批送，已建立的會變 `skip`。☎ 分機（`ext`，選填，最多 20 字）：新的人一起存；已經有的人（同單位同姓名）分機不一樣時 status `ext`，正式送出只更新分機（status `updated`，`counts.updated`），不重建帳號 |
+| POST | `/users/temp-passwords` | `{ ids: string[], tempDays? }` | `200 { expiresAt, rows: [{ id, name, account, unitName, title, ext, mustChangeAccount, tempPassword }], skipped: [{ id, name, reason }], urls }` | 需要 `user.manage`。🔑 匯出暫時帳密：還沒登入設定的人（`mustChangePassword`）重新產生一組暫時密碼（只存雜湊、讀不回舊的，所以一定是新的；舊的那組立刻失效、用舊的登入中的會被登出）。一次最多 20 人。`urls`＝給同事的網址（伺服器加的：只開有線就是有線的位址） |
 | PATCH | `/users/:id` | `{ name?, title?, unitId?, ext?, role?, active?, password?, temporary?, tempDays? }` | `200 User` | 需要 `user.manage`。不能改自己的角色或停用自己（403）；至少保留一位啟用中的 admin（409）；已刪除的人回 404 |
 | DELETE | `/users/:id` | — | `200 { pending }` | 需要 `user.manage`。不能刪除自己（403）；最後一位系統管理員不能刪（409） |
 
@@ -813,7 +816,7 @@ POST 和 PUT 的規則：
 | GET | `/admin/tables/:table` | `?keyword=&sort=&dir=asc｜desc&page=&pageSize=` | `200 Page` | 見下方說明 |
 | POST | `/admin/records/:id/amend` | `{ data?, archiveTargetId?, reason }` | `200 WorkflowRecord` | 規則見 `src/core/amend.js` |
 | GET | `/admin/backup` | — | `200 { app, schema, exportedAt, tables }` | 完整備份 |
-| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋。也接受資料檔本身（`db.json`、自動備份 `db-….json`：`{ "srv.users": "[…]", … }`） |
+| POST | `/admin/restore` | 備份內容 | `204` | 整份覆蓋。也接受資料檔本身（舊版 `db.json`、自動備份 `db-….json`：`{ "srv.users": "[…]", … }`） |
 | GET | `/admin/backups` | — | `200 { folder, items: [{ name, time, reason, size }] }` | 伺服器 `backups/` 裡的自動備份，新的在前（`data.manage`） |
 | POST | `/admin/backups/restore` | `{ name }` | `204` | 直接用某一份自動備份還原（`name` 必須是上面列出的檔名，否則 404）；跟 `/admin/restore` 一樣先備份現在的資料、所有人重新登入 |
 | POST | `/admin/notifications/purge` | `{ olderThanDays }` | `200 { removed }` | 只刪已讀 |
@@ -902,6 +905,28 @@ POST 和 PUT 的規則：
 |---|---|---|---|
 | POST | `/system/reset` | `204` | 需要 `system.reset`。**只在測試環境開放**，正式環境請回 404。重置前先自動備份，備份不了回 503；畫面上要打「重置」兩個字 |
 
+### 📒 登記表（規則見 `src/domain/registers.js`）
+
+自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|select|check, required, options?, hint? }], add_by, view_by, managers, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+`register.manage` 可以新增登記表、管理全部；`managers` 管這一個；`add_by` 可以登記（預設所有人）；`view_by` 看全部的列（自己登記的一定看得到）。
+
+| 方法 | 路徑 | 回應 | 說明 |
+|---|---|---|---|
+| GET | `/registers` | `{ canCreate, registers: [{ …, canManage, canViewAll, canAdd, count, missing, lastAt }] }` | 看得到的登記表；`?all=1` 含已停用 |
+| GET | `/registers/options` | `[{ id, name, icon, active, fields }]` | 需要 `workflow.manage`（流程設定 → 🗄️ 歸檔選用） |
+| GET | `/registers/:id` | `{ register, rows, usedBy, files? }` | 列：新的在上面，`mine`、`missing`（待補的必填）；管理的人另外拿到 `add_by／view_by／managers`、哪些流程歸檔時會登記；`files: { folder, sep, error, pending }`＝💽 存成檔案打開時電子檔的資料夾（檔案在 `登記表/<名稱>.xlsx`） |
+| POST | `/registers` | 登記表 | 需要 `register.manage`；`places: [地點…]`＝紙本放哪（空的＝💾 只做電子），最多 5 個、每個 40 字；`sort: { key: 欄位key｜@createdAt｜@by, dir: asc｜desc }`＝預設排序（null＝新登記的在上面），存成的 Excel 也照這個排 |
+| PUT | `/registers/:id` | 登記表 | 管理這個登記表的人；欄位的 `key` 不變，改名不影響舊資料 |
+| DELETE | `/registers/:id` | `{ id, name, usedBy }` | 放到已刪除（保留天數內可以恢復）；流程歸檔時就不再登記 |
+| GET | `/registers/deleted` · POST `/registers/:id/restore` · POST `/registers/:id/purge` | | 需要 `register.manage`；永久刪除連同每一列 |
+| POST | `/registers/:id/import` | `{ added: [id…], dup, bad }` | ⬆ 匯入：`{ rows: [{ 欄位key: 值 }…], fileName }`，一次最多 2000 筆；有問題的、和已經有的一模一樣的略過（畫面上先用 `importPlan` 預覽） |
+| POST | `/registers/:id/rows/remove` | `{ removed }` | `{ ids }` 一次刪好幾列（匯入後 ↩ 復原）；自己登記的，管理者可以刪任何一列 |
+| POST | `/registers/:id/rows` | 那一列 | `{ 欄位key: 值 }`；必填、數字、日期（YYYY-MM-DD）、時間（HH:MM）、選項不對 → 422，`details.fields` 標出哪一格 |
+| PUT | `/register-rows/:id` | 那一列 | 登記的人或管理者 |
+| DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）；過了保留天數自動永久刪除 |
+
+**流程歸檔時同時登記**：流程的 `archive.register_id`、`archive.register_map: { 登記表欄位key: 來源 }`；來源是流程欄位的 key，或 `@id`（單號）`@workflow` `@applicant` `@unit` `@createdAt` `@archivedAt` `@archiveNo` `@status` `@note`（最後的處理備註）`@handler`（最後處理的人）；沒設定的欄位照名稱自動對應。單據歸檔的同一個交易裡寫入一列（`source.recordId`＝單號），必填沒帶到也照樣登記並標「待補」。
+
 ### 🔗 資料關聯（規則見 `src/domain/relations.js`）
 
 | 方法 | 路徑 | 回應 | 說明 |
@@ -928,12 +953,12 @@ POST 和 PUT 的規則：
 
 ### 資料存放（後端）
 
-資料（`db.json`：單據、電子歸檔、庫存、帳號…）可以放在 NAS 或別的磁碟，和程式分開；規則在 `server/storage.py`：
+資料（`db.sqlite`，SQLite：單據、電子歸檔、庫存、帳號…；一張 `kv(k, v)` 表，每個鍵一列，`meta` 表記 `app`、`rev`；舊的 `db.json` 啟動時自動轉換）可以放在 NAS 或別的磁碟，和程式分開；規則在 `server/storage.py`：
 
 - 位置：`--data` → 環境變數 `WF_DATA` → `server/storage.json` 的 `data` → 預設 `server/data`；備份另外用 `--backups`／`WF_BACKUPS`／`backups` 指定（預設在資料夾裡的 `backups/`）。
 - 找不到資料夾（NAS 沒連上）、資料檔不見但資料夾用過、資料檔讀不懂 → **不啟動**，不會另外建一份空的或假資料。
 - 同一份資料只給一個伺服器寫：`server.lock`（主機、port、每 15 秒更新）；別台電腦開著也擋。
-- 每次存檔：確認 `server.lock` 還是自己的、`db.json` 沒被別的程式改過 → 寫暫存檔、`fsync`、換掉。失敗 → 503 `STORAGE_ERROR`，引擎重新載入檔案上的資料（那次動作不算）；讀取（GET）照常。
+- 每次存檔：確認 `server.lock` 還是自己的、`db.sqlite` 沒被換掉、`meta.rev` 還是上次自己寫的 → 一個交易只寫改到的鍵、`rev + 1`（`journal_mode=DELETE`、`synchronous=FULL`；不用 WAL，放 NAS 才可靠）。失敗 → 503 `STORAGE_ERROR`，引擎重新載入檔案上的資料（那次動作不算）；讀取（GET）照常。
 - 正式資料庫（PostgreSQL…）也是同樣原則：連不到就停、不要自己建空的；交易失敗整筆不算。
 
 ---

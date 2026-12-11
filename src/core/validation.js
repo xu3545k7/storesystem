@@ -10,11 +10,21 @@ export const MAX_NOTE_LENGTH = 500;
  * 依流程配方的 fields 驗證表單
  * @returns {{ ok: boolean, data: object, errors: Record<string,string> }}
  */
-export function validateFormData(workflow, input = {}) {
+export function validateFormData(workflow, input = {}, { step = '', all = false } = {}) {
   const data = {};
   const errors = {};
-  for (const f of workflow.fields) {
+  // 申請時只檢查申請時填的欄位；step＝某一步的人按下去時填的欄位（fill_at）；all＝資料修正：全部欄位（途中才填的不算必填）
+  for (const g of workflow.fields) {
+    if (!all && (g.fill_at || '') !== step) { if (!step) data[g.key] = g.type === 'itemlist' ? [] : ''; continue; }
+    const f = all && g.fill_at ? { ...g, required: false } : g;
     let v = input[f.key];
+    if (f.type === 'check') {
+      // 是／否：打勾＝是；必填＝一定要打勾（例如「已確認數量無誤」）
+      const on = v === true || v === 'true' || v === '1' || v === 1 || v === '是';
+      if (f.required && !on) errors[f.key] = `請勾選「${f.label}」`;
+      data[f.key] = on ? '是' : '';
+      continue;
+    }
     if (f.type === 'itemlist') {
       // 品項清單：[{ item, qty, warehouseId }]；一樣都沒選＝空白
       const lines = coerceLines(f, v, input); // 舊的寫法（品名＋數量欄位）也當成一行
@@ -40,6 +50,14 @@ export function validateFormData(workflow, input = {}) {
       const n = Number(v), min = f.min ?? 0, max = f.max ?? 999;
       if (!Number.isInteger(n) || n < min || n > max) errors[f.key] = `「${f.label}」需為 ${min}–${max} 的整數`;
       else v = n;
+    } else if (f.type === 'date') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v)) || Number.isNaN(new Date(`${v}T00:00:00`).getTime())) errors[f.key] = `「${f.label}」日期格式不對`;
+    } else if (f.type === 'time') {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v))) errors[f.key] = `「${f.label}」時間格式不對`;
+    } else if (f.type === 'phone') {
+      if (String(v).length > 30 || !/\d/.test(String(v)) || /[^\d\s()+#*,\-－（）轉分機ext.]/i.test(String(v))) errors[f.key] = `「${f.label}」請填電話號碼（可以加分機，例如 02-1234-5678 轉 12）`;
+    } else if (['text', 'person', 'unit'].includes(f.type)) {
+      if (String(v).length > (f.type === 'text' ? 100 : 30)) errors[f.key] = `「${f.label}」最多 ${f.type === 'text' ? 100 : 30} 字`;
     } else if (String(v).length > (f.maxLength ?? 500)) {
       errors[f.key] = `「${f.label}」最多 ${f.maxLength ?? 500} 字`;
     }

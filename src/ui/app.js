@@ -24,12 +24,13 @@ import { headerView, mobileMenuSheet } from './views/header.js';
 import { loginView } from './views/login.js';
 import { homeView } from './views/home.js';
 import { changeAccessNode, setAccessNode, accessPicked } from './access-tree.js';
-import { formModal, readFormInput, readFormWarehouse, showFieldErrors, quotaBoxHtml, linesSumHtml, LINE_ON, LINE_OFF, pickInfoHtml } from './views/form.js';
+import { formModal, stepFillModal, readFormInput, readFormWarehouse, showFieldErrors, quotaBoxHtml, linesSumHtml, LINE_ON, LINE_OFF, pickInfoHtml, pickGroups, pickGrid } from './views/form.js';
 import { recordLines, toMultiItem } from '../domain/item-lines.js';
 import { searchWords } from '../shared/search.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { unitsView, unitModal } from './views/units.js';
-import { inventoryView, ledgerView, stockResults, itemsResults, emptyInvList, receiveModal, receiptLineHtml, NEW_ITEM, OTHER_UNIT, readUnitPick, adjustModal, itemModal, imagePreviewModal, warehouseModal, transferModal, transferLineHtml } from './views/inventory.js';
+import { inventoryView, ledgerView, stockResults, itemsResults, emptyInvList, receiveModal, receiptLineHtml, NEW_ITEM, OTHER_UNIT, readUnitPick, adjustModal, itemModal, autoLabel, imagePreviewModal, warehouseModal, transferModal, transferLineHtml } from './views/inventory.js';
+import { slotChips } from './views/access-picker.js';
 import { dataAccessView, warehouseAccessModal, workflowViewersModal, dataAccessPeopleFilters, dataAccessPeopleBody, dataAccessPersonModal, dataAccessUnitModal } from './views/data-access.js';
 import { orgView } from './views/org.js';
 import { orgTabs } from './views/org-tabs.js';
@@ -50,6 +51,7 @@ import { validateItem, validateReceipt, validateAdjustment, validateTransfer } f
 import { monthOptions, readTables, guessWarehouse, cleanTitle, STOCKTAKE_DEFAULT_TITLE } from '../core/stocktake.js';
 import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake-file.js';
 import { readSpreadsheet } from '../shared/spreadsheet.js';
+import { tempExportPickModal, tempExportResultModal, tempMessage } from './views/temp-export.js';
 import { storeDump } from '../data/local/storage-service.js';
 import { stocktakeModal, stocktakePreview, stocktakeImportBody } from './views/stocktake.js';
 import { locationsModal, locationsBody } from './views/locations.js';
@@ -80,6 +82,10 @@ import { tablesOds, tablesCsv, tablesXlsx } from '../core/table-file.js';
 import { previewModal, previewTable, printSheet } from './views/preview.js';
 import { importRowsFromBook, importTemplateSheets, importStartModal, importPreview, importResultSheet } from './views/user-import.js';
 import { setupView } from './views/setup.js';
+import { guessCategory, splitWords, OTHER_GROUP, TYPE_NAME_MAX } from '../domain/item-groups.js';
+import { blankRegister, nextFieldKey, registerSheet, rowMatches, rowFilterMatch, activeFilters, sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, importPlan, findHeader, registerTemplate } from '../domain/registers.js';
+import { registersView, rowModal, registerEditModal, importModal } from './views/registers.js';
+import { itemTypesModal, typeOfItem } from './views/item-types.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -257,6 +263,7 @@ export function createApp(ds, config) {
     showEvents(events = []) {
       for (const ev of events) {
         if (ev.type === 'notify') UI.toast(`📣 ${ev.label} → ${ev.names}`, 'notify');
+        if (ev.type === 'register' && ev.register) UI.toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
         if (ev.type === 'archive') UI.toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
         if (ev.type === 'reject') UI.toast(`✖ ${ev.recordId} 已駁回，流程結束`, 'error');
         if (ev.type === 'return') UI.toast(`↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
@@ -306,7 +313,7 @@ export function createApp(ds, config) {
       const can = (p) => this.access.can(user, p);
       setTrashContext({ days: this.trashDays, canSet: can('trash.manage') });
       const allowed = {
-        home: true, history: true, apply: true, archive: true, account: true,
+        home: true, history: true, apply: true, archive: true, account: true, registers: true,
         trash: can('trash.manage'),
         audit: can('audit.view'),
         // 📊 報表：看全部報表的權限；或看得到的倉庫、自己管的單位、看得到全部單據的業務（後端照同樣的規則篩）
@@ -498,6 +505,10 @@ export function createApp(ds, config) {
         case 'trash':
           await this.renderTrash();
           break;
+        case 'registers':
+          // 開著視窗、正在搜尋時，別人改了資料先不要重畫
+          if (!(live && (UI.isModalOpen() || document.activeElement?.id === 'reg-q'))) await this.renderRegisters();
+          break;
         case 'relations':
           if (!(live && (this._relDrag || UI.isModalOpen() || document.activeElement?.id === 'rel-q'))) await this.renderRelations();
           break;
@@ -678,6 +689,37 @@ export function createApp(ds, config) {
     },
     wfNewArchiveTarget() {
       this.openArchiveTargetForm(null, { onSaved: (t) => { this.editor.draft.archive.target_id = t.id; } });
+    },
+    /** 📒 歸檔時登記到登記表：某個欄位從單據的哪裡帶入（'' ＝自動） */
+    wfRegMap(path, key, value) {
+      const a = getPath(this.editor.draft, path);
+      if (!a) return;
+      a.register_map = { ...(a.register_map || {}) };
+      if (value) a.register_map[key] = value; else delete a.register_map[key];
+      this.renderEditor();
+    },
+    /** 在流程編輯器裡新增登記表：建好就選上（path：'archive' 或某個 📒 紀錄歸檔步驟） */
+    wfNewRegister(path = 'archive') {
+      const block = this.editor.block;
+      this.regEdit('', {
+        onSaved: async (r) => {
+          this.editor.registers = await ds.registers.options().catch(() => this.editor.registers || []);
+          const o = getPath(this.editor.draft, path);
+          if (o) { o.register_id = r.id; o.register_map = {}; }
+          if (block) this.wfOpenBlock(block.kind, block.a, block.b); // 回到原本的方塊設定
+          else this.renderEditor();
+        },
+      });
+    },
+    /** 步驟設定裡「＋ 這一步要填的欄位」：新增一個途中才填的欄位，打開讓他取名字 */
+    wfAddStepField(taskId, type) {
+      const d = this.editor.draft;
+      const names = { text: '處理結果', textarea: '說明', date: '完成日期', time: '完成時間', person: '經手人', stepper: '數量', check: '已完成', select: '結果' };
+      let label = names[type] || '欄位';
+      for (let n = 2; d.fields.some((f) => f.label === label); n++) label = `${names[type] || '欄位'}${n}`;
+      d.fields.push({ ...defaultField(type), label, required: type !== 'check', fill_at: taskId });
+      this.wfOpenBlock('field', d.fields.length - 1);
+      setTimeout(() => { const el = $('#wf-modal-body input'); el?.focus(); el?.select(); }, 40);
     },
     wfNewUser() {
       this.openUserForm({ onSaved: async () => { this.editor.users = await ds.users.list(); } });
@@ -1026,6 +1068,9 @@ export function createApp(ds, config) {
         values, resubmit: resubmit ? { id: resubmit.id, returned: resubmit.returned || {} } : null,
         warehouseId: warehouseId || resubmit?.warehouseId || '',
         view: localStorage.getItem('wfproto.pickView') || 'icons', // ▦ 圖示／☰ 詳細資料（記在這台裝置）
+        group: localStorage.getItem('wfproto.pickGroup') === 'type' ? 'type' : 'wh', // 🏬 依倉庫／📂 依類型
+        canTypes: this.warehouses.filter((w) => w.canManage).map((w) => w.id), // 📂 點了可以設定類型的倉庫
+        me: this.user()?.name || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name), // 姓名、單位欄位先帶入自己的
       }), { label: resubmit ? `補正 ${resubmit.id}` : `${wf.name}申請表`, wide: true });
       const form = $('#wf-form');
       form.addEventListener('submit', (e) => { e.preventDefault(); this.submitForm(wf); });
@@ -1099,6 +1144,29 @@ export function createApp(ds, config) {
       box.dataset.view = view === 'list' ? 'list' : 'icons';
       document.querySelectorAll(`[data-pick-viewbtn][data-for="${CSS.escape(elementId)}"]`).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.pickViewbtn === box.dataset.view)));
       localStorage.setItem('wfproto.pickView', box.dataset.view);
+    },
+    /**
+     * 🏬 依倉庫／📂 依類型：把同一批卡片搬到新的分組（選好的、數量、搜尋都留著）
+     * @param {string} elementId 欄位 id
+     * @param {'wh'|'type'} mode
+     */
+    pickGroup(elementId, mode) {
+      const box = document.getElementById(`${elementId}-picks`);
+      if (!box || box.dataset.gm === mode) return;
+      const els = [...box.querySelectorAll('[data-line-card], label[data-pick]')];
+      const cards = els.map((el, i) => ({
+        i, el, name: el.dataset.item, warehouseId: el.dataset.wh, warehouseName: el.dataset.whname, warehouseIcon: el.dataset.whicon,
+        type: el.dataset.type, typeAt: el.dataset.typeat === '' ? undefined : Number(el.dataset.typeat),
+      }));
+      const picked = (c) => Number(c.el.dataset.qty) > 0 || !!c.el.querySelector('input[type=radio]:checked');
+      box.innerHTML = pickGroups(cards, (list) => pickGrid(list.map((c) => `<i data-put="${c.i}"></i>`).join('')), picked, mode, this.warehouses.filter((w) => w.canManage).map((w) => w.id));
+      box.querySelectorAll('i[data-put]').forEach((ph) => ph.replaceWith(cards[Number(ph.dataset.put)].el));
+      box.dataset.gm = mode;
+      document.querySelectorAll(`[data-pick-groupbtn][data-for="${CSS.escape(elementId)}"]`).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.pickGroupbtn === mode)));
+      localStorage.setItem('wfproto.pickGroup', mode);
+      this._pickCounts(box);
+      const find = document.getElementById(`${elementId}-find`);
+      if (find?.value) { delete box.dataset.searching; this.filterPicks(elementId, find.value); }
     },
     /** 每個倉庫下拉的「已選 N」 */
     _pickCounts(box) {
@@ -1232,7 +1300,48 @@ export function createApp(ds, config) {
     },
 
     /* ================= 關卡動作 ================= */
+    /**
+     * 這一步有「途中才填」的欄位 → 跳出視窗填好再送出
+     * @returns {boolean} true＝已經交給視窗處理（呼叫的地方不用再做）
+     */
+    _fillStep(id, taskId, decision, { verb, needNote = false, noteLabel, notice = '', toast }) {
+      const rec = this.records.find((r) => r.id === id);
+      const step = rec && findTask(rec, taskId);
+      const fields = (rec?.snapshot.fields || []).filter((f) => f.fill_at === taskId);
+      if (!step || !fields.length) return false;
+      const sub = { fields };
+      UI.openModal(stepFillModal(rec, step, {
+        fields, verb, needNote, noteLabel, notice,
+        me: this.user()?.name || '', myUnit: this.user()?.unitName || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name),
+      }), { label: `${step.label}・${verb}` });
+      setTimeout(() => $('#st-form input, #st-form select, #st-form textarea')?.focus(), 30);
+      $('#st-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const data = readFormInput(sub, 'st');
+        const { ok, errors } = validateFormData(rec.snapshot, data, { step: taskId });
+        showFieldErrors(sub, errors, 'st');
+        const note = $('#st-note').value.trim();
+        const noteErr = $('#st-note-err');
+        noteErr.classList.toggle('hidden', !(needNote && !note));
+        noteErr.textContent = needNote && !note ? `⚠ 請填寫${noteLabel || '備註'}` : '';
+        if (!ok) return;
+        if (needNote && !note) { $('#st-note').focus(); return; }
+        try {
+          const { events } = await ds.records.act(id, { taskId, decision, note, data });
+          UI.closeModal();
+          UI.toast(toast, 'success');
+          this.showEvents(events);
+          await this._render();
+        } catch (ex) {
+          if (ex?.status === 422 && ex.details && typeof ex.details === 'object') { showFieldErrors(sub, ex.details, 'st'); UI.toast(`⚠ ${ex.message}`, 'warn'); return; }
+          this.handleError(ex);
+        }
+      });
+      return true;
+    },
+
     async approve(id, taskId) {
+      if (this._fillStep(id, taskId, 'approve', { verb: '✔ 核准', noteLabel: '意見（選填）', toast: `✔ 已核准 ${id}` })) return;
       await this.run(async () => {
         const { events } = await ds.records.act(id, { taskId, decision: 'approve' });
         UI.toast(`✔ 已核准 ${id}`, 'success');
@@ -1260,6 +1369,7 @@ export function createApp(ds, config) {
       const step = rec && findTask(rec, taskId);
       if (!step) return;
       const notice = taskId === deductTaskOf(rec.snapshot) && !rec.stockOut ? await this._stockOutNotice(rec) : '';
+      if (this._fillStep(id, taskId, 'execute', { verb: `🛠️ ${step.action_text || '完成'}`, needNote: !!step.require_note, noteLabel: step.require_note ? '處理備註' : '處理備註（選填）', notice, toast: `✔ ${step.action_text || '已完成'}：${id}` })) return;
       const note = await UI.prompt({
         title: step.action_text || step.label, desc: `單號 ${id}・${summaryOf(rec)}`,
         label: '處理備註', required: !!step.require_note,
@@ -1281,6 +1391,7 @@ export function createApp(ds, config) {
       const rec = this.records.find((r) => r.id === id);
       const step = rec && findTask(rec, taskId);
       if (!step) return;
+      if (this._fillStep(id, taskId, 'confirm', { verb: `👍 ${step.action_text || '確認沒問題'}`, toast: `👍 ${step.action_text || '已確認'}：${id}` })) return;
       await this.run(async () => {
         const { events } = await ds.records.act(id, { taskId, decision: 'confirm' });
         UI.toast(`👍 ${step.action_text || '已確認'}：${id}`, 'success');
@@ -1538,12 +1649,12 @@ export function createApp(ds, config) {
       await this.run(async () => {
         const wf = id ? this.findWorkflow(id) : null;
         if (id && !wf) throw new Error('找不到此流程');
-        const [users] = await Promise.all([ds.users.list(), this._loadTemplates()]);
+        const [users, registers] = await Promise.all([ds.users.list(), ds.registers.options().catch(() => []), this._loadTemplates()]);
         const draft = wf ? toDraft(wf) : blankWorkflow();
         if (!wf) draft.archive.target_id = defaultArchiveTargetId(this.archives); // 新流程預設：只做電子歸檔
         this.editor = {
           mode: localStorage.getItem('wfproto.editorMode') || 'blocks', // 🧩 方塊（先拉大概）／📝 詳細
-          draft, users, errors: [], archives: this.archives, warehouses: this.warehouses,
+          draft, users, errors: [], archives: this.archives, warehouses: this.warehouses, registers,
           categories: [...new Set(this.workflows.map(categoryOf))].filter((c) => c !== '其他'),
           announce: { enabled: !wf, message: '' }, // 新流程預設發布公告
           // 📐 模板放在旁邊：新流程預設打開；修改時照上次的選擇
@@ -1567,6 +1678,7 @@ export function createApp(ds, config) {
           addWarehouse: can('warehouse.manage'), editAccess: can('access.manage'), addArchive: can('archive.manage') || can('data.manage'),
           archiveSetup: !!this._allowed?.['archive-setup'],
           addUser: can('user.manage'), editUnits: can('unit.manage'),
+          addRegister: can('register.manage'), registers: true,
         },
       };
     },
@@ -2190,6 +2302,7 @@ export function createApp(ds, config) {
         d.quota.item_field = d.quota.item_field || d.inventory.item_field || '';
       }
       if (path === 'inventory.item_field' && d.quota && (!d.quota.item_field || d.quota.item_field === oldItem)) d.quota.item_field = value;
+      if (path.endsWith('.register_id')) { const o = getPath(d, path.slice(0, -'.register_id'.length)); if (o) { o.register_map = {}; if (!value && path === 'archive.register_id') delete o.register_id; } } // 換登記表：欄位對應重來（照名稱自動）
       if (rerender) this.renderEditor();
     },
 
@@ -2283,6 +2396,7 @@ export function createApp(ds, config) {
       box.insertAdjacentHTML('beforeend', `<label class="flex items-center gap-3 min-h-[44px] px-2 rounded-lg hover:bg-slate-50 cursor-pointer">
         <input type="checkbox" class="w-6 h-6 accent-blue-700 shrink-0" data-picker="${esc(name)}" value="${esc(slot)}" checked>
         <span>${esc(slotLabel(slot, orgNames(this.org)))}</span></label>`);
+      if (name === 'wf-start') this.wfStartSync();
     },
 
     wfAddSlot(path, slot) {
@@ -2295,6 +2409,13 @@ export function createApp(ds, config) {
     wfStartEveryone(on) {
       this.editor.draft.start_by = on ? [EVERYONE] : [];
       this.renderEditor();
+    },
+    /** 流程設定的「誰可以申請」（跟 🔐 資料權限同一個勾選器）：勾了就記到草稿，上面的小標籤跟著更新 */
+    wfStartSync() {
+      if (!this.editor?.draft || !document.querySelector('[data-picker="wf-start"]')) return;
+      this.editor.draft.start_by = this._readPicker('wf-start');
+      const chips = $('#wf-start-chips');
+      if (chips) chips.innerHTML = slotChips(this.editor.draft.start_by, { ...namesOf(this.editor.users), ...orgNames(this.org) }, '（只有系統管理員）');
     },
 
     /** 清單內移動（欄位、階段、依序審核人） */
@@ -2592,7 +2713,7 @@ export function createApp(ds, config) {
           e.preventDefault();
           const show = (msg) => { const el = $('#am-err'); el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); };
           const data = readFormInput(rec.snapshot, 'am');
-          const { ok, errors } = validateFormData(rec.snapshot, data);
+          const { ok, errors } = validateFormData(rec.snapshot, data, { all: true });
           showFieldErrors(rec.snapshot, errors, 'am');
           if (!ok) return;
           const reason = $('#am-reason').value.trim();
@@ -2619,10 +2740,35 @@ export function createApp(ds, config) {
       const caret = q?.selectionStart ?? 0;
       const user = this.user();
       $('#app-main').innerHTML = applyView({
-        services: this.startableServices(),
+        services: this.startableServices(), registers: this._applyRegs || [],
         filters: this.state.apply, records: this.records, ctx: { user, access: this.access },
       });
       if (hadFocus) { const el = $('#apply-q'); el.focus(); el.setSelectionRange(caret, caret); }
+      if (!this._applyRegsLoading) this._loadApplyRegs();
+    },
+
+    /** 📒 紀錄歸檔分類：我可以直接登記的登記表（變了才重畫） */
+    async _loadApplyRegs() {
+      this._applyRegsLoading = true;
+      try {
+        const { registers } = await ds.registers.list();
+        const regs = registers.filter((r) => r.active && r.canAdd);
+        const changed = JSON.stringify(regs) !== JSON.stringify(this._applyRegs || []);
+        this._applyRegs = regs;
+        if (changed && this.state.view === 'apply') this.renderApply();
+      } catch { /* 沒有登記表權限也沒關係，只是不顯示 */ } finally {
+        setTimeout(() => { this._applyRegsLoading = false; }, 0);
+      }
+    },
+
+    /** 申請頁 →「📝 登記一筆」：直接跳出登記視窗，不用先進登記表 */
+    applyRegAdd(id) {
+      this.run(async () => {
+        const open = await ds.registers.get(id);
+        this._reg = { ...(this._reg || {}), open };
+        this.state.reg = { id, q: '', missing: false };
+        this.regRowEdit();
+      });
     },
 
     /** 目前使用者可以申請的業務（啟用中，新上線的排前面） */
@@ -2635,7 +2781,7 @@ export function createApp(ds, config) {
     setApplyQuery(q) {
       this.state.apply.q = q;
       const box = $('#apply-services');
-      if (box) box.innerHTML = serviceList(this.startableServices(), this.state.apply);
+      if (box) box.innerHTML = serviceList(this.startableServices(), this.state.apply, this._applyRegs || []);
     },
 
     setApplyCategory(category) {
@@ -3274,6 +3420,7 @@ export function createApp(ds, config) {
         assetCategory: () => ds.assets.purgeCategory(id),
         unit: () => ds.units.purge(id),
         user: () => ds.users.purge(id),
+        register: () => ds.registers.purge(id),
       }[kind];
       if (!P) return;
       const name = el?.closest?.('[data-name]')?.dataset?.name || '這一筆';
@@ -3282,6 +3429,7 @@ export function createApp(ds, config) {
         item: '以前的進出紀錄會保留在倉庫裡。',
         workflow: '以前的單據照樣查得到。',
         user: '帳號、密碼，和他的通知、職務代理、臨時權限都會清掉；以前單據上的名字照樣顯示。',
+        register: '登記表裡的每一列都會一起永久刪除。',
         unit: '以前單據上的單位名稱照樣顯示。',
       }[kind] || '';
       if (!confirm(`永久刪除「${name}」？\n\n永久刪除後就不能恢復了。${also ? `\n${also}` : ''}`)) return;
@@ -3417,6 +3565,37 @@ export function createApp(ds, config) {
         return { item: el.dataset.item, itemId: row?.itemId || '', qty: Math.max(1, Math.floor(Number(el.querySelector('[data-rs-qty]').value) || 0)) };
       });
     },
+    /** 整組勾／不勾 */
+    restockGroup(el) {
+      el.closest('[data-rs-group]').querySelectorAll('[data-rs-on]').forEach((b) => { b.checked = el.checked; });
+      this.restockCount();
+    },
+    /** 一組收起／打開 */
+    restockFold(btn) {
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? '收起 ▴' : '展開 ▾';
+      document.getElementById(btn.getAttribute('aria-controls'))?.classList.toggle('hidden', !open);
+    },
+    /** 補貨清單打字找：沒有符合的那類整組藏起來（勾好的不會不見，只是暫時看不到） */
+    restockFind(text) {
+      const words = searchWords(text);
+      let shown = 0;
+      document.querySelectorAll('[data-rs-row]').forEach((el) => {
+        const hit = words.every((w) => el.dataset.pick.includes(w));
+        el.classList.toggle('hidden', !hit);
+        if (hit) shown++;
+      });
+      document.querySelectorAll('[data-rs-group]').forEach((g) => {
+        g.classList.toggle('hidden', !g.querySelector('[data-rs-row]:not(.hidden)'));
+        if (words.length) {
+          g.querySelector('ul')?.classList.remove('hidden');
+          const b = g.querySelector('[aria-expanded]');
+          if (b) { b.setAttribute('aria-expanded', 'true'); b.textContent = '收起 ▴'; }
+        }
+      });
+      $('#rs-none')?.classList.toggle('hidden', shown > 0);
+    },
     restockAll(on) {
       document.querySelectorAll('[data-rs-on]').forEach((el) => { el.checked = on; });
       this.restockCount();
@@ -3427,6 +3606,14 @@ export function createApp(ds, config) {
       const all = document.querySelector('[data-rs-all]');
       if (all) { all.checked = !!total && n === total; all.indeterminate = n > 0 && n < total; } // 全選跟著下面連動
       document.querySelectorAll('[data-rs-n]').forEach((el) => { el.textContent = n ? `（${n} 樣）` : ''; });
+      // 每一類：整組的勾跟著下面連動、顯示「已勾 n／m」
+      document.querySelectorAll('[data-rs-group]').forEach((g) => {
+        const boxes = [...g.querySelectorAll('[data-rs-on]')];
+        const k = boxes.filter((b) => b.checked).length;
+        const head = g.querySelector('[data-rs-gall]');
+        head.checked = k === boxes.length; head.indeterminate = k > 0 && k < boxes.length;
+        g.querySelector('[data-rs-gn]').textContent = k ? `已勾 ${k}／${boxes.length}` : `${boxes.length} 項`;
+      });
       document.querySelectorAll('[data-rs-go]').forEach((el) => { el.disabled = !n; el.classList.toggle('opacity-50', !n); });
     },
     restockGo(workflowId) {
@@ -3483,6 +3670,7 @@ export function createApp(ds, config) {
         can('user.manage') && ['user', () => ds.users.deleted()],
         can('asset.manage') && ['asset', () => ds.assets.deleted()],
         can('asset.category') && ['assetCategory', () => ds.assets.deletedCategories()],
+        can('register.manage') && ['register', () => ds.registers.deleted()],
       ].filter(Boolean);
       const lists = await Promise.all(jobs.map(([, f]) => f().catch(() => [])));
       const notes = { item: (r) => (r.whName ? `（${esc(r.whName)}）` : ''), user: (r) => (r.originalAccount ? `（帳號 ${esc(r.originalAccount)}）` : '') };
@@ -3523,6 +3711,7 @@ export function createApp(ds, config) {
         assetCategory: () => ds.assets.restoreCategory(id),
         unit: () => ds.units.restore(id),
         user: (opts) => ds.users.restore(id, opts),
+        register: () => ds.registers.restore(id),
       }[kind];
       if (!R) return;
       await this.run(async () => {
@@ -3604,7 +3793,7 @@ export function createApp(ds, config) {
     },
 
     invListClear() {
-      Object.assign(this._invList(), { q: '', stock: '', items: '' });
+      Object.assign(this._invList(), { q: '', stock: '', items: '', cat: '' });
       const q = $('#inv-q');
       if (q) q.value = '';
       this._renderInvResults();
@@ -3676,6 +3865,176 @@ export function createApp(ds, config) {
           if (ex?.status === 401) return this.handleError(ex);
           show(ex.message);
         }
+      });
+    },
+
+    /* ---------- 🗂️ 類型設定：類型方塊、關鍵字、品項拖到別類；儲存才一次送出 ---------- */
+    /**
+     * @param {string} [focus] 打開後捲到這個類型（點 📂 圖示進來的）
+     * @param {string} [warehouseId] 哪個倉庫；沒給＝庫存頁目前的倉庫
+     */
+    async openItemTypes(focus = '', warehouseId = '') {
+      const id = warehouseId || this.currentWarehouse?.id || '';
+      const wh = this.warehouses.find((w) => w.id === id);
+      if (!wh?.canManage) { UI.toast('要有這個倉庫的管理權限才能設定類型', 'warn'); return; }
+      if (UI.isModalOpen() && $('#wf-form') && !confirm('打開類型設定會關掉正在填的申請表，確定嗎？')) return;
+      await this.run(async () => {
+        const here = this.state.view === 'inventory' && this.currentWarehouse?.id === id && this.invSummary;
+        const summary = here ? this.invSummary : await ds.inventory.summary({ warehouseId: id });
+        this._types = {
+          wh, cats: {}, undo: [], dirty: false,
+          items: summary.items.map(({ id: itemId, name, category }) => ({ id: itemId, name, category: category || '' })),
+          types: (summary.types || []).map((t) => ({ name: t.name, words: [...(t.words || [])], from: t.name })),
+        };
+        UI.openModal(`<div data-types-wrap>${itemTypesModal(this._types)}</div>`, { label: '類型設定', wide: true });
+        // 視窗打開時會先把焦點放在第一個按鈕，等一下再捲到這一類
+        if (focus) setTimeout(() => {
+          const card = [...document.querySelectorAll('[data-types-wrap] [data-type-drop]')].find((el) => el.dataset.typeDrop === focus);
+          if (!card) return;
+          card.querySelector('input')?.focus({ preventScroll: true });
+          card.scrollIntoView({ block: 'start' });
+          card.classList.add('ring-4');
+          setTimeout(() => card.classList.remove('ring-4'), 1600);
+        }, 80);
+      });
+    },
+    _typesShow() {
+      const wrap = $('[data-types-wrap]');
+      if (!wrap) return;
+      const box = wrap.querySelector('.overflow-y-auto');
+      const top = box?.scrollTop || 0;
+      wrap.innerHTML = itemTypesModal(this._types);
+      const nb = wrap.querySelector('.overflow-y-auto');
+      if (nb) nb.scrollTop = top;
+    },
+    /** 改之前先記下來（↩ 復原） */
+    _typesPush() {
+      const st = this._types;
+      st.undo.push(JSON.stringify({ types: st.types, cats: st.cats }));
+      if (st.undo.length > 50) st.undo.shift();
+      st.dirty = true;
+    },
+    _typesNameOk(name, skip = -1) {
+      if (!name) return '類型名稱不能空白';
+      if (name.length > TYPE_NAME_MAX) return `類型名稱最多 ${TYPE_NAME_MAX} 字`;
+      if (name === OTHER_GROUP) return `「${OTHER_GROUP}」是保留的，請換個名稱`;
+      if (this._types.types.some((t, i) => i !== skip && t.name === name)) return `已經有「${name}」了`;
+      return '';
+    },
+    typesRename(i, value) {
+      const st = this._types;
+      const name = String(value || '').trim();
+      const old = st.types[i]?.name;
+      if (!old || name === old) return;
+      const bad = this._typesNameOk(name, i);
+      if (bad) { UI.toast(`⚠ ${bad}`, 'warn'); this._typesShow(); return; }
+      this._typesPush();
+      st.types[i].name = name;
+      // 視窗裡剛指定到舊名稱的也跟著換（之前存過的由後端依 from 換）
+      Object.keys(st.cats).forEach((id) => { if (st.cats[id] === old) st.cats[id] = name; });
+      st.items.forEach((it) => { if (it.category === old && !(it.id in st.cats)) st.cats[it.id] = name; });
+      this._typesShow();
+    },
+    typesWords(i, value) {
+      const st = this._types;
+      const words = splitWords(value);
+      if (JSON.stringify(words) === JSON.stringify(st.types[i]?.words || [])) return;
+      this._typesPush();
+      st.types[i].words = words;
+      this._typesShow();
+    },
+    typesMove(i, d) {
+      const st = this._types;
+      const j = i + d;
+      if (j < 0 || j >= st.types.length) return;
+      this._typesPush();
+      [st.types[i], st.types[j]] = [st.types[j], st.types[i]];
+      this._typesShow();
+    },
+    typesRemove(i) {
+      const st = this._types;
+      const t = st.types[i];
+      if (!t) return;
+      this._typesPush();
+      st.types.splice(i, 1);
+      Object.keys(st.cats).forEach((id) => { if (st.cats[id] === t.name) st.cats[id] = ''; });
+      this._typesShow();
+      UI.toast(`🗑 已拿掉類型「${t.name}」，裡面指定的品項改回自動歸類`, 'info', { action: { label: '↩ 復原', onClick: () => this.typesUndo() } });
+    },
+    typesAdd() {
+      const st = this._types;
+      let name = '新類型';
+      for (let n = 2; st.types.some((t) => t.name === name); n += 1) name = `新類型${n}`;
+      this._typesPush();
+      st.types.push({ name, words: [], from: '' });
+      this._typesShow();
+      const inputs = document.querySelectorAll('[data-types-wrap] input[aria-label="類型名稱"]');
+      const el = inputs[inputs.length - 1];
+      el?.scrollIntoView({ block: 'center' });
+      el?.focus(); el?.select();
+    },
+    typesDrag(e, id) {
+      e.dataTransfer.setData('text/plain', id);
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    typesOver(e, el) {
+      e.preventDefault();
+      el.classList.add('ring-4');
+    },
+    typesDrop(e, el) {
+      e.preventDefault();
+      el.classList.remove('ring-4');
+      const id = e.dataTransfer.getData('text/plain');
+      if (id) this._typesAssign(id, el.dataset.typeDrop);
+    },
+    /** @param {string} name 類型名稱；'' ＝改回自動 */
+    _typesAssign(id, name) {
+      const st = this._types;
+      const it = st.items.find((x) => x.id === id);
+      if (!it) return;
+      const cur = typeOfItem(st, it);
+      if (name ? !cur.auto && cur.name === name : cur.auto) return;
+      this._typesPush();
+      st.cats[id] = name;
+      this._typesShow();
+    },
+    /** 點品項：選要移到哪一類（不方便拖的時候） */
+    typesPick(id, btn) {
+      const st = this._types;
+      const it = st.items.find((x) => x.id === id);
+      if (!it) return;
+      const cur = typeOfItem(st, it);
+      const opts = [
+        ...st.types.map((t) => ({ v: t.name, label: `📂 ${t.name}`, hint: '', cur: !cur.auto && cur.name === t.name, cls: 'border-slate-300 hover:bg-blue-50' })),
+        { v: OTHER_GROUP, label: `📦 ${OTHER_GROUP}`, hint: '不放任何類型', cur: !cur.auto && cur.name === OTHER_GROUP, cls: 'border-slate-300 hover:bg-blue-50' },
+        { v: '', label: '↺ 自動（依關鍵字）', hint: `會放在「${guessCategory(it.name, st.types)}」`, cur: cur.auto, cls: 'border-dashed border-slate-400 hover:bg-slate-100' },
+      ];
+      this._cellPop(btn, `把「${it.name}」移到…`, opts, (v) => this._typesAssign(id, v));
+    },
+    typesUndo() {
+      const st = this._types;
+      const last = st.undo.pop();
+      if (!last) return;
+      Object.assign(st, JSON.parse(last));
+      st.dirty = st.undo.length > 0;
+      this._typesShow();
+    },
+    typesClose() {
+      if (this._types?.dirty && !confirm('類型設定還沒儲存，確定要關掉？')) return;
+      UI.closeModal();
+    },
+    async typesSave() {
+      const st = this._types;
+      await this.run(async () => {
+        const r = await ds.inventory.saveTypes({
+          warehouseId: st.wh.id,
+          types: st.types.map(({ name, words, from }) => ({ name, words, from })),
+          items: Object.entries(st.cats).map(([id, category]) => ({ id, category })),
+        });
+        UI.closeModal();
+        UI.toast(`🗂️ 已儲存「${st.wh.name}」的類型${r.changed ? `（${r.changed} 個品項換了類型）` : ''}`, 'success');
+        this.catalog = await ds.inventory.catalog(); // 申請時選品項的分組也跟著換
+        await this.render();
       });
     },
 
@@ -3913,15 +4272,20 @@ export function createApp(ds, config) {
       });
     },
 
-    /** 🔐 資料權限：誰可以查看某業務的全部單據 */
+    /** 🔐 資料權限：誰可以申請、誰可以查看某業務的全部單據（只存有改的） */
     openWorkflowViewers(id) {
       return this.run(async () => {
         const wf = this.workflows.find((w) => w.id === id);
         if (!wf) return;
         const users = await ds.users.list();
+        const same = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
         this._invForm(workflowViewersModal(wf, users, this.org), `${wf.name} 資料權限`, async () => {
-          await ds.workflows.setViewers(id, this._readPicker('wf-viewers'));
-          return `✅ 已更新「${wf.name}」的資料權限`;
+          const startBy = this._readPicker('wf-start');
+          const viewers = this._readPicker('wf-viewers');
+          if (!startBy.length && (wf.start_by || []).length && !confirm(`「${wf.name}」沒有勾任何人可以申請：之後只有系統管理員能申請。確定？`)) return false;
+          if (!same(startBy, wf.start_by)) await ds.workflows.setStartBy(id, startBy);
+          if (!same(viewers, wf.viewers)) await ds.workflows.setViewers(id, viewers);
+          return `✅ 已更新「${wf.name}」的權限`;
         }, { wide: true });
       });
     },
@@ -4620,10 +4984,10 @@ export function createApp(ds, config) {
     openItemForm(id = null, presetName = '') {
       const item = id ? this.invSummary.items.find((i) => i.id === id) : null;
       this._itemImage = item?.image || '';
-      this._invForm(itemModal(item, presetName, this.invSummary.items), item ? `編輯 ${item.name}` : '新增品項', async (show) => {
+      this._invForm(itemModal(item, presetName, this.invSummary.items, this.invSummary.types || [], !!this.currentWarehouse?.canManage), item ? `編輯 ${item.name}` : '新增品項', async (show) => {
         const input = {
           ...(item || {}), name: item ? item.name : $('#it-name').value, unit: readUnitPick($('#it-unit'), $('#it-unit-other')),
-          safety_stock: $('#it-safety').value, note: $('#it-note').value, active: item ? $('#it-active').checked : true,
+          safety_stock: $('#it-safety').value, note: $('#it-note').value, category: $('#it-cat').value, active: item ? $('#it-active').checked : true,
           image: this._itemImage, warehouseId: item?.warehouseId || this.state.inv.warehouseId,
         };
         const check = validateItem(input, { others: this.invSummary.items.filter((i) => i.id !== item?.id), existing: item, terms: getTerms() });
@@ -4631,6 +4995,12 @@ export function createApp(ds, config) {
         const saved = await ds.inventory.saveItem(input);
         return `✅ 已儲存品項「${saved.name}」`;
       });
+    },
+
+    /** 新增品項：打名稱時，分類的提示跟著換（不填就用這個） */
+    itemCatGuess(name) {
+      const el = $('#it-cat [data-auto]');
+      if (el) el.textContent = autoLabel(guessCategory(name, this.invSummary?.types || []));
     },
 
     /** 品項設定：選照片（先縮小再預覽） */
@@ -5405,6 +5775,474 @@ export function createApp(ds, config) {
       UI.download(`${RELATION_KINDS[S.kind].label}總表_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([sheet])], { type: XLSX_MIME }));
       UI.toast(`⬇ 已下載總表（${sheet.rows.length} 列）`, 'success');
     },
+    /* ================= 📒 登記表 ================= */
+    /** 清單或點開的那一個（state.reg.id） */
+    async renderRegisters() {
+      this.state.reg ||= { id: '', q: '', missing: false, f: {} };
+      const R = this.state.reg;
+      const can = (p) => this.access.can(this.user(), p);
+      const { registers, canCreate } = await ds.registers.list({ all: true });
+      let open = null;
+      if (R.id) {
+        open = await ds.registers.get(R.id).catch((ex) => { UI.toast(`⚠ ${ex.message}`, 'warn'); return null; });
+        if (!open) R.id = '';
+      }
+      // ↕ 自己選的排序：每個登記表各記一份（這台電腦）
+      if (open && R.sortFor !== R.id) {
+        R.sortFor = R.id;
+        try { R.sort = JSON.parse(localStorage.getItem(`wf.regSort.${R.id}`) || 'null'); } catch { R.sort = null; }
+      }
+      const deleted = !open && can('register.manage') ? await ds.registers.deleted().catch(() => []) : [];
+      this._reg = { list: registers, canCreate, open, deleted };
+      this._regPaint();
+    },
+    _regPaint({ keepFocus = false } = {}) {
+      const main = $('#app-main');
+      const D = this._reg;
+      if (!main || !D) return;
+      // 正在打字的框（搜尋、依欄位找）：重畫後游標留在原地
+      const a = keepFocus ? document.activeElement : null;
+      const focusId = a?.id || '';
+      let caret = null;
+      try { caret = a?.selectionStart ?? null; } catch { caret = null; }
+      main.innerHTML = registersView({ ...D, st: this.state.reg, links: { settings: !!this._allowed?.settings, storage: !!this._allowed?.storage } });
+      const el = focusId && document.getElementById(focusId);
+      if (el) { el.focus(); try { if (caret !== null) el.setSelectionRange(caret, caret); } catch { /* date 之類的不能設游標 */ } }
+    },
+    regOpen(id) {
+      this.state.reg = { id, q: '', missing: false, f: {} };
+      this.run(async () => { await this.renderRegisters(); window.scrollTo({ top: 0 }); });
+    },
+    /** 從別的地方（流程設定）前往某個登記表 */
+    regJump(id) {
+      this.state.reg = { id, q: '', missing: false, f: {} };
+      this.jumpTo('registers');
+    },
+    regFind(q) {
+      this.state.reg.q = q;
+      this._regPaint({ keepFocus: true });
+    },
+    regOnlyMissing() {
+      this.state.reg.missing = !this.state.reg.missing;
+      this._regPaint();
+    },
+    /** 🔎 依欄位找：part＝範圍的哪一邊（from／to／min／max） */
+    regFilter(key, value, part = '') {
+      const st = this.state.reg;
+      st.f ||= {};
+      if (part) st.f[key] = { ...(typeof st.f[key] === 'object' ? st.f[key] : {}), [part]: value };
+      else st.f[key] = value;
+      st.fOpen = true;
+      this._regPaint({ keepFocus: true });
+    },
+    regFilterClear() {
+      this.state.reg.f = {};
+      this._regPaint();
+    },
+    regFilterOpen(open) { if (this.state.reg) this.state.reg.fOpen = open; },
+    /* ---- ↕ 排序 ---- */
+    _regSorts() {
+      const reg = this._reg?.open?.register;
+      const saved = (reg && cleanSort(reg.sort, reg.fields)) || DEFAULT_SORT;
+      return { reg, saved, now: (reg && cleanSort(this.state.reg.sort, reg.fields)) || saved };
+    },
+    /** 點表頭（dir 沒給）：同一欄就反過來，換一欄就用那一欄常用的方向（日期新的在上面，其他由小到大） */
+    regSort(key, dir = '') {
+      const { reg, saved, now } = this._regSorts();
+      if (!reg) return;
+      key ||= now.key;
+      if (!dir) dir = key === now.key ? (now.dir === 'asc' ? 'desc' : 'asc') : ['date', 'time'].includes(sortType(reg, key)) ? 'desc' : 'asc';
+      const next = { key, dir };
+      const same = next.key === saved.key && next.dir === saved.dir;
+      this.state.reg.sort = same ? null : next;
+      try { if (same) localStorage.removeItem(`wf.regSort.${reg.id}`); else localStorage.setItem(`wf.regSort.${reg.id}`, JSON.stringify(next)); } catch { /* 無痕模式記不住也沒關係 */ }
+      this._regPaint({ keepFocus: true });
+    },
+    regSortReset() {
+      const reg = this._reg?.open?.register;
+      if (!reg) return;
+      this.state.reg.sort = null;
+      try { localStorage.removeItem(`wf.regSort.${reg.id}`); } catch { /* 略過 */ }
+      this._regPaint();
+    },
+    /** 💾 存成預設排序：大家打開都照這樣排，💽 存成的 Excel 也照這樣排（可以 ↩ 復原） */
+    async regSortSave() {
+      const { reg, now } = this._regSorts();
+      if (!reg?.canManage) return;
+      const before = reg.sort || null;
+      const save = async (sort) => {
+        await ds.registers.save({ ...reg, sort });
+        try { localStorage.removeItem(`wf.regSort.${reg.id}`); } catch { /* 略過 */ }
+        this.state.reg.sort = null;
+        await this.renderRegisters();
+      };
+      await this.run(async () => {
+        await save(now);
+        UI.toast(`💾 已存成預設排序：依「${sortLabel(reg, now.key)}」${dirLabel(sortType(reg, now.key), now.dir)}（大家打開都照這樣排，Excel 檔也一樣）`, 'success', {
+          duration: 10000, action: { label: '↩ 復原', onClick: () => this.run(async () => { await save(before); UI.toast('↩ 已改回原來的預設排序', 'success'); }) },
+        });
+      });
+    },
+    _regShown() {
+      const { register: reg, rows } = this._reg.open;
+      const st = this.state.reg;
+      const sort = cleanSort(st.sort, reg.fields) || cleanSort(reg.sort, reg.fields) || DEFAULT_SORT;
+      return sortRows(reg, rows.filter((r) => (!st.missing || r.missing.length) && rowMatches(reg, r, st.q) && rowFilterMatch(reg, r, st.f || {})), sort);
+    },
+    regPreview() {
+      if (!this._reg?.open) return;
+      const sheet = registerSheet(this._reg.open.register, this._regShown());
+      const searching = this.state.reg.q || this.state.reg.missing || activeFilters(this._reg.open.register, this.state.reg.f || {}).length;
+      sheet.sub = `${sheet.rows.length} 筆${searching ? '（照目前的搜尋）' : ''}・先看看對不對，再下載 Excel 或列印`;
+      UI.openModal(previewModal({ sheet, onExcel: 'App.regExcel()', onPrint: 'App.regPrint()' }), { label: '預覽登記表', wide: 'xl' });
+    },
+    regExcel() {
+      const reg = this._reg?.open?.register;
+      if (!reg) return;
+      const sheet = registerSheet(reg, this._regShown());
+      UI.download(`${reg.name}_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([sheet])], { type: XLSX_MIME }));
+      UI.toast(`⬇ 已下載「${reg.name}」（${sheet.rows.length} 筆）`, 'success');
+    },
+    regPrint() {
+      const reg = this._reg?.open?.register;
+      if (!reg) return;
+      const sheet = registerSheet(reg, this._regShown());
+      UI.closeModal();
+      $('#print-area').innerHTML = printSheet(sheet, displayName(this.user()));
+      document.body.classList.add('printing');
+      const done = () => { document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      window.print();
+    },
+
+    /* ---- ⬆ 匯入 ---- */
+    regImport() {
+      const reg = this._reg?.open?.register;
+      if (!reg?.canAdd) return;
+      this._ri = { reg, fileName: '', sheets: [], sheetIdx: 0, plan: null, map: null, show: 'all' };
+      UI.openModal(importModal(this._ri), { label: `匯入到 ${reg.name}`, wide: 'xl' });
+    },
+    _riShow() {
+      if (!this._ri || !UI.isModalOpen()) return;
+      const box = document.querySelector('[data-reg-import] .overflow-y-auto');
+      const top = box?.scrollTop || 0;
+      UI.openModal(importModal(this._ri), { label: `匯入到 ${this._ri.reg.name}`, wide: 'xl' });
+      const again = document.querySelector('[data-reg-import] .overflow-y-auto');
+      if (again) again.scrollTop = top;
+    },
+    _riPlan() {
+      const R = this._ri;
+      const rows = R.sheets[R.sheetIdx]?.rows || [];
+      R.plan = importPlan(R.reg, rows, { map: R.map, existing: this._reg?.open?.rows || [] });
+      R.map = R.plan.map;
+    },
+    regImportFile(input) {
+      const file = input.files?.[0];
+      input.value = '';
+      if (file) this._riRead(file);
+    },
+    regImportDrop(e) {
+      e.preventDefault();
+      e.currentTarget?.classList.remove('ring-4');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) this._riRead(file);
+    },
+    /** 讀檔 → 好幾個工作表時挑欄名對上最多的那一個 → 比對 */
+    async _riRead(file) {
+      const R = this._ri;
+      if (!R) return;
+      Object.assign(R, { fileName: file.name, loading: true, error: '', plan: null, map: null, show: 'all' });
+      this._riShow();
+      try {
+        const book = await readSpreadsheet(file);
+        R.sheets = book.sheets.filter((x) => (x.rows || []).length);
+        if (!R.sheets.length) throw new Error('檔案裡沒有資料');
+        const hits = R.sheets.map((x) => findHeader(x.rows, R.reg).hits);
+        R.sheetIdx = hits.indexOf(Math.max(...hits));
+        this._riPlan();
+      } catch (ex) {
+        R.error = ex.message || String(ex);
+      }
+      R.loading = false;
+      this._riShow();
+    },
+    regImportSheet(i) {
+      const R = this._ri;
+      if (!R) return;
+      R.sheetIdx = i;
+      R.map = null;
+      this._riPlan();
+      this._riShow();
+    },
+    regImportMap(key, col) {
+      const R = this._ri;
+      if (!R) return;
+      R.map = { ...R.map, [key]: Number(col) };
+      this._riPlan();
+      this._riShow();
+    },
+    regImportShow(v) {
+      if (!this._ri) return;
+      this._ri.show = v;
+      this._riShow();
+    },
+    regImportTemplate() {
+      const reg = this._ri?.reg || this._reg?.open?.register;
+      if (!reg) return;
+      UI.download(`${reg.name}_匯入範本.xlsx`, new Blob([tablesXlsx([registerTemplate(reg)])], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載空白範本：填好之後拖回來匯入', 'success');
+    },
+    async regImportGo() {
+      const R = this._ri;
+      const rows = (R?.plan?.rows || []).filter((r) => r.status === 'new').map((r) => r.data);
+      if (!rows.length) return;
+      const btn = $('#ri-go');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await ds.registers.importRows(R.reg.id, { rows, fileName: R.fileName });
+        const regId = R.reg.id;
+        const extra = [R.plan.counts.dup + res.dup ? `重複略過 ${R.plan.counts.dup + res.dup} 筆` : '', R.plan.counts.bad + res.bad ? `有問題沒匯入 ${R.plan.counts.bad + res.bad} 筆` : ''].filter(Boolean).join('、');
+        this._ri = null;
+        UI.closeModal();
+        UI.toast(`⬆ 已匯入 ${res.added.length} 筆${extra ? `（${extra}）` : ''}`, 'success', {
+          duration: 15000,
+          action: res.added.length ? { label: '↩ 復原', onClick: () => this.run(async () => { const r = await ds.registers.removeRows(regId, { ids: res.added }); UI.toast(`↩ 已拿掉剛剛匯入的 ${r.removed} 筆`, 'success'); await this.renderRegisters(); }) } : undefined,
+        });
+        await this.renderRegisters();
+      } catch (ex) {
+        if (btn) btn.disabled = false;
+        if (ex?.status === 401) return this.handleError(ex);
+        UI.toast(`⚠ ${ex.message}`, 'warn');
+      }
+    },
+
+    /* ---- 登記一筆／修改／刪除 ---- */
+    regRowEdit(rowId) {
+      const open = this._reg?.open;
+      if (!open) return;
+      const row = rowId ? open.rows.find((r) => r.id === rowId) : null;
+      UI.openModal(rowModal(open.register, row, { me: this.user()?.name || '', myUnit: this.user()?.unitName || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name) }), { label: row ? '修改登記' : '登記一筆' });
+      setTimeout(() => document.querySelector('[data-reg-field]')?.focus(), 30);
+    },
+    async regRowSave(rowId) {
+      const open = this._reg?.open;
+      if (!open) return;
+      const data = {};
+      document.querySelectorAll('[data-reg-field]').forEach((el) => { data[el.dataset.regField] = el.type === 'checkbox' ? el.checked : el.value; });
+      // 必填先在畫面上檢查（後端也會再檢查一次）
+      const errs = {};
+      open.register.fields.forEach((f) => {
+        const v = data[f.key];
+        if (f.required && (f.type === 'check' ? !v : !String(v ?? '').trim())) errs[f.key] = f.type === 'check' ? '請勾選' : '必填';
+      });
+      const show = (map) => {
+        document.querySelectorAll('[data-reg-err]').forEach((p) => {
+          const m = map[p.dataset.regErr];
+          p.classList.toggle('hidden', !m);
+          p.textContent = m ? `⚠ ${m}` : '';
+          document.getElementById(`reg-f-${p.dataset.regErr}`)?.setAttribute('aria-invalid', m ? 'true' : 'false');
+        });
+        const first = open.register.fields.find((f) => map[f.key]);
+        if (first) document.getElementById(`reg-f-${first.key}`)?.focus();
+      };
+      if (Object.keys(errs).length) { show(errs); UI.toast('⚠ 還有必填的沒填', 'warn'); return; }
+      try {
+        if (rowId) await ds.registers.updateRow(rowId, data); else await ds.registers.addRow(open.register.id, data);
+        UI.closeModal();
+        if (this.state.view === 'registers') {
+          UI.toast(rowId ? '✓ 已儲存修改' : `✓ 已登記到「${open.register.name}」`, 'success');
+          await this.renderRegisters();
+        } else {
+          // 從申請頁登記的：留在原頁，給一個「看登記表」
+          const regId = open.register.id;
+          UI.toast(`✓ 已登記到「${open.register.name}」`, 'success', { action: { label: '看登記表 ↗', onClick: () => this.regJump(regId) } });
+          if (this.state.view === 'apply') this._loadApplyRegs(); // 更新「目前 N 筆」
+        }
+      } catch (ex) {
+        if (ex?.details?.fields) { show(ex.details.fields); UI.toast(`⚠ ${ex.message}`, 'warn'); return; }
+        this.handleError(ex);
+      }
+    },
+    async regRowRemove(rowId) {
+      if (!confirm('刪除這一列？\n\n刪除後可以按「↩ 復原」。')) return;
+      await this.run(async () => {
+        await ds.registers.removeRow(rowId);
+        UI.toast(`🗑 已刪除一列｜⏳ ${this._trashWhen()}`, 'success', {
+          duration: 12000,
+          action: { label: '↩ 復原', onClick: () => this.run(async () => { await ds.registers.restoreRow(rowId); UI.toast('↩ 已復原', 'success'); await this.renderRegisters(); }) },
+        });
+        await this.renderRegisters();
+      });
+    },
+
+    /* ---- ⚙️ 設定欄位（新增／修改登記表） ---- */
+    /** @param {{ onSaved?: (reg) => void }} [opts] 從流程編輯器開的：建好就選上 */
+    async regEdit(id = '', opts = {}) {
+      await this.run(async () => {
+        const can = (p) => this.access.can(this.user(), p);
+        let draft;
+        if (id) {
+          const { register } = this._reg?.open?.register?.id === id ? this._reg.open : await ds.registers.get(id);
+          draft = JSON.parse(JSON.stringify({ id: register.id, name: register.name, icon: register.icon, desc: register.desc, active: register.active, fields: register.fields,
+            add_by: register.add_by || [], view_by: register.view_by || [], managers: register.managers || [], places: register.places || [], sort: register.sort || null }));
+        } else draft = blankRegister();
+        const users = await ds.users.list().catch(() => null);
+        // 紙本地點可以直接選：歸檔用的地點＋其他登記表用過的
+        const locations = [...new Set([...(this._as?.board?.locations || []), ...(this.archives || []).flatMap(placesOf), ...(this._reg?.list || []).flatMap((r) => r.places || [])])];
+        this._rg = { draft, initial: JSON.stringify(draft), undo: [], users, org: this.org, locations, canDelete: !!id, errors: [], openAccess: !id ? false : this._rg?.openAccess, onSaved: opts.onSaved || null };
+        UI.openModal(registerEditModal(this._rg), { label: id ? '設定登記表' : '新增登記表', wide: 'xl' });
+        if (!id) setTimeout(() => $('#reg-name')?.focus(), 30);
+        if (opts.focus === 'places') setTimeout(() => document.querySelector('[data-reg-places]')?.scrollIntoView({ block: 'center' }), 30);
+      });
+    },
+    /** 視窗裡的勾選（誰可以用）先記下來，重畫才不會不見 */
+    _rgReadPickers() {
+      const R = this._rg;
+      if (!R?.users || !document.querySelector('[data-picker="reg-add"]')) return;
+      R.draft.add_by = this._readPicker('reg-add');
+      R.draft.view_by = this._readPicker('reg-view');
+      R.draft.managers = this._readPicker('reg-mgr');
+    },
+    _rgShow() {
+      const box = document.querySelector('[data-reg-edit]');
+      if (!box) return;
+      const scroll = box.querySelector('.overflow-y-auto')?.scrollTop || 0;
+      box.outerHTML = registerEditModal(this._rg);
+      const again = document.querySelector('[data-reg-edit] .overflow-y-auto');
+      if (again) again.scrollTop = scroll;
+    },
+    _rgPush() {
+      this._rgReadPickers();
+      this._rg.undo.push(JSON.stringify(this._rg.draft));
+      if (this._rg.undo.length > 50) this._rg.undo.shift();
+    },
+    /** 改一個值：i = -1 是登記表本身（名稱、圖示…），否則是第 i 個欄位 */
+    regDef(i, key, value, rerender = false) {
+      const R = this._rg;
+      if (!R) return;
+      if (rerender) this._rgPush();
+      const target = i < 0 ? R.draft : R.draft.fields[i];
+      if (!target) return;
+      if (key === 'options') target.options = String(value).split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean);
+      else target[key] = value;
+      if (key === 'type' && value === 'select' && !(target.options || []).length) target.options = [];
+      if (rerender) this._rgShow();
+    },
+    regDefMove(i, delta) {
+      const list = this._rg?.draft.fields;
+      const j = i + delta;
+      if (!list || j < 0 || j >= list.length) return;
+      this._rgPush();
+      [list[i], list[j]] = [list[j], list[i]];
+      this._rgShow();
+    },
+    regDefRemove(i) {
+      const R = this._rg;
+      const f = R?.draft.fields[i];
+      if (!f) return;
+      this._rgPush();
+      R.draft.fields.splice(i, 1);
+      this._rgShow();
+      UI.toast(`已拿掉欄位「${f.label || '（沒有名稱）'}」${R.draft.id ? '（儲存後才生效；舊資料這一欄會保留在檔案裡）' : ''}`, 'info', { action: { label: '↩ 復原', onClick: () => this.regUndo() } });
+    },
+    regDefAdd(type) {
+      const R = this._rg;
+      if (!R) return;
+      this._rgPush();
+      R.draft.fields.push({ key: nextFieldKey(R.draft.fields), label: '', type, required: false, ...(type === 'select' ? { options: [] } : {}) });
+      this._rgShow();
+      const cards = document.querySelectorAll('[data-reg-def]');
+      const last = cards[cards.length - 1];
+      last?.scrollIntoView({ block: 'center' });
+      last?.querySelector('input')?.focus();
+    },
+    regUndo() {
+      const R = this._rg;
+      if (!R?.undo.length) return;
+      R.draft = JSON.parse(R.undo.pop());
+      this._rgShow();
+    },
+    regAccessToggle(open) { if (this._rg) this._rg.openAccess = open; },
+    /* ---- 📁 存放位置 ---- */
+    regPlaceKind(kind) {
+      const d = this._rg?.draft;
+      if (!d) return;
+      this._rgPush();
+      d.places = kind === 'paper' ? ((d.places || []).length ? d.places : ['']) : [];
+      this._rgShow();
+      if (kind === 'paper') $('#reg-place-0')?.focus();
+    },
+    regPlace(i, value) {
+      const d = this._rg?.draft;
+      if (d?.places && i < d.places.length) d.places[i] = value;
+    },
+    regPlaceAdd() {
+      const d = this._rg?.draft;
+      if (!d) return;
+      this._rgPush();
+      (d.places ||= []).push('');
+      this._rgShow();
+      document.getElementById(`reg-place-${d.places.length - 1}`)?.focus();
+    },
+    regPlaceRemove(i) {
+      const d = this._rg?.draft;
+      if (!d?.places?.[i] && d?.places?.[i] !== '') return;
+      this._rgPush();
+      d.places.splice(i, 1);
+      this._rgShow();
+    },
+    regEditClose() {
+      const R = this._rg;
+      if (R) this._rgReadPickers();
+      if (R && JSON.stringify(R.draft) !== R.initial && !confirm('放棄這次的修改？')) return;
+      this._rg = null;
+      UI.closeModal();
+    },
+    async regSave() {
+      const R = this._rg;
+      if (!R) return;
+      this._rgReadPickers();
+      if ((R.draft.places || []).length && !R.draft.places.some((x) => String(x).trim())) {
+        R.errors = ['選了「🗄️ 紙本＋電子」：請填紙本放在哪裡（或改成「💾 只做電子」）'];
+        this._rgShow();
+        $('#reg-place-0')?.focus({ preventScroll: true });
+        document.querySelector('[data-reg-edit] .overflow-y-auto')?.scrollTo({ top: 0 });
+        return;
+      }
+      try {
+        const saved = await ds.registers.save(R.draft);
+        const onSaved = R.onSaved;
+        this._rg = null;
+        UI.closeModal();
+        UI.toast(R.draft.id ? `✓ 已儲存「${saved.name}」` : `✓ 已建立「${saved.name}」`, 'success');
+        if (onSaved) { await onSaved(saved); return; }
+        this.state.reg = { ...(this.state.reg || {}), id: saved.id, q: '', missing: false, ...(saved.id === this.state.reg?.id ? {} : { f: {} }) };
+        if (this.state.view === 'registers') await this.renderRegisters();
+      } catch (ex) {
+        if (ex?.status === 422) {
+          R.errors = ex.details?.list || [ex.message];
+          this._rgShow();
+          document.querySelector('[data-reg-edit] .overflow-y-auto')?.scrollTo({ top: 0 });
+          UI.toast('⚠ 請看上方說明', 'warn');
+          return;
+        }
+        this.handleError(ex);
+      }
+    },
+    async regRemove(id) {
+      const R = this._rg;
+      const name = R?.draft.name || '這個登記表';
+      if (!confirm(`刪除登記表「${name}」？\n\n大家就看不到、不能再登記；設定歸檔時登記到這裡的申請也不再登記。\n\n${this._trashNote()}`)) return;
+      await this.run(async () => {
+        const r = await ds.registers.remove(id);
+        this._rg = null;
+        UI.closeModal();
+        this.state.reg = { id: '', q: '', missing: false };
+        this._undoToast('register', id, `🗑 已刪除「${r.name}」${r.usedBy?.length ? `（「${r.usedBy.join('、')}」歸檔時不再登記）` : ''}`);
+        await this.renderRegisters();
+      });
+    },
+
     relSheetPrint() {
       const S = this._relSheet;
       if (!S) return;
@@ -5580,9 +6418,13 @@ export function createApp(ds, config) {
       groups.forEach((g) => {
         let hits = 0;
         g.querySelectorAll('[data-quota-row]').forEach((row) => {
-          const hit = !q || row.dataset.item.toLowerCase().includes(q);
+          const hit = !q || `${row.dataset.item} ${row.dataset.cat || ''}`.toLowerCase().includes(q);
           row.hidden = !hit;
           if (hit) hits += 1;
+        });
+        // 分類小標題：那一類都沒符合就一起藏
+        g.querySelectorAll('[data-quota-cat]').forEach((h) => {
+          h.hidden = ![...g.querySelectorAll('[data-quota-row]')].some((row) => !row.hidden && row.dataset.cat === h.dataset.quotaCat);
         });
         shown += hits;
         g.hidden = !!q && !hits;
@@ -5984,6 +6826,96 @@ export function createApp(ds, config) {
       window.print();
     },
 
+    /* ================= 🔑 匯出暫時帳密（還沒登入設定的人） ================= */
+    openTempExport() {
+      UI.openModal(tempExportPickModal(this.admin.users, this.units), { label: '匯出暫時帳密', wide: true });
+    },
+    /** 勾單位＝整個單位；全選＝全部；改下面的人 → 上面跟著變（全勾／半勾／沒勾） */
+    tempPickAll(on) {
+      document.querySelectorAll('[data-te-person]').forEach((x) => { x.checked = on; });
+      this.tempPickSync();
+    },
+    tempPickUnit(gi, on) {
+      document.querySelectorAll(`[data-te-of="${gi}"]`).forEach((x) => { x.checked = on; });
+      this.tempPickSync();
+    },
+    tempPickSync() {
+      const mark = (box, list) => {
+        const n = list.filter((x) => x.checked).length;
+        box.checked = n > 0 && n === list.length;
+        box.indeterminate = n > 0 && n < list.length;
+      };
+      document.querySelectorAll('[data-te-unit]').forEach((box) => mark(box, [...document.querySelectorAll(`[data-te-of="${box.dataset.teUnit}"]`)]));
+      const all = [...document.querySelectorAll('[data-te-person]')];
+      if ($('#te-all')) mark($('#te-all'), all);
+      const n = all.filter((x) => x.checked).length;
+      const go = $('#te-go');
+      if (go) { go.disabled = !n; go.textContent = n ? `🔑 產生 ${n} 人的暫時密碼` : '🔑 產生暫時密碼'; }
+    },
+    async tempExportGo() {
+      const ids = [...document.querySelectorAll('[data-te-person]')].filter((x) => x.checked).map((x) => x.dataset.tePerson);
+      if (!ids.length) return;
+      const go = $('#te-go');
+      const prog = $('#te-progress');
+      go.disabled = true;
+      prog.classList.remove('hidden');
+      const out = { rows: [], skipped: [], urls: [], expiresAt: '' };
+      try {
+        for (let i = 0; i < ids.length; i += 8) {
+          prog.textContent = `產生中… ${out.rows.length}／${ids.length} 人（請不要關掉）`;
+          const r = await ds.users.reissueTemp({ ids: ids.slice(i, i + 8) });
+          out.rows.push(...r.rows);
+          out.skipped.push(...(r.skipped || []));
+          out.urls = r.urls || out.urls;
+          out.expiresAt = r.expiresAt || out.expiresAt;
+        }
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        const el = $('#te-err');
+        el.textContent = `⚠ 產生到第 ${out.rows.length} 人時出錯：${ex.message}${out.rows.length ? '（已產生的在下面，先複製或下載）' : ''}`;
+        el.classList.remove('hidden');
+        if (!out.rows.length) { go.disabled = false; prog.classList.add('hidden'); return; }
+      }
+      if (!out.urls.length && !['127.0.0.1', 'localhost'].includes(location.hostname)) out.urls = [location.origin]; // 瀏覽器試用版、或伺服器沒給：用現在開的網址
+      this._tempOut = out;
+      this.tempShow();
+      UI.toast(`🔑 已產生 ${out.rows.length} 人的暫時密碼；關掉前先複製或下載`, 'success', { duration: 8000 });
+      await this.render();
+    },
+    tempShow() {
+      if (this._tempOut) UI.openModal(tempExportResultModal(this._tempOut), { label: '暫時帳密', wide: true });
+    },
+    _tempMsg(r) { const o = this._tempOut; return tempMessage(r, { url: o.urls[0] || '', expiresAt: o.expiresAt }); },
+    tempCopy(i) {
+      const r = this._tempOut?.rows[i];
+      if (r) this.copyText(this._tempMsg(r));
+    },
+    tempCopyAll() {
+      if (this._tempOut) this.copyText(this._tempOut.rows.map((r) => this._tempMsg(r)).join('\n\n────────\n\n'));
+    },
+    _tempSheet() {
+      const o = this._tempOut;
+      const sheet = importResultSheet(o.rows, o.expiresAt);
+      return { ...sheet, sub: `${o.urls[0] ? `網址：${o.urls[0]}。` : ''}${sheet.sub}` };
+    },
+    tempExcel() {
+      if (!this._tempOut) return;
+      UI.download(`暫時帳號與密碼_${ymd(nowISO())}.xlsx`, new Blob([tablesXlsx([this._tempSheet()])], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載：裡面有密碼，發完就刪掉，不要轉寄', 'success', { duration: 6000 });
+    },
+    tempPrint() {
+      if (!this._tempOut) return;
+      UI.closeModal();
+      $('#print-area').innerHTML = printSheet(this._tempSheet(), displayName(this.user()));
+      document.body.classList.add('printing');
+      const done = () => {
+        document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done);
+        this.tempShow(); // 印完回到訊息清單
+      };
+      window.addEventListener('afterprint', done);
+      window.print();
+    },
+
     async resetPassword(id) {
       const u = this.admin.users.find((x) => x.id === id);
       if (!u) return;
@@ -6079,6 +7011,11 @@ export function createApp(ds, config) {
           changes.push({ kind: 'wh', x: w, managers: m.slots, viewers: vw.slots, split: [...m.split, ...vw.split] });
         });
         d.workflows.filter((w) => w.active !== false).forEach((w) => {
+          const a = picked(`ap:${w.id}`);
+          if (a) {
+            const r = setPersonIn(w.start_by, user, a === 'apply', d.users, org);
+            changes.push({ kind: 'ap', x: w, start_by: r.slots, split: r.split });
+          }
           const v = picked(`wf:${w.id}`);
           if (!v) return;
           const r = setPersonIn(w.viewers, user, v === 'all', d.users, org);
@@ -6087,12 +7024,14 @@ export function createApp(ds, config) {
         if (!changes.length) return '';
         const names = { ...namesOf(d.users), ...orgNames(org) };
         const splits = changes.filter((c) => c.split.length);
-        if (splits.length && !confirm(`${user.name} 是跟著整組一起看得到的：\n${splits.map((c) => `・${c.x.name}：${[...new Set(c.split)].map((x) => slotLabel(x, names)).join('、')}`).join('\n')}\n\n只拿掉他，這幾組會改成逐一列出其他人（之後新來的人不會自動有）。確定？`)) return false;
+        const everyoneSplit = splits.some((c) => c.split.includes(EVERYONE));
+        if (splits.length && !confirm(`${user.name} 是跟著整組一起有權限的：\n${splits.map((c) => `・${c.kind === 'ap' ? '申請' : ''}${c.x.name}：${[...new Set(c.split)].map((x) => slotLabel(x, names)).join('、')}`).join('\n')}\n\n只拿掉他，這幾組會拆開：${everyoneSplit ? '「所有人」改成其他每個單位（整個單位，以後新來的也有）＋同單位的其他人；' : ''}單位、職稱改成逐一列出其他人（之後新來的人不會自動有）。確定？`)) return false;
         for (const c of changes) {
           if (c.kind === 'wh') await ds.warehouses.save({ id: c.x.id, managers: c.managers, viewers: c.viewers });
+          else if (c.kind === 'ap') await ds.workflows.setStartBy(c.x.id, c.start_by);
           else await ds.workflows.setViewers(c.x.id, c.viewers);
         }
-        return `✅ 已更新 ${user.name} 的資料權限：${changes.map((c) => c.x.name).join('、')}`;
+        return `✅ 已更新 ${user.name} 的權限：${[...new Set(changes.map((c) => `${c.kind === 'ap' ? '申請' : ''}${c.x.name}`))].join('、')}`;
       }, { wide: true });
       if (focus) setTimeout(() => document.querySelector(`[data-da-key="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'center' }), 50);
     },
@@ -6120,6 +7059,22 @@ export function createApp(ds, config) {
       }
       const w = d?.workflows.find((x) => x.id === id);
       if (!w) return null;
+      if (key.startsWith('ap:')) {
+        // 誰可以申請：開放所有人時，「不開」＝改成其他每個單位（拿掉這個單位）；其他照一般的加／拿掉這個單位
+        const cur = w.start_by || [];
+        const before = cur.includes(EVERYONE) ? 'everyone' : cur.includes(slot) ? 'apply' : 'none';
+        let startBy;
+        if (level === 'everyone') startBy = [EVERYONE];
+        else if (cur.includes(EVERYONE)) {
+          if (level === 'apply') return { name: `申請${w.name}`, before, level: 'apply' };
+          startBy = d.units.filter((u) => u.active !== false && !u.deleted && u.id !== unitId).map((u) => `unit:${u.id}`);
+          // 沒有單位的人：本來就可以申請，逐一列出
+          startBy.push(...d.users.filter((u) => u.active && u.role !== 'admin' && (!u.unitId || !d.units.some((x) => x.id === u.unitId && x.active !== false && !x.deleted))).map((u) => userSlot(u.id)));
+        } else startBy = [...cur.filter((x) => x !== slot), ...(level === 'apply' ? [slot] : [])];
+        await ds.workflows.setStartBy(id, startBy);
+        Object.assign(w, { start_by: startBy });
+        return { name: `申請${w.name}`, before, level };
+      }
       const before = (w.viewers || []).includes(slot) ? 'all' : 'none';
       const viewers = (w.viewers || []).filter((x) => x !== slot);
       if (level === 'all') viewers.push(slot);
@@ -6129,7 +7084,7 @@ export function createApp(ds, config) {
     },
     /** 改完整個單位的權限：提示＋↩ 復原（照原本的一個一個放回去） */
     _daUnitDone(unit, done) {
-      const LV = { manage: '🛠 可以管理', view: '👀 可以查看', all: '✓ 看得到全部單據', none: '不開' };
+      const LV = { manage: '🛠 可以管理', view: '👀 可以查看', all: '✓ 看得到全部單據', apply: '📝 可以申請', everyone: '所有人都可以申請', none: '不開' };
       const text = done.length === 1
         ? (done[0].level === 'none' ? `🏢 整個${unit.name} 拿掉「${done[0].name}」的權限` : `🏢 整個${unit.name} →「${done[0].name}」${LV[done[0].level]}（以後新來的人也一樣）`)
         : `🏢 已更新整個${unit.name}的權限：${done.map((c) => `${c.name}（${LV[c.level]}）`).join('、')}`;
@@ -6179,6 +7134,16 @@ export function createApp(ds, config) {
         if (w) apply((w.viewers || []).includes(slot) ? 'none' : 'all');
         return;
       }
+      if (key.startsWith('ap:')) {
+        const w = d.workflows.find((x) => x.id === key.slice(3));
+        if (!w) return;
+        const sb = w.start_by || [];
+        if (!sb.includes(EVERYONE)) { apply(sb.includes(slot) ? 'none' : 'apply'); return; }
+        this._cellPop(btn, `🏢 整個${unit.name}・${w.icon || '📝'} 申請${w.name}`, [
+          { v: 'none', label: '✕ 這個單位不能申請', hint: '改成其他每個單位都可以，只拿掉這個單位', cls: 'border-slate-400 text-slate-800 hover:bg-slate-100' },
+        ], (v) => apply(v), '現在開放所有人申請（預設）。');
+        return;
+      }
       const w = d.warehouses.find((x) => x.id === key.slice(3));
       if (!w) return;
       const cur = (w.managers || []).includes(slot) ? 'manage' : (w.viewers || []).includes(slot) ? 'view' : 'none';
@@ -6196,7 +7161,7 @@ export function createApp(ds, config) {
       pop.setAttribute('role', 'menu');
       pop.setAttribute('aria-label', title);
       pop.tabIndex = -1;
-      pop.className = 'fixed z-[70] w-64 rounded-2xl border-2 border-slate-300 bg-white p-2 shadow-2xl space-y-1.5';
+      pop.className = 'fixed z-[70] w-64 max-h-[70vh] overflow-y-auto rounded-2xl border-2 border-slate-300 bg-white p-2 shadow-2xl space-y-1.5';
       pop.innerHTML = `<p class="px-1 text-sm font-bold text-slate-700">${esc(title)}</p>${note ? `<p class="px-1 text-sm text-slate-600 whitespace-pre-line">${esc(note)}</p>` : ''}${options.map((o, i) => `
         <button type="button" role="menuitem" data-i="${i}" class="w-full min-h-[44px] rounded-xl border-2 bg-white px-3 py-1 text-left ${o.cls} ${o.cur ? 'ring-4 ring-blue-200' : ''}">
           <b>${esc(o.label)}</b>${o.cur ? ' <span class="text-sm">（目前）</span>' : ''}<span class="block text-sm text-slate-600">${esc(o.hint)}</span>

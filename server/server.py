@@ -20,8 +20,8 @@
   * 防跨站請求（CSRF）：寫入類請求要同一個來源（Origin / Sec-Fetch-Site）
   * 安全標頭：CSP、不能被嵌入其他網頁、nosniff、no-referrer…
   * 改密碼、發暫時密碼、刪除或停用帳號 → 那個人的其他登入全部登出
-  * 資料存在 server/data/db.json（只有自己讀得到；可以改放 NAS，見 server/storage.py）；每個寫入動作記在 audit.log（不記內容與密碼）
-  * 自動備份：啟動時、重置假資料前、還原備份前，先把 db.json 複製到 backups/（各留最近 30 份）；備份不了就不重置、不還原
+  * 資料存在 server/data/db.sqlite（SQLite，Python 內建；舊的 db.json 會自動轉過去；只有自己讀得到；可以改放 NAS，見 server/storage.py）；每個寫入動作記在 audit.log（不記內容與密碼）
+  * 自動備份：啟動時、重置假資料前、還原備份前，先把資料存一份 JSON 到 backups/（各留最近 30 份）；備份不了就不重置、不還原
   * 讀寫資料：找不到資料夾（NAS 沒連上）不啟動、不建空的；同一份資料只給一個伺服器寫；存不進去那次動作不算（見 server/storage.py）
 
 這是「在這台電腦上試用後端」的版本；正式上線請看 docs/security.md（HTTPS、資料庫、備份…）。
@@ -491,6 +491,7 @@ ENGINE = None
 EXPORTER = None
 TUNNEL = None
 PORT = 8090
+BIND, LAN = [], False  # 開在哪些位址（--bind）／所有網路（--lan）：給同事的網址用
 SESSIONS = Sessions()
 LIMITER = Limiter()
 
@@ -727,7 +728,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/records/search' and status == 200 and isinstance(out, dict) and query.get('archive') and EXPORTER and EXPORTER.state['on']:
             st = EXPORTER.snapshot()
             out = {**out, 'archiveFiles': {'folder': st['folder'], 'sep': os.sep, 'error': st['error'], 'pending': st['pending']}}
+        # 📒 登記表：電子檔存在哪（💽 存成檔案打開了才有）
+        if method == 'GET' and path.startswith('/registers/') and path.count('/') == 2 and status == 200 and isinstance(out, dict) and 'register' in out and EXPORTER and EXPORTER.state['on']:
+            st = EXPORTER.snapshot()
+            out = {**out, 'files': {'folder': st['folder'], 'sep': os.sep, 'error': st['error'], 'pending': st['pending']}}
         # 資料庫管理的總覽：加上資料放在哪、最近的備份（只有看得到總覽的人才有）
+        # 🔑 匯出暫時帳密：附上給同事的網址（發訊息時一起貼）
+        if path == '/users/temp-passwords' and status == 200 and isinstance(out, dict):
+            out = {**out, 'urls': office_urls()}
         if path == '/admin/stats' and status == 200 and isinstance(out, dict):
             out = {**out, 'server': STORE.info()}
         cookies = []
@@ -890,7 +898,19 @@ def storage_overview(out):
         'customBackups': LOC.custom_backups, 'canRelocate': can_relocate(), 'config': storage.shown(storage.CONFIG)}}
 
 
-BACKUP_REASONS = {'startup': '啟動時', 'before-reset': '重置前', 'before-restore': '還原前', 'before-move': '搬資料前', 'backup-folder': '換備份資料夾時'}
+def office_urls():
+    """給同事的網址：只開有線 → 有線的位址；開所有網路 → 這台的每個網址；只開本機 → 沒有"""
+    if BIND:
+        return [lan_info.url(h, PORT) for h in BIND]
+    if not LAN:
+        return []
+    try:
+        return [lan_info.url(r['ip'], PORT) for r in lan_info.addresses()]
+    except Exception:
+        return []
+
+
+BACKUP_REASONS = {'startup': '啟動時', 'before-reset': '重置前', 'before-restore': '還原前', 'before-move': '搬資料前', 'backup-folder': '換備份資料夾時', 'before-sqlite': '轉成 SQLite 前'}
 
 
 def list_backups():
@@ -1094,7 +1114,7 @@ def show_first_admin(admin):
 
 
 def main():
-    global STORE, ENGINE, EXPORTER, PORT, TUNNEL
+    global STORE, ENGINE, EXPORTER, PORT, TUNNEL, BIND, LAN
     args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and sys.argv[i - 1] not in VALUE_FLAGS]
     port = int(args[0]) if args else 8090
     PORT = port
@@ -1102,6 +1122,7 @@ def main():
     # --lan：所有網路（有線、Wi-Fi）；都沒有：只有這台電腦
     bind = [h.strip() for h in (_flag('--bind') or '').split(',') if h.strip()]
     hosts = ['127.0.0.1', *bind] if bind else ['0.0.0.0' if '--lan' in sys.argv else '127.0.0.1']
+    BIND, LAN = bind, '--lan' in sys.argv
     host = hosts[0] if not bind else 'bind'
     if LOC_ERROR:
         sys.exit(LOC_ERROR)

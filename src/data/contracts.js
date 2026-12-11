@@ -251,6 +251,7 @@
  * @property {() => Promise<Workflow[]>}                               workflows.list  GET  /api/workflows（含停用的）
  * @property {(def: Workflow, opts?: {announce?: {enabled: boolean, message?: string}}) => Promise<Workflow>} workflows.save POST /api/workflows（新增）／PUT /api/workflows/:id（修改）；需 workflow.manage；announce 時同時發布「新業務 / 業務異動」公告；viewers 只有 access.manage 能改
  * @property {(id: string, viewers: string[]) => Promise<Workflow>}    workflows.setViewers PUT /api/workflows/:id/viewers（🔐 資料權限：誰可以查看此業務的全部單據；需 access.manage）
+ * @property {(id: string, startBy: string[]) => Promise<Workflow>}    workflows.setStartBy PUT /api/workflows/:id/start-by（🔐 資料權限：誰可以申請；['everyone'] = 所有人；需 access.manage 或 workflow.manage）
  *
  * @property {Object} workflowTemplates                                📐 流程模板（流程的樣子：欄位、階段與步驟、歸檔、數量管控、庫存連動）；都需要 workflow.manage
  * @property {() => Promise<Object[]>}                                 workflowTemplates.list    GET  /api/workflow-templates（內建的在前，builtIn: true，不能改、不能刪）
@@ -344,6 +345,7 @@
  * @property {() => Promise<User[]>}                                   users.list    GET   /api/users
  * @property {(ids: string[]) => Promise<{count: number}>}            users.reorder PUT   /api/users/order（需 user.manage；組織圖拖曳改人員順序）
  * @property {(input: {name: string, account: string, password: string, role: Role, ext?: string}) => Promise<User>} users.create POST /api/users
+ * @property {(input: {ids: string[], tempDays?: number}) => Promise<{expiresAt: string, rows: Object[], skipped: Object[], urls?: string[]}>} users.reissueTemp POST /api/users/temp-passwords（還沒登入設定的人重新產生暫時密碼，一次最多 20 人）
  * @property {(id: string, patch: {name?: string, title?: string, ext?: string, unitId?: string, role?: Role, active?: boolean, password?: string}) => Promise<User>} users.update PATCH /api/users/:id
  * @property {(id: string) => Promise<{pending: number}>}             users.remove  DELETE /api/users/:id（不能刪自己、要留一位系統管理員；以前的單據保留姓名）
  *
@@ -384,7 +386,7 @@
 export const DATA_SOURCE_CONTRACT = {
   auth: ['login', 'logout', 'me', 'updateMe', 'forgotPassword', 'myAccess'],
   passwordResets: ['list', 'approve', 'reject'],
-  workflows: ['list', 'save', 'setViewers', 'remove', 'deleted', 'restore', 'purge'],
+  workflows: ['list', 'save', 'setViewers', 'setStartBy', 'remove', 'deleted', 'restore', 'purge'],
   workflowTemplates: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
   warehouses: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
   announcements: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
@@ -396,18 +398,19 @@ export const DATA_SOURCE_CONTRACT = {
   reports: ['available', 'get'],
   quota: ['check', 'items'],
   locations: ['list', 'save', 'remove', 'move'],
-  inventory: ['catalog', 'summary', 'movements', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
+  inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
   records: ['search', 'list', 'get', 'create', 'act', 'withdraw', 'remind', 'resubmit'],
   notifications: ['list', 'markRead'],
   realtime: ['subscribe'],
-  users: ['list', 'reorder', 'create', 'importMany', 'update', 'remove', 'deleted', 'restore', 'purge'],
+  users: ['list', 'reorder', 'create', 'importMany', 'reissueTemp', 'update', 'remove', 'deleted', 'restore', 'purge'],
   permissions: ['get', 'save'],
   grants: ['list', 'forUser', 'create', 'revoke'],
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
+  registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'removeRow', 'restoreRow'],
   system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],
 };
 

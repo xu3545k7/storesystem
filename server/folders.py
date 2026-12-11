@@ -5,6 +5,7 @@
   <資料夾>/申請紀錄/<年>/<申請日>/<單號_業務>.html                 每張申請單一個檔案，瀏覽器、Word 都打得開
   <資料夾>/電子歸檔/<歸檔處代碼_名稱>/<年>/<歸檔日>/<歸檔編號_單號>.html
   每個日期資料夾裡一份 清冊_<日期>.xlsx（當天的）；<資料夾>/歸檔清冊.xlsx 是全部電子歸檔
+  <資料夾>/登記表/<名稱>.xlsx                              📒 每個登記表一份 Excel（有人登記、改欄位就重寫；鍵是 g:<id>）
   <資料夾>/.wf-archive-files.json                        記錄已經寫了哪些、哪個版本（不要刪；刪了只會全部重寫一次）
   單據有修正就重寫那一份；單據刪掉了，檔案留著（歸檔不自動刪），只從清冊拿掉
   NAS 沒接上：先記著，每 5 分鐘再試；畫面上看得到還有幾份沒寫
@@ -157,7 +158,7 @@ def browse(path, extra=()):
     parent = os.path.dirname(real)
     return {'path': real, 'parent': parent if parent != real else '', 'dirs': dirs, 'truncated': len(dirs) >= MAX_DIRS,
             'writable': os.access(real, os.W_OK), 'kind': place_kind(real), 'freeBytes': free_bytes(real),
-            'roots': roots(extra), 'hasDb': os.path.exists(os.path.join(real, storage.DB_NAME))}
+            'roots': roots(extra), 'hasDb': any(os.path.exists(os.path.join(real, n)) for n in (storage.DB_NAME, storage.LEGACY_NAME))}
 
 
 def make_folder(path, name):
@@ -288,15 +289,19 @@ class Exporter:
                     rel = f['rel']
                     path = os.path.join(folder, *rel.split('/'))
                     os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
-                    storage.write_atomic(path, f['html'].encode('utf-8'), sync=False, mode=0o644)
-                    dirty.add(dir_of(rel))
+                    data = base64.b64decode(f['data']) if 'data' in f else f['html'].encode('utf-8')
+                    storage.write_atomic(path, data, sync=False, mode=0o644)
+                    ledger = not f['id'].startswith('g:')  # 登記表不是一天一份，不用每日清冊
+                    if ledger:
+                        dirty.add(dir_of(rel))
                     old = manifest.get(f['id'], {}).get('rel')
-                    if old and old != rel:
+                    if old and old != rel:  # 改名了：舊檔拿掉
                         try:
                             os.remove(os.path.join(folder, *old.split('/')))
                         except OSError:
                             pass
-                        dirty.add(dir_of(old))
+                        if ledger:
+                            dirty.add(dir_of(old))
                         moved.add(dir_of(old))
                     manifest[f['id']] = {'rel': rel, 'ver': f['ver']}
                     changed += 1
@@ -314,15 +319,17 @@ class Exporter:
             self._fail(f'寫不進 {folder}（{e.strerror or e}）。NAS 斷線、沒有權限，或磁碟滿了？')
             return
         gone = [i for i in manifest if keep is not None and i not in keep]
-        for i in gone:  # 單據刪掉了：檔案留著，清冊拿掉
-            dirty.add(dir_of(manifest.pop(i).get('rel', '')))
+        for i in gone:  # 單據、登記表刪掉了：檔案留著，清冊拿掉
+            rel = manifest.pop(i).get('rel', '')
+            if not i.startswith('g:'):
+                dirty.add(dir_of(rel))
         if gone:
             self._save_manifest(mpath, manifest, quiet=True)
         st['done'] = len(manifest)
         st['error'] = ''
         self.warned = ''
         # 每天的資料夾一份清冊：有變動的那幾天重做；少了（被刪掉、第一次）也補上
-        for d in {dir_of(v.get('rel', '')) for v in manifest.values()}:
+        for d in {dir_of(v.get('rel', '')) for k, v in manifest.items() if not k.startswith('g:')}:
             if d and not os.path.exists(os.path.join(folder, *d.split('/'), day_register(d))):
                 dirty.add(d)
         dirty.discard('')
@@ -355,7 +362,7 @@ class Exporter:
             self._prune(folder, d)
         if changed:
             st['lastAt'] = time.strftime('%Y-%m-%dT%H:%M:%S')
-            self.log(f'歸檔與申請紀錄檔案：寫了 {changed} 份到 {storage.shown(folder)}')
+            self.log(f'歸檔、申請紀錄與登記表檔案：寫了 {changed} 份到 {storage.shown(folder)}')
 
     @staticmethod
     def _prune(folder, rel_dir):

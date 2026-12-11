@@ -99,6 +99,9 @@ export function accessPicker(name, slots = [], { users, legend, hint = '', allow
     </fieldset>`;
 }
 
+/** 「誰可以申請」的說明：🔐 資料權限、⚙️ 流程設定共用（同一個設定） */
+export const START_BY_HINT = '預設是所有人。只開放給某些單位、職稱或人：取消「所有人」，再勾要開放的。系統管理員一律可以申請。（「🔐 資料權限」和「⚙️ 流程設定」改的是同一個設定）';
+
 /** 設定值 → 小標籤（列表顯示用） */
 export function slotChips(slots = [], names = {}, empty = '（沒有）') {
   if (!slots.length) return `<span class="text-slate-500">${esc(empty)}</span>`;

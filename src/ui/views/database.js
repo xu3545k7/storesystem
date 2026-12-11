@@ -17,7 +17,7 @@ const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const BTN = 'min-h-[48px] px-4 rounded-xl border-2 font-semibold';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
 
-const ACTIONS = { submit: '送出', notify: '通知', assign: '分派', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報問題', remind: '提醒確認', archive: '歸檔', amend: '修正', withdraw: '撤回' };
+const ACTIONS = { submit: '送出', notify: '通知', assign: '分派', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報問題', remind: '提醒確認', archive: '歸檔', register: '紀錄歸檔', amend: '修正', withdraw: '撤回' };
 
 /**
  * 資料表定義：欄位 [key, 標題, 顯示方式]
@@ -126,7 +126,7 @@ export const restoreFilePicker = (label = '⬆ 從備份檔還原', cls = '') =>
     ${label}<input type="file" accept="application/json,.json" class="sr-only" onchange="App.restoreBackup(this)">
   </label>`;
 
-export const RESTORE_FILES_HINT = '可以選：這裡下載的「行政管理備份_日期.json」，或舊電腦的 <code>server/data/db.json</code>、<code>server/data/backups/db-….json</code>（自動備份）。';
+export const RESTORE_FILES_HINT = '可以選：這裡下載的「行政管理備份_日期.json」，或舊電腦的 <code>server/data/backups/db-….json</code>（自動備份，最新的在最後）、舊版的 <code>server/data/db.json</code>。';
 
 /**
  * 💾 備份與還原：下載、從檔案還原、♻️ 伺服器上的自動備份直接還原

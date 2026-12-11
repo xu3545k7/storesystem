@@ -3,7 +3,7 @@
  *
  * src/data/local/ 的程式原本跑在瀏覽器，用 localStorage 存資料、sessionStorage 記登入者。
  * 在伺服器上：
- *   localStorage   → 記憶體裡的一張表；每次請求後把改過的鍵交給 Python 寫進資料檔（server/data/db.json）
+ *   localStorage   → 記憶體裡的一張表；每次請求後把改過的鍵交給 Python 寫進資料庫（server/data/db.sqlite）
  *   sessionStorage → 只記「這個請求是誰」：由 Python 依 HttpOnly cookie 查出登入者後傳進來
  */
 const store = new Map();

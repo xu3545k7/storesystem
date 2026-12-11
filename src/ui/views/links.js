@@ -22,7 +22,7 @@ export const VIEW_LABELS = {
   home: '🏠 首頁', apply: '📝 申請', history: '📋 歷史紀錄', archive: '🗄️ 歸檔查詢',
   settings: '⚙️ 流程設定', announcements: '📢 公告管理', inventory: '📦 庫存', database: '🗄️ 資料庫',
   account: '👤 我的帳號', assets: '🏷️ 財產', access: '👥 人員清單', 'data-access': '🔐 資料權限', units: '🏢 單位與上限', org: '🗺️ 組織圖', permissions: '🔑 功能權限', terms: '🔤 用詞設定', trash: '🗑 已刪除的資料', audit: '📜 操作紀錄', reports: '📊 報表',
-  'archive-setup': '🗄️ 歸檔設定', storage: '💽 存放位置', public: '🌐 公開網址', relations: '🔗 資料關聯',
+  'archive-setup': '🗄️ 歸檔設定', storage: '💽 存放位置', public: '🌐 公開網址', relations: '🔗 資料關聯', registers: '📒 登記表',
 };
 
 /** 跳到別頁後，上方的「回到原本畫面」列 */
@@ -48,6 +48,7 @@ export const PERM_DEST = {
   'asset.view': { view: 'assets' },
   'asset.manage': { view: 'assets' },
   'asset.category': { view: 'assets' },
+  'register.manage': { view: 'registers' },
   'announcement.manage': { view: 'announcements' },
   'workflow.manage': { view: 'settings' },
   'archive.manage': { view: 'archive-setup' },

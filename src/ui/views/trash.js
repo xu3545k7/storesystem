@@ -59,7 +59,7 @@ export function deletedSection({ kind, title, rows = [], note = () => '', hint =
 /** 種類 → 名稱（「🗑 已刪除的資料」頁用） */
 export const TRASH_KINDS = {
   workflow: '申請業務', workflowTemplate: '流程模板', warehouse: '倉庫', item: '品項', announcement: '公告',
-  archive: '歸檔目標', unit: '單位', user: '人員', asset: '財產', assetCategory: '財產類別',
+  archive: '歸檔目標', unit: '單位', user: '人員', asset: '財產', assetCategory: '財產類別', register: '登記表',
 };
 
 /**

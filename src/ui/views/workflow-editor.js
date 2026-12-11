@@ -7,6 +7,7 @@ import { orgPickRow } from './org-picker.js';
 import { addLink, jumpLink, setLink } from './links.js';
 import { deductTaskOf, DEDUCT_TYPES } from '../../domain/workflows.js';
 import { warehouseIdsOf } from '../../domain/warehouses.js';
+import { accessPicker, slotChips, START_BY_HINT } from './access-picker.js';
 
 /**
  * 目前編輯中的流程：是否有庫存連動（決定能不能選「倉庫管理人員」）、所選倉庫、
@@ -16,7 +17,8 @@ let editorCtx = { invEnabled: false, warehouse: null, caps: {}, deductTaskId: nu
 import { retentionLabel, kindOf, ARCHIVE_KINDS, DEFAULT_ARCHIVE_TARGET_ID, placesOf } from '../../domain/archives.js';
 import { isNew } from '../../domain/announcements.js';
 import { categoryOf } from '../../core/announcements.js';
-import { FIELD_TYPES, ITEM_TYPES } from '../../core/workflow-rules.js';
+import { FIELD_TYPES, ITEM_TYPES, FILL_TASK_TYPES, LINE_TYPES } from '../../core/workflow-rules.js';
+import { autoMap, sourceOptions } from '../../domain/registers.js';
 import { UI } from '../components.js';
 import { deletedSection } from './trash.js';
 
@@ -35,6 +37,7 @@ const who = (slots, names, sep = '、') => (slots || []).map((s) => slotLabel(s,
 /** 一個步驟的說明文字，例如「依序審核：陳美玲 堂長 → 張淑芬 主任」 */
 export function taskSummary(t, names = {}) {
   if (t.type === 'NOTIFY') return `通知：${who(t.targets, names)}`;
+  if (t.type === 'REGISTER') { const r = (editorCtx.registers || []).find((x) => x.id === t.register_id); return r ? `登記到「${r.icon || '📒'} ${r.name}」` : '登記到登記表'; }
   const modes = modesOf(t.type);
   const sep = t.mode === 'sequential' ? ' → ' : '、';
   return `${modes[t.mode]?.label || ''}：${who(t.assignees, names, sep)}`;
@@ -80,6 +83,7 @@ function archiveSummary(wf, archives, names) {
     retentionLabel(t.retention_years),
     wf.archive.include_rejected ? '駁回的也歸檔' : '',
     wf.archive.notify?.length ? `通知：${who(wf.archive.notify, names)}` : '',
+    wf.archive.register_id ? '📒 同時登記到登記表' : '',
   ].filter(Boolean).join('・');
   return `歸檔到「${t.name}」（${t.code}）${t.active ? '' : '〔目標已停用〕'}${extra ? `・${extra}` : ''}`;
 }
@@ -241,6 +245,15 @@ function fieldEditor(f, i, draft) {
         <input id="${id(key)}" type="number" inputmode="numeric" value="${esc(val ?? '')}" class="${INPUT}" oninput="App.wfSet('${p}.${key}', this.value)">
       </div>`;
     specific = `<div class="sm:col-span-2 grid grid-cols-3 gap-3">${num('min', '最小值', f.min)}${num('max', '最大值', f.max)}${num('default', '預設值', f.default)}</div>`;
+  } else if (LINE_TYPES.includes(f.type)) {
+    specific = `
+      <div>
+        <label for="${id('ph')}" class="block font-bold mb-1">提示文字（選填）</label>
+        <input id="${id('ph')}" value="${esc(f.placeholder || '')}" maxlength="50" class="${INPUT}" oninput="App.wfSet('${p}.placeholder', this.value)">
+      </div>
+      <p class="text-sm text-slate-600 self-end">${{ person: '👤 先帶入填的人自己的名字，可以改。', unit: '🏢 先帶入填的人的單位，也可以從清單選別的單位。', phone: '📞 可以加分機，例如 02-1234-5678 轉 12。', text: '一行，最多 100 字。' }[f.type]}</p>`;
+  } else if (['date', 'time', 'check'].includes(f.type)) {
+    specific = `<p class="sm:col-span-2 text-sm text-slate-600">${{ date: '📅 先帶入今天，可以改。', time: '🕒 用時間選擇器填，例如 14:30。', check: '☑️ 打勾＝是。設成必填＝一定要勾（例如「已確認數量無誤」）。' }[f.type]}</p>`;
   } else {
     specific = `
       <div>
@@ -273,6 +286,7 @@ function fieldEditor(f, i, draft) {
           </select>
         </div>
         ${specific}
+        ${fillAtPicker(f, i, draft)}
       </div>
       <div class="flex flex-wrap gap-x-4 mt-2">
         <label class="${CHECK}"><input type="checkbox" class="${CHECKBOX}" ${f.required ? 'checked' : ''} onchange="App.wfSet('${p}.required', this.checked)">必填</label>
@@ -280,6 +294,42 @@ function fieldEditor(f, i, draft) {
         <label class="${CHECK}"><input type="checkbox" class="${CHECKBOX}" ${(draft.summary_fields || []).includes(f.key) ? 'checked' : ''} onchange="App.wfToggle('summary_fields', '${esc(f.key)}', this.checked)">顯示在卡片摘要</label>
       </div>
     </li>`;
+}
+
+/** 流程裡可以填欄位的步驟（審核、處理、確認），依階段順序 */
+const fillTasks = (draft) => (draft.stages || []).flatMap((st, si) => st.tasks.map((t) => ({ ...t, si }))).filter((t) => FILL_TASK_TYPES.includes(t.type));
+
+/** 「什麼時候填」：申請時（申請人）或流程中某一步（經手的人按下去時填） */
+function fillAtPicker(f, i, draft) {
+  const tasks = fillTasks(draft);
+  const locked = [draft.inventory, draft.quota].some((c) => c?.enabled && [c.item_field, c.qty_field].includes(f.key));
+  if (locked) return '';
+  const cur = f.fill_at || '';
+  const lost = cur && !tasks.some((t) => t.id === cur);
+  return `
+    <div class="sm:col-span-2">
+      <label for="ff-${i}-fill" class="block font-bold mb-1">什麼時候填</label>
+      <select id="ff-${i}-fill" class="${INPUT}" onchange="App.wfSet('fields.${i}.fill_at', this.value, true)">
+        <option value="" ${cur ? '' : 'selected'}>📝 申請時（申請人填）</option>
+        ${tasks.map((t) => `<option value="${esc(t.id)}" ${cur === t.id ? 'selected' : ''}>🕒 途中：第 ${t.si + 1} 階段「${esc(t.label || STEP_TYPES[t.type].name)}」${STEP_TYPES[t.type].icon} 的人按下去時填</option>`).join('')}
+        ${lost ? `<option value="${esc(cur)}" selected>⚠ 原本的步驟不在了，請重新選</option>` : ''}
+      </select>
+      ${cur && !lost ? '<p class="text-sm text-slate-600 mt-1">申請人不會看到這一格；輪到那一步的人按「核准／完成／確認」時跳出來填。</p>' : ''}
+    </div>`;
+}
+
+/** 步驟設定裡：這一步要填的欄位，可以直接加（途中才填） */
+function stepFieldsBox(t, draft) {
+  if (!FILL_TASK_TYPES.includes(t.type) || !t.id) return '';
+  const mine = (draft.fields || []).map((f, i) => ({ f, i })).filter(({ f }) => f.fill_at === t.id);
+  const add = [['text', '🔤 一行文字'], ['textarea', '📝 多行文字'], ['date', '📅 日期'], ['time', '🕒 時間'], ['person', '👤 姓名'], ['stepper', '🔢 數字'], ['check', '☑️ 是／否'], ['select', '🔽 下拉選單']];
+  return `
+    <div class="mt-3 rounded-xl border-2 border-dashed border-slate-400 bg-white/70 p-2">
+      <p class="font-bold">✏️ 這一步要填的欄位${mine.length ? `（${mine.length}）` : '（選填）'}</p>
+      <p class="text-sm text-slate-600">輪到的人按下去時跳出來填，例如「處理結果」「完成日期」「經手人」。</p>
+      ${mine.length ? `<ul class="mt-1 flex flex-wrap gap-1.5">${mine.map(({ f, i }) => `<li><button type="button" onclick="App.wfOpenBlock('field', ${i})" class="min-h-[40px] px-3 rounded-xl border-2 border-slate-300 bg-white font-semibold hover:bg-slate-50">${esc(f.label || '（未命名）')}${f.required ? ' <span class="text-red-700">*</span>' : ''}<span class="text-sm font-normal text-slate-600">・${esc(FIELD_TYPES[f.type] || '')}</span></button></li>`).join('')}</ul>` : ''}
+      <div class="mt-1 flex flex-wrap gap-1">${add.map(([type, label]) => `<button type="button" onclick="App.wfAddStepField('${esc(t.id)}', '${type}')" class="min-h-[40px] px-2 rounded-lg border border-dashed border-blue-500 bg-white text-sm font-semibold text-blue-800 hover:bg-blue-50">＋ ${label}</button>`).join('')}</div>
+    </div>`;
 }
 
 /* ======================================================================
@@ -302,7 +352,11 @@ function taskEditor(t, si, ti, stage, users) {
   const type = STEP_TYPES[t.type];
   let body = '';
 
-  if (t.type === 'NOTIFY') {
+  if (t.type === 'REGISTER') {
+    body = `
+      <p class="mt-2 rounded-lg bg-white border-2 border-lime-500 px-3 py-2 text-lime-900">📒 流程走到這一步時，自動在登記表<b>登記一筆</b>（欄位從單據帶入），不用等到結案。例如「審核通過 → 先登記到鑰匙借用表」。</p>
+      ${registerPicker({ path: p, regId: t.register_id, map: t.register_map, draft: editorCtx.draft, optional: false })}`;
+  } else if (t.type === 'NOTIFY') {
     body = `
       <p class="font-bold mt-3 mb-1">要通知誰？</p>
       ${slotPicker({ path: `${p}.targets`, slots: t.targets || [], users, allowApplicant: true, allowUnitSupervisor: true, addLabel: '＋ 加入通知對象' })}
@@ -361,6 +415,7 @@ function taskEditor(t, si, ti, stage, users) {
         <input id="${id('label')}" value="${esc(t.label)}" maxlength="20" class="${INPUT}" oninput="App.wfSet('${p}.label', this.value)">
       </div>
       ${body}
+      ${stepFieldsBox(t, editorCtx.draft)}
     </div>`;
 }
 
@@ -386,7 +441,8 @@ const addTaskButtons = (onclick, prefix) => `
   <button type="button" onclick="${onclick('NOTIFY')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-sky-500 bg-white text-sky-900 font-bold hover:bg-sky-50">${prefix}📣 通知</button>
   <button type="button" onclick="${onclick('APPROVE')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-amber-500 bg-white text-amber-900 font-bold hover:bg-amber-50">${prefix}✅ 審核</button>
   <button type="button" onclick="${onclick('EXECUTE')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-blue-500 bg-white text-blue-900 font-bold hover:bg-blue-50">${prefix}🛠️ 處理</button>
-  <button type="button" onclick="${onclick('CONFIRM')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-teal-500 bg-white text-teal-900 font-bold hover:bg-teal-50">${prefix}👍 確認</button>`;
+  <button type="button" onclick="${onclick('CONFIRM')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-teal-500 bg-white text-teal-900 font-bold hover:bg-teal-50">${prefix}👍 確認</button>
+  <button type="button" onclick="${onclick('REGISTER')}" class="min-h-[48px] px-3 rounded-xl border-2 border-dashed border-lime-600 bg-white text-lime-900 font-bold hover:bg-lime-50">${prefix}📒 紀錄歸檔</button>`;
 
 function stageEditor(stage, si, draft, users) {
   const parallel = stage.tasks.length > 1;
@@ -564,7 +620,62 @@ function archiveEditor(draft, users, archives) {
       <label class="${CHECK} mt-1"><input type="checkbox" class="${CHECKBOX}" ${a.include_rejected ? 'checked' : ''} onchange="App.wfSet('archive.include_rejected', this.checked)">被駁回的單據也要歸檔</label>
       <p class="font-bold mt-2 mb-1">歸檔時通知（選填，例如檔案保管人）</p>
       ${slotPicker({ path: 'archive.notify', slots: a.notify || [], users, allowApplicant: true, allowUnitSupervisor: true, addLabel: '＋ 加入歸檔通知對象' })}
+      ${registerArchive(draft)}
     </li>`;
+}
+
+/**
+ * 📒 同時登記到登記表（也是一種歸檔）：選一個登記表，每個欄位從單據的哪裡帶入
+ *   沒選的欄位照名稱自動對應（例如登記表的「申請人」→ 單據的申請人）
+ */
+function registerArchive(draft) {
+  const a = draft.archive;
+  return `
+    <div class="mt-3 rounded-xl border-2 border-green-300 bg-white/70 p-2 space-y-2">
+      ${registerPicker({ path: 'archive', regId: a.register_id, map: a.register_map, draft, optional: true })}
+    </div>`;
+}
+
+/**
+ * 選登記表＋每個欄位從單據的哪裡帶入（歸檔時、流程中的 📒 紀錄歸檔步驟共用）
+ * @param {{ path: string, regId: string, map: object, draft: object, optional: boolean }} o path：'archive' 或 'stages.0.tasks.1'
+ */
+function registerPicker({ path, regId, map: rawMap, draft, optional }) {
+  const regs = (editorCtx.registers || []).filter((r) => r.active || r.id === regId);
+  const reg = regs.find((r) => r.id === regId) || null;
+  const caps = editorCtx.caps;
+  const links = `${caps.addRegister ? addLink('新增登記表', `App.wfNewRegister('${path}')`) : ''}${reg && caps.registers ? jumpLink('看登記表', `App.regJump('${esc(reg.id)}')`) : ''}`;
+  if (optional && !regs.length && !caps.addRegister) return '';
+  const auto = reg ? autoMap(reg, draft.fields || []) : {};
+  const opts = sourceOptions(draft.fields || []);
+  const map = rawMap || {};
+  const sel = `wf-register-${path.replace(/\./g, '-')}`;
+  const labelOf = (v) => opts.find((o) => o.v === v)?.label || '';
+  const row = (f) => {
+    const cur = map[f.key] ?? '';
+    return `<tr class="border-t border-green-200">
+      <th scope="row" class="py-1 pr-2 text-left font-semibold whitespace-nowrap">${esc(f.label)}${f.required ? '<span class="text-red-700">＊</span>' : ''}</th>
+      <td class="py-1"><select aria-label="「${esc(f.label)}」從哪裡帶入" onchange="App.wfRegMap('${path}', '${esc(f.key)}', this.value)" class="w-full min-h-[44px] rounded-xl border-2 border-slate-400 px-2 bg-white">
+        <option value="" ${cur === '' ? 'selected' : ''}>${auto[f.key] ? `自動：${esc(labelOf(auto[f.key]))}` : '（不帶入，之後人工補）'}</option>
+        ${auto[f.key] ? `<option value="-" ${cur === '-' ? 'selected' : ''}>（不帶入，之後人工補）</option>` : ''}
+        ${opts.map((o) => `<option value="${esc(o.v)}" ${cur === o.v ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+      </select></td></tr>`;
+  };
+  const missing = reg ? reg.fields.filter((f) => f.required && f.type !== 'check' && !(map[f.key] && map[f.key] !== '-') && !(map[f.key] !== '-' && auto[f.key])) : [];
+  return `
+      <label for="${sel}" class="block font-bold mt-2">${optional ? '📒 同時登記到登記表（選填）' : '登記到哪個登記表'}</label>
+      <div class="flex flex-wrap gap-2">
+        <select id="${sel}" ${path === 'archive' ? 'data-wf-register' : ''} class="${INPUT} flex-1 min-w-[220px]" onchange="App.wfSet('${path}.register_id', this.value, true)">
+          <option value="" ${reg ? '' : 'selected'}>${optional ? '不登記' : '請選擇登記表…'}</option>
+          ${regs.map((r) => `<option value="${esc(r.id)}" ${r.id === regId ? 'selected' : ''}>${esc(r.icon || '📒')} ${esc(r.name)}（${r.fields.length} 個欄位）${r.active ? '' : '〔已停用〕'}</option>`).join('')}
+        </select>
+        ${links}
+      </div>
+      ${reg ? `
+        <p class="text-sm text-slate-700">${optional ? '結案歸檔時' : '走到這一步時'}自動在「${esc(reg.name)}」登記一筆。每個欄位從哪裡帶入：</p>
+        <table class="w-full"><tbody>${reg.fields.map(row).join('')}</tbody></table>
+        ${missing.length ? `<p class="text-sm font-semibold text-amber-800">⚠ 必填的「${esc(missing.map((f) => f.label).join('、'))}」沒有帶入：會先登記，標「待補」讓人補上。</p>` : ''}`
+        : `<p class="text-sm text-slate-600">${optional ? '例如「鑰匙借用」申請結案後，自動記到「🔑 鑰匙借用登記」。' : '先選登記表，再設定每個欄位從哪裡帶入。'}</p>`}`;
 }
 
 /** 儲存時一併發布公告 */
@@ -589,9 +700,9 @@ const newPersonHint = () => (editorCtx.caps.addUser
  * @param {object} p
  * @param {object} [p.caps] 能用哪些連結：addWarehouse、editAccess、addArchive、addUser、editUnits
  */
-export function workflowEditorView({ draft, users, errors = [], archives = [], categories = [], warehouses = [], caps = {}, org = null, announce = { enabled: false, message: '' }, tplOpen = false }) {
+export function workflowEditorView({ draft, users, errors = [], archives = [], registers = [], categories = [], warehouses = [], caps = {}, org = null, announce = { enabled: false, message: '' }, tplOpen = false }) {
   const isNewFlow = !draft.id;
-  setEditorCtx({ draft, warehouses, caps, org });
+  setEditorCtx({ draft, warehouses, caps, org, registers });
   return `
     <div id="wf-editor" data-mode="detail">
       ${editorHead(draft, 'detail', tplOpen)}
@@ -683,19 +794,25 @@ function basicSection(draft, users, categories = []) {
             </div>
           </div>
         </div>
-        <div class="mt-3">
-          <p class="font-bold">誰可以發起？</p>
-          <label class="${CHECK}"><input type="checkbox" class="${CHECKBOX}" ${everyone ? 'checked' : ''} onchange="App.wfStartEveryone(this.checked)">所有人都可以發起</label>
-          ${everyone ? '' : slotPicker({ path: 'start_by', slots: draft.start_by || [], users, addLabel: '＋ 加入可發起的人員或職稱' })}
-          <p class="text-sm text-slate-600 mt-1">系統管理員一律可以發起。</p>
+        <!-- 誰可以申請：跟 🔐 資料權限同一個勾選器、同一個設定；勾了就記到草稿（App.wfStartSync） -->
+        <details class="group mt-3 rounded-xl border-2 border-slate-200 p-3" ${everyone ? '' : 'open'}>
+          <summary class="cursor-pointer min-h-[44px] flex flex-wrap items-center gap-2">
+            <span class="font-bold">📝 誰可以申請：</span>
+            <span id="wf-start-chips">${slotChips(draft.start_by || [], { ...namesOf(users), ...orgNames(editorCtx.org) }, '（只有系統管理員）')}</span>
+            <span class="ml-auto text-sm font-semibold text-blue-800 group-open:hidden" aria-hidden="true">設定 ▾</span>
+            <span class="ml-auto text-sm font-semibold text-blue-800 hidden group-open:inline" aria-hidden="true">收起 ▴</span>
+          </summary>
+          <div class="mt-2" onchange="App.wfStartSync()">
+            ${accessPicker('wf-start', draft.start_by || [], { users, org: editorCtx.org, legend: '📝 誰可以申請', hint: START_BY_HINT, allowEveryone: true })}
+          </div>
           ${newPersonHint()}
-        </div>
+        </details>
       </section>`;
 }
 
-function setEditorCtx({ draft, warehouses = [], caps = {}, org = null }) {
+function setEditorCtx({ draft, warehouses = [], caps = {}, org = null, registers = [] }) {
   editorCtx = {
-    org,
+    org, registers, draft,
     invEnabled: !!draft.inventory?.enabled, caps, direction: draft.inventory?.direction === 'in' ? 'in' : 'out',
     // 庫存連動勾的倉庫（可以好幾個，依勾的順序）；warehouse = 第一個（只有一個時的說明用）
     whs: warehouseIdsOf(draft.inventory).map((id) => warehouses.find((w) => w.id === id)).filter(Boolean),
@@ -733,8 +850,8 @@ function editorHead(draft, mode, tplOpen = false) {
 /* ======================================================================
  * 🧩 方塊模式（top-down）：先把流程拉出大概，再點每個方塊設定細節
  * ====================================================================== */
-const PALETTE_TASKS = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM'];
-const PALETTE_FIELDS = [['select', '🔽 下拉選單'], ['itemlist', '🧺 品項清單'], ['stepper', '🔢 數字'], ['textarea', '📝 文字']];
+const PALETTE_TASKS = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER'];
+const PALETTE_FIELDS = [['text', '🔤 一行文字'], ['textarea', '📝 多行文字'], ['date', '📅 日期'], ['time', '🕒 時間'], ['person', '👤 姓名'], ['unit', '🏢 單位'], ['phone', '📞 電話'], ['stepper', '🔢 數字'], ['check', '☑️ 是／否'], ['select', '🔽 下拉選單'], ['itemlist', '🧺 品項清單']];
 
 /** 每個方塊還缺什麼（顯示 ⚠；完整檢查仍以 validateWorkflow 為準） */
 export function blockIssues(draft) {
@@ -743,8 +860,10 @@ export function blockIssues(draft) {
   if (!draft.id && !/^[A-Z]{2,4}$/.test(String(draft.prefix || ''))) out.basic.push('還沒有單號前綴');
   if (!(draft.start_by || []).length) out.basic.push('還沒設定誰可以申請');
   const autoField = draft.inventory?.enabled ? draft.inventory.item_field : '';
+  const taskIds = new Set((draft.stages || []).flatMap((st) => st.tasks.map((t) => t.id)));
   (draft.fields || []).forEach((f, i) => {
     const list = [];
+    if (f.fill_at && !taskIds.has(f.fill_at)) list.push('要在哪一步填？那一步不在了');
     if (!String(f.label || '').trim()) list.push('還沒有名稱');
     if (ITEM_TYPES.includes(f.type) && f.key !== autoField && !(f.options || []).length) list.push('還沒有選項');
     if (list.length) out.fields[i] = list;
@@ -753,7 +872,8 @@ export function blockIssues(draft) {
     const list = [];
     if (!String(t.label || '').trim()) list.push('還沒有名稱');
     if (t.type === 'NOTIFY' && !(t.targets || []).length) list.push('還沒設定通知誰');
-    if (t.type !== 'NOTIFY' && !(t.assignees || []).length) list.push(`還沒設定${{ APPROVE: '誰審核', CONFIRM: '誰確認' }[t.type] || '誰處理'}`);
+    if (t.type === 'REGISTER' && !t.register_id) list.push('還沒選登記到哪個登記表');
+    if (!['NOTIFY', 'REGISTER'].includes(t.type) && !(t.assignees || []).length) list.push(`還沒設定${{ APPROVE: '誰審核', CONFIRM: '誰確認' }[t.type] || '誰處理'}`);
     if (list.length) out.tasks[`${si}.${ti}`] = list;
   }));
   if (!draft.archive?.target_id) out.archive.push('還沒選歸檔到哪裡');
@@ -789,8 +909,8 @@ const optionTile = ({ kind, title, on, text, issues = [] }) => `
  * @param {object} p sel：選好的方塊（{ tasks: 步驟代碼[], fields: 欄位代碼[] }，可以是 null）
  *   不用切換模式：框選、Shift／⌘ 點、手機按住不動再放開就會選；有選的時候點方塊＝加選／取消
  */
-export function workflowCanvasView({ draft, users, errors = [], archives = [], warehouses = [], caps = {}, org = null, announce = { enabled: false }, tplOpen = false, sel = null }) {
-  setEditorCtx({ draft, warehouses, caps, org });
+export function workflowCanvasView({ draft, users, errors = [], archives = [], registers = [], warehouses = [], caps = {}, org = null, announce = { enabled: false }, tplOpen = false, sel = null }) {
+  setEditorCtx({ draft, warehouses, caps, org, registers });
   const names = { ...namesOf(users), ...orgNames(org) };
   const iss = blockIssues(draft);
   const total = iss.basic.length + Object.keys(iss.fields).length + Object.keys(iss.tasks).length + iss.archive.length + iss.quota.length + iss.inventory.length;
@@ -873,7 +993,7 @@ export function workflowCanvasView({ draft, users, errors = [], archives = [], w
             <button type="button" onclick="App.wfBlockClick(event, 'field', ${i}, null, '${esc(f.key)}')" ${hasSel ? `aria-pressed="${picked('field', f.key)}"` : ''} class="relative h-full ${blockCls(iss.fields[i])} min-w-[140px] ${selCls(picked('field', f.key))}">
               ${tick(picked('field', f.key))}
               <span class="block font-bold pr-6">${esc(f.label || '（未命名）')}${f.required ? ' <span class="text-red-700">*</span>' : ''}</span>
-              <span class="block text-sm text-slate-600 ${picked('field', f.key) ? 'pr-6' : ''}">${esc(FIELD_TYPES[f.type] || '')}${ITEM_TYPES.includes(f.type) && f.key === (draft.inventory?.enabled ? draft.inventory.item_field : '') ? '・選項來自倉庫' : ''}</span>
+              <span class="block text-sm text-slate-600 ${picked('field', f.key) ? 'pr-6' : ''}">${esc(FIELD_TYPES[f.type] || '')}${ITEM_TYPES.includes(f.type) && f.key === (draft.inventory?.enabled ? draft.inventory.item_field : '') ? '・選項來自倉庫' : ''}${f.fill_at ? `<span class="block font-semibold text-slate-700">🕒 途中填：${esc(fillTasks(draft).find((t) => t.id === f.fill_at)?.label || '?')}</span>` : ''}</span>
               ${warn(iss.fields[i])}
             </button>${trash(`App.wfDeleteBlock('field', ${i})`, `欄位「${f.label || '未命名'}」`)}</div>`).join('') || '<p class="p-2 text-slate-500">把上面的欄位拖進來</p>'}
         </div>
@@ -912,6 +1032,7 @@ export function workflowCanvasView({ draft, users, errors = [], archives = [], w
             <button type="button" data-flow-node onclick="App.wfOpenBlock('archive')" class="w-full md:w-48 ${blockCls(iss.archive.length)} ${STEP_TYPES.ARCHIVE.chip}">
               <span class="block font-bold">🗄️ 歸檔</span>
               <span class="block text-sm">${target ? esc(target.name) : ''}</span>
+              ${(() => { const r = (editorCtx.registers || []).find((x) => x.id === draft.archive?.register_id); return r ? `<span class="block text-sm font-semibold">＋ ${esc(r.icon || '📒')} ${esc(r.name)}</span>` : ''; })()}
               ${warn(iss.archive)}
             </button>`)}
         </div>
@@ -944,8 +1065,8 @@ export function workflowCanvasView({ draft, users, errors = [], archives = [], w
 }
 
 /** 方塊點開後的設定內容（共用詳細模式的表單） */
-export function canvasBlockBody(block, { draft, users, archives = [], warehouses = [], caps = {}, org = null, categories = [], announce = { enabled: false } }) {
-  setEditorCtx({ draft, warehouses, caps, org });
+export function canvasBlockBody(block, { draft, users, archives = [], registers = [], warehouses = [], caps = {}, org = null, categories = [], announce = { enabled: false } }) {
+  setEditorCtx({ draft, warehouses, caps, org, registers });
   const { kind, a, b } = block;
   if (kind === 'basic') return basicSection(draft, users, categories);
   if (kind === 'field') return draft.fields[a] ? `<ol>${fieldEditor(draft.fields[a], a, draft)}</ol>` : '';

@@ -12,12 +12,16 @@ export function defaultField(type = 'textarea') {
   if (type === 'select') return { ...base, options: ['選項一', '選項二'] };
   if (type === 'itemlist') return { ...base, options: ['選項一', '選項二'], max: 99 };
   if (type === 'stepper') return { ...base, min: 1, max: 99, default: 1 };
+  if (['text', 'person', 'unit', 'phone'].includes(type)) return { ...base, placeholder: '' };
+  if (['date', 'time'].includes(type)) return base;
+  if (type === 'check') return { ...base, required: false };
   return { ...base, maxLength: 500, placeholder: '' };
 }
 
 export function defaultTask(type) {
   const id = newId('t');
   if (type === 'NOTIFY') return { id, type, label: '通知', targets: [] };
+  if (type === 'REGISTER') return { id, type, label: '紀錄歸檔', register_id: '', register_map: {} };
   if (type === 'APPROVE') return { id, type, label: '審核', assignees: [], mode: 'sequential', notify_assignee: true };
   // 確認：最常見的是「申請人確認已領到／已修好」，所以預設由申請人確認
   if (type === 'CONFIRM') return { id, type, label: '確認', assignees: ['applicant'], mode: 'any', action_text: '確認沒問題', problem_notify: [], notify_assignee: true };
@@ -55,6 +59,7 @@ export function toDraft(wf) {
   d.fields.forEach((f) => { delete f.auto_options; });
   d.stages.forEach((s) => s.tasks.forEach((t) => {
     if (t.type === 'NOTIFY') t.targets ||= [];
+    else if (t.type === 'REGISTER') t.register_map ||= {};
     else t.assignees ||= [];
     if (t.type === 'CONFIRM') t.problem_notify ||= [];
   }));
@@ -80,6 +85,8 @@ export function dropDanglingRefs(d) {
   const keys = new Set((d.fields || []).map((f) => f.key));
   const ids = new Set((d.stages || []).flatMap((s) => s.tasks.map((t) => t.id)));
   d.summary_fields = (d.summary_fields || []).filter((k) => keys.has(k));
+  // 途中才填的欄位：那一步刪掉了 → 改回申請時填
+  (d.fields || []).forEach((f) => { if (f.fill_at && !ids.has(f.fill_at)) delete f.fill_at; });
   if (d.quota) ['item_field', 'qty_field', 'reason_field'].forEach((k) => { if (d.quota[k] && !keys.has(d.quota[k])) d.quota[k] = ''; });
   if (d.inventory) {
     ['item_field', 'qty_field'].forEach((k) => { if (d.inventory[k] && !keys.has(d.inventory[k])) d.inventory[k] = ''; });

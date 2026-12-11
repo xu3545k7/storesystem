@@ -6,6 +6,9 @@
  *   - 看得到什麼由後端決定（report.view 全部；不然只有看得到的倉庫、自己管的單位、看得到全部單據的業務）
  */
 import { esc } from '../../shared/html.js';
+import { fold } from '../../shared/search.js';
+import { typeIcon } from './item-types.js';
+import { GROUP_FROM, shouldGroup, groupBy, itemCategory } from '../../domain/item-groups.js';
 
 const INPUT = 'min-h-[44px] rounded-xl border-2 border-slate-400 px-3 bg-white';
 export const REPORT_PERIODS = [
@@ -62,9 +65,9 @@ export function reportSheets(data, f) {
   if (data?.stock) {
     sheets.push({
       name: '庫存概況', title: `庫存概況（${new Date().toLocaleDateString('zh-TW')}）`,
-      headers: ['品項', '倉庫', '狀態', '剩餘可領', '帳上', '已申請未領', '補貨中', '最低庫存', '近90天用量', '每月約用', '預估還能用(天)', '最後進貨', '單位(量詞)'],
-      widths: ['6cm', '3.5cm', '3cm', '2cm', '2cm', '2.4cm', '2cm', '2cm', '2.4cm', '2cm', '3cm', '2.6cm', '2cm'],
-      rows: data.stock.rows.map((s) => [s.name, s.warehouseName, STATUS_TAG[s.status][1], s.available, s.stock, s.reserved, s.onOrder || 0, s.safety, s.out90, s.perMonth, s.daysLeft ?? '', s.lastIn, s.unit]),
+      headers: ['品項', '倉庫', '分類', '狀態', '剩餘可領', '帳上', '已申請未領', '補貨中', '最低庫存', '近90天用量', '每月約用', '預估還能用(天)', '最後進貨', '單位(量詞)'],
+      widths: ['6cm', '3.5cm', '3cm', '3cm', '2cm', '2cm', '2.4cm', '2cm', '2cm', '2.4cm', '2cm', '3cm', '2.6cm', '2cm'],
+      rows: data.stock.rows.map((s) => [s.name, s.warehouseName, itemCategory(s), STATUS_TAG[s.status][1], s.available, s.stock, s.reserved, s.onOrder || 0, s.safety, s.out90, s.perMonth, s.daysLeft ?? '', s.lastIn, s.unit]),
     });
   }
   if (data?.records) {
@@ -133,7 +136,7 @@ function stockHtml(s, { canRestock = false } = {}) {
           <th class="px-3 py-2">品項</th><th class="px-3 py-2">狀態</th><th class="px-3 py-2 text-right">剩餘可領</th><th class="px-3 py-2 text-right">最低庫存</th>
           <th class="px-3 py-2 text-right">近 90 天用量</th><th class="px-3 py-2 text-right">每月約用</th><th class="px-3 py-2">預估還能用</th><th class="px-3 py-2">最後進貨</th></tr></thead>
         <tbody>${s.rows.map((r) => `<tr class="border-t border-slate-200">
-          <td class="px-3 py-2"><b>${esc(r.name)}</b><span class="block text-sm text-slate-600">${esc(r.warehouseName)}</span></td>
+          <td class="px-3 py-2"><b>${esc(r.name)}</b><span class="block text-sm text-slate-600">${esc(r.warehouseName)}・📂 ${esc(itemCategory(r))}</span></td>
           <td class="px-3 py-2">${tag(r.status)}</td>
           <td class="px-3 py-2 text-right whitespace-nowrap"><b>${num(r.available)}</b> ${esc(r.unit)}${r.reserved ? `<span class="block text-xs text-slate-500">帳上 ${num(r.stock)}、已申請 ${num(r.reserved)}</span>` : ''}${r.onOrder ? `<span class="block text-xs font-semibold text-blue-900">🛒 補貨中 ${num(r.onOrder)}</span>` : ''}</td>
           <td class="px-3 py-2 text-right">${r.safety ? num(r.safety) : '—'}</td>
@@ -217,11 +220,12 @@ export function reportsView({ data, f, canExport = false, canRestock = false }) 
  *   flows：可以用的補貨業務（連到這個倉庫、自己可以發起）；canDirect：可以直接登記進貨（倉庫管理人員）
  */
 export function restockModal({ wh, rows, flows, canDirect = false, canSetup = false, showAll = false }) {
+  const catOf = (r) => itemCategory(r);
   const need = rows.filter((r) => r.status !== 'ok');
   const list = showAll ? rows : need;
   const tag = (k) => `<span class="whitespace-nowrap rounded-full border px-2 text-sm font-semibold ${STATUS_TAG[k][0]}">${STATUS_TAG[k][1]}</span>`;
   const row = (r) => `
-    <li data-rs-row data-item="${esc(r.name)}" class="flex flex-wrap items-center gap-2 py-2 border-t border-slate-200">
+    <li data-rs-row data-item="${esc(r.name)}" data-pick="${esc(fold(`${r.name} ${catOf(r)}`))}" class="flex flex-wrap items-center gap-2 py-2 border-t border-slate-200 first:border-t-0">
       <label class="flex items-center gap-2 flex-1 min-w-[200px] cursor-pointer">
         <input type="checkbox" data-rs-on class="w-6 h-6 shrink-0" ${r.suggest > 0 && r.status !== 'ok' && (r.safety > 0 || r.perMonth > 0) ? 'checked' : ''} onchange="App.restockCount()">
         <span class="min-w-0"><b>${esc(r.name)}</b> ${tag(r.status)}
@@ -251,7 +255,22 @@ export function restockModal({ wh, rows, flows, canDirect = false, canSetup = fa
           <span class="font-semibold">${need.length ? `${need.length} 樣偏低或沒有了` : '目前沒有偏低的品項'}</span>
           <label class="inline-flex items-center gap-2"><input type="checkbox" class="w-5 h-5" ${showAll ? 'checked' : ''} onchange="App.restockShowAll(this.checked)"> 也列出充足的品項</label>
         </div>
-        ${list.length ? `<ul class="mt-2">${list.map(row).join('')}</ul>` : '<p class="mt-3 rounded-xl border-2 border-dashed border-slate-300 p-6 text-center text-slate-600">沒有要補的。</p>'}
+        ${list.length >= GROUP_FROM ? `<input type="search" id="rs-find" oninput="App.restockFind(this.value)" placeholder="🔍 打字找品項（共 ${list.length} 項）" aria-label="找品項"
+          class="mt-2 w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 text-lg bg-white">
+          <p id="rs-none" class="hidden mt-2 rounded-xl bg-slate-100 p-3 text-slate-700">找不到符合的品項，換個字試試。</p>` : ''}
+        ${!list.length ? '<p class="mt-3 rounded-xl border-2 border-dashed border-slate-300 p-6 text-center text-slate-600">沒有要補的。</p>'
+          : shouldGroup(list, catOf) ? groupBy(list, catOf).map((g, gi) => `
+          <section data-rs-group class="mt-3 rounded-2xl border-2 border-slate-200">
+            <div class="flex items-center gap-2 rounded-t-2xl bg-slate-100 px-3 py-1">
+              <label class="flex flex-1 min-w-0 items-center gap-2 min-h-[48px] cursor-pointer font-extrabold text-lg">
+                <input type="checkbox" data-rs-gall class="w-6 h-6 shrink-0" onchange="App.restockGroup(this)" aria-label="${esc(g.name)} 整組勾選">
+                <span class="min-w-0 break-words inline-flex items-center gap-1">${typeIcon(g.name, wh.id, canDirect)} ${esc(g.name)}</span>
+                <span data-rs-gn class="shrink-0 text-base font-normal text-slate-600"></span>
+              </label>
+              <button type="button" aria-expanded="true" aria-controls="rs-g${gi}" onclick="App.restockFold(this)" class="shrink-0 min-h-[44px] px-2 rounded-lg text-sm font-semibold text-blue-800 hover:bg-white">收起 ▴</button>
+            </div>
+            <ul id="rs-g${gi}" class="px-3">${g.list.map(row).join('')}</ul>
+          </section>`).join('') : `<ul class="mt-2">${list.map(row).join('')}</ul>`}
       </div>
       <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex flex-wrap gap-2">
         ${flowBtn}

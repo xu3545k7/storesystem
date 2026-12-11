@@ -33,7 +33,7 @@ export function validateItem(input = {}, { others = [], existing = null, terms =
   else if (image.length > MAX_IMAGE_CHARS) errors.push('圖片太大，請換一張較小的照片');
   return {
     ok: errors.length === 0,
-    value: { ...(existing ? { id: existing.id } : {}), name, unit, safety_stock: safety, note: str(input.note).slice(0, 60), image, active: input.active !== false },
+    value: { ...(existing ? { id: existing.id } : {}), name, unit, safety_stock: safety, note: str(input.note).slice(0, 60), category: str(input.category).slice(0, 10), image, active: input.active !== false },
     errors,
   };
 }

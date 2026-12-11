@@ -11,14 +11,32 @@ import { DEDUCT_TYPES } from '../domain/workflows.js';
 import { toMultiItem } from '../domain/item-lines.js';
 
 export const FIELD_TYPES = {
-  select: '下拉選單',
+  text: '一行文字',
+  textarea: '多行文字',
+  date: '日期',
+  time: '時間',
+  person: '姓名（可以從人員選）',
+  unit: '單位',
+  phone: '電話',
   stepper: '數字（加減器）',
-  textarea: '文字',
+  check: '是／否（打勾）',
+  select: '下拉選單',
   itemlist: '品項清單（一張單可以選好幾樣，各填數量）',
 };
+/** 會在途中某一步填的欄位：可以掛在這幾種步驟（審核、處理、確認的人按下去時一起填） */
+export const FILL_TASK_TYPES = ['APPROVE', 'EXECUTE', 'CONFIRM'];
+/** 一行文字類的欄位（姓名、單位、電話也是一行） */
+export const LINE_TYPES = ['text', 'person', 'unit', 'phone'];
 /** 可以當「品項」欄位的類型（itemlist：一張單好幾樣，數量在每一行裡，不用另外的數量欄位） */
 /** 可以當「品項」的欄位類型（下拉選單＝一張一樣；品項清單＝一張好幾樣） */
 export const ITEM_TYPES = ['select', 'itemlist'];
+
+/** 登記表欄位 → 單據的哪個資料（見 domain/registers.js） */
+const cleanRegisterMap = (raw) => {
+  const map = {};
+  Object.entries(raw && typeof raw === 'object' ? raw : {}).slice(0, 40).forEach(([k, v]) => { const key = str(k).slice(0, 20); if (key) map[key] = str(v).slice(0, 40); });
+  return map;
+};
 
 const LIMITS = { fields: 20, stages: 15, tasksPerStage: 6, slots: 20, options: 50, warehouses: 20 };
 const str = (v) => String(v ?? '').trim();
@@ -65,7 +83,7 @@ export function cleanSlots(slots, { userIds, unitIds = null, rankIds = null, all
  * @param {string[]|null} ctx.warehouseIds 可選的倉庫 id（null = 不檢查，例如前端還沒載入）
  * @returns {{ ok: boolean, value: object, errors: string[] }}
  */
-export function validateWorkflow(input = {}, { others = [], userIds = [], existing = null, archiveTargetIds = [], warehouseIds = null, unitIds = null, rankIds = null } = {}) {
+export function validateWorkflow(input = {}, { others = [], userIds = [], existing = null, archiveTargetIds = [], warehouseIds = null, unitIds = null, rankIds = null, registerIds = null } = {}) {
   const errors = [];
   // 領用一律「一張單可以領好幾樣」：品項欄位還是下拉選單（舊的一張一樣）就改成品項清單，數量併進去
   if (Array.isArray(input?.fields)) { input = JSON.parse(JSON.stringify(input)); toMultiItem(input); }
@@ -142,7 +160,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
       const maxLength = int(f.maxLength, 500);
       if (maxLength < 1 || maxLength > 2000) errors.push(`${n}「${label}」：字數上限需介於 1–2000`);
       Object.assign(out, { maxLength, placeholder: str(f.placeholder).slice(0, 50) });
+    } else if (LINE_TYPES.includes(type)) {
+      const placeholder = str(f.placeholder).slice(0, 50);
+      if (placeholder) out.placeholder = placeholder;
     }
+    // 途中才填（某一步的人按下去時填）：之後確認是不是審核／處理／確認步驟
+    const fillAt = str(f.fill_at);
+    if (fillAt) out.fill_at = fillAt;
     return out;
   });
 
@@ -163,6 +187,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     if (!ID_RE.test(id) || taskIds.has(id) || id === QUOTA_TASK_ID) errors.push(`${n}：內部代碼無效或重複`);
     taskIds.add(id);
 
+    if (t.type === 'REGISTER') {
+      // 📒 紀錄歸檔：流程走到這一步時，自動在登記表登記一筆（欄位從單據帶入）
+      const registerId = str(t.register_id);
+      if (!registerId) errors.push(`${n}：請選擇要登記到哪個登記表`);
+      else if (registerIds && !registerIds.includes(registerId)) errors.push(`${n}：選的登記表不在了（或已停用），請重新選擇`);
+      return { id, type: 'REGISTER', label, register_id: registerId, register_map: cleanRegisterMap(t.register_map) };
+    }
     if (t.type === 'NOTIFY') {
       const targets = cleanSlots(t.targets, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true });
       if (!targets.length) errors.push(`${n}：請選擇要通知誰（不需要通知就刪除這個步驟）`);
@@ -209,6 +240,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     return { tasks: tasks.map((t, ti) => normalizeTask(t, `階段 ${si + 1} 的第 ${ti + 1} 個步驟`)).filter(Boolean) };
   });
 
+  // 途中才填的欄位：要掛在流程裡的審核、處理、確認步驟上
+  const fillable = new Map(stages.flatMap((st) => st.tasks).filter((t) => FILL_TASK_TYPES.includes(t.type)).map((t) => [t.id, t]));
+  fields.forEach((f, i) => {
+    if (f.fill_at && !fillable.has(f.fill_at)) errors.push(`欄位 ${i + 1}「${f.label}」：要在哪一步填？請選流程裡的審核、處理或確認步驟（或改成申請時填）`);
+  });
+  const lateFill = (key) => !!fields.find((f) => f.key === key)?.fill_at;
+
   /* ---------- 歸檔 ---------- */
   const rawArchive = input.archive || {};
   const targetId = str(rawArchive.target_id);
@@ -218,6 +256,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     notify: cleanSlots(rawArchive.notify, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true }),
     include_rejected: !!rawArchive.include_rejected,
   };
+  // 📒 同時登記到登記表（也是一種歸檔）：register_map＝登記表欄位 → 單據的哪個資料（見 domain/registers.js）
+  const registerId = str(rawArchive.register_id);
+  if (registerId) {
+    if (registerIds && !registerIds.includes(registerId)) errors.push('歸檔：選的登記表不在了（或已停用），請重新選擇');
+    archive.register_id = registerId;
+    archive.register_map = cleanRegisterMap(rawArchive.register_map);
+  }
 
   /* ---------- 數量管控（單位領用上限） ---------- */
   // 領用（庫存連動）的業務預設開著：沒替單位設上限就是不限；品項欄位沒選就跟庫存連動用同一個
@@ -230,6 +275,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     reason_field: str(rawQuota.reason_field), // 超量時當需求說明的文字欄位（平常選填，超量時必填）
   };
   if (quota.enabled) {
+    if (lateFill(quota.item_field) || lateFill(quota.qty_field)) errors.push('數量管控：品項和數量要在申請時填（不能改成途中才填）');
     const itemF = fields.find((f) => f.key === quota.item_field && ITEM_TYPES.includes(f.type));
     if (!itemF) errors.push('數量管控：請選擇「品項」欄位（需為下拉選單或品項清單）');
     if (itemF?.type === 'itemlist') quota.qty_field = ''; // 數量在清單的每一行裡
@@ -253,6 +299,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     if (!itemF) errors.push('庫存連動：請選擇「品項」欄位（需為下拉選單或品項清單）');
     if (itemF?.type === 'itemlist') inventory.qty_field = ''; // 數量在清單的每一行裡
     else if (!fields.some((f) => f.key === inventory.qty_field && f.type === 'stepper')) errors.push('庫存連動：請選擇「數量」欄位（需為數字）');
+    if (lateFill(inventory.item_field) || lateFill(inventory.qty_field)) errors.push('庫存連動：品項和數量要在申請時填（不能改成途中才填）');
     // 扣庫存掛在某一步下面：審核、處理、確認都可以（通知是自動的，不能掛）
     if (!stages.some((s) => s.tasks.some((t) => t.id === inventory.deduct_task_id && DEDUCT_TYPES.includes(t.type)))) {
       errors.push(inventory.direction === 'in' ? '庫存連動：請選擇哪一步完成時入庫（例如倉庫管理人員「到貨入庫」）' : '庫存連動：請選擇哪一步完成時扣庫存（審核、處理或確認）');
@@ -401,7 +448,7 @@ export function validateArchiveTarget(input = {}, { others = [], existing = null
 }
 
 export const TEMPLATE_JSON_MAX = 60000;
-const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM'];
+const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER'];
 /**
  * 📐 流程模板驗證：只存流程的樣子，內容不必完整（之後插入或當基底時再設定、存流程時才完整檢查）
  * @param {object} input { name, icon, desc, flow }

@@ -106,6 +106,7 @@ export function resolveSlots(slots, users, rec = null, org = null) {
  *   有：已經被包含（直接指定或整組帶到）就不動；沒有就加上 user:<id>
  *   沒有：拿掉直接指定的 user:<id>；被整組（單位、職稱、位階、所有人…）帶到的，
  *        把那一組拆成「其他人」逐一列出（之後新來的人不會自動有）——拆了哪幾組記在 split
+ *        「所有人」拆成其他每個單位（整個單位）＋同單位的其他人
  * @returns {{ slots: string[], split: string[] }}
  */
 export function setPersonIn(slots = [], user, on, users = [], org = null) {
@@ -119,6 +120,14 @@ export function setPersonIn(slots = [], user, on, users = [], org = null) {
     if (!has(s)) return push(s);
     if (parseSlot(s).kind === 'user') return;
     split.push(s);
+    // 所有人：改成「其他每個單位（整個單位，以後新來的也有）」＋同單位的其他人、沒有單位的人逐一列出
+    if (s === EVERYONE && org?.units) {
+      const others = org.units.filter((x) => x.active !== false && !x.deleted && x.id !== user.unitId);
+      others.forEach((x) => push(`unit:${x.id}`));
+      const covered = new Set(others.map((x) => x.id));
+      resolveSlot(s, users, null, org).filter((x) => x.id !== user.id && !covered.has(x.unitId)).forEach((x) => push(userSlot(x.id)));
+      return;
+    }
     resolveSlot(s, users, null, org).filter((x) => x.id !== user.id).forEach((x) => push(userSlot(x.id)));
   });
   return { slots: out, split };
