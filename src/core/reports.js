@@ -7,6 +7,7 @@
 import { reservedByItem, reservedOf, stockKey } from './inventory.js';
 import { recordLines } from '../domain/item-lines.js';
 import { isActive } from '../domain/constants.js';
+import { itemCategory } from '../domain/item-groups.js';
 import { warehouseIdOf } from '../domain/warehouses.js';
 import { stockStatus } from '../domain/inventory.js';
 
@@ -94,7 +95,7 @@ export function stockReport({ items, movements, records, warehouses, at = Date.n
     const target = safety + Math.ceil(perDay * 30);
     const suggest = Math.max(target - available - ord.qty, 0) || (available <= 0 && !ord.qty ? Math.max(Math.ceil(perDay * 30), 1) : 0);
     return {
-      itemId: item.id, name: item.name, unit: item.unit, warehouseId: warehouseIdOf(item), warehouseName: whName.get(warehouseIdOf(item)) || '',
+      itemId: item.id, name: item.name, unit: item.unit, type: itemCategory(item), typeAt: item.typeAt, warehouseId: warehouseIdOf(item), warehouseName: whName.get(warehouseIdOf(item)) || '',
       stock: item.stock, reserved: res, available, safety: item.safety_stock || 0, status: stockStatus({ available, safety_stock: item.safety_stock }).key,
       out90, perMonth: Math.round(perDay * 30 * 10) / 10, daysLeft: perDay > 0 ? Math.max(0, Math.floor(available / perDay)) : null, lastIn,
       onOrder: ord.qty, orderIds: ord.ids, suggest,

@@ -728,6 +728,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/records/search' and status == 200 and isinstance(out, dict) and query.get('archive') and EXPORTER and EXPORTER.state['on']:
             st = EXPORTER.snapshot()
             out = {**out, 'archiveFiles': {'folder': st['folder'], 'sep': os.sep, 'error': st['error'], 'pending': st['pending']}}
+        # 📒 登記表：電子檔存在哪（💽 存成檔案打開了才有）
+        if method == 'GET' and path.startswith('/registers/') and path.count('/') == 2 and status == 200 and isinstance(out, dict) and 'register' in out and EXPORTER and EXPORTER.state['on']:
+            st = EXPORTER.snapshot()
+            out = {**out, 'files': {'folder': st['folder'], 'sep': os.sep, 'error': st['error'], 'pending': st['pending']}}
         # 資料庫管理的總覽：加上資料放在哪、最近的備份（只有看得到總覽的人才有）
         # 🔑 匯出暫時帳密：附上給同事的網址（發訊息時一起貼）
         if path == '/users/temp-passwords' and status == 200 and isinstance(out, dict):

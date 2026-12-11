@@ -22,6 +22,7 @@ export const PERMISSION_DEFS = [
   { key: 'link.manage',      group: '庫存',     short: '資料關聯', label: '🔗 資料關聯：把不同倉庫裡同一個東西的品項（或同一種財產）連起來、確認系統的建議；關聯圖和總表看得到的人都能看、能匯出' },
   { key: 'warehouse.manage', group: '庫存',     short: '新增／修改倉庫', label: '新增倉庫、修改倉庫名稱與位置、停用倉庫' },
   { key: 'location.manage',  group: '庫存',     short: '管理地點', label: '📍 地點管理：新增、改名、刪除地點，把倉庫拖到別的地點（倉庫依地點分類，例如「行政大樓5樓」）' },
+  { key: 'register.manage',  group: '單據',     short: '設定登記表', label: '📒 登記表：新增登記表、自訂欄位（名稱、類型、必填、選項）、設定誰可以登記／看全部；看得到、改得到每個登記表的全部內容' },
   { key: 'announcement.manage', group: '系統管理', short: '管理公告', label: '發布與管理首頁公告' },
   { key: 'workflow.manage',  group: '系統管理', short: '設定流程', label: '設定流程與通知人（可看到成員名單）' },
   { key: 'archive.manage',   group: '系統管理', short: '歸檔設定', label: '🗄️ 歸檔設定：新增、修改歸檔目標，設定要不要印紙本、紙本放在哪個存放地點，把申請業務拖到要歸檔的地方' },

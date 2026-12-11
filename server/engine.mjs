@@ -17,6 +17,8 @@ import { createPasswordHasher, isHashed } from '../src/shared/password.js';
 import { AppError } from '../src/shared/errors.js';
 import { archiveFileHtml, archiveFileVersion, archiveRegisterXlsx, recordRegisterXlsx, wantsFile, wantsRecordFile } from '../src/core/archive-file.js';
 import { archiveFilePath, recordFilePath, dayRegisterName } from '../src/domain/archives.js';
+import { registerFilePath, registerSheet, sortRows } from '../src/domain/registers.js';
+import { tablesXlsx } from '../src/core/table-file.js';
 
 const PREFIX = 'srv.';
 const ITERATIONS = 600000; // OWASP 2023 對 PBKDF2-HMAC-SHA256 的建議
@@ -169,6 +171,7 @@ const ROUTES = [
   ['PUT', '/inventory/items/:id', (p, qs, b) => ds.inventory.saveItem({ ...b, id: p.id })],
   ['DELETE', '/inventory/items/:id', (p) => ds.inventory.removeItem(p.id)],
   ['POST', '/inventory/items/:id/restore', (p) => ds.inventory.restoreItem(p.id)],
+  ['PUT', '/inventory/types', (p, qs, b) => ds.inventory.saveTypes(b)],
   ['POST', '/inventory/items/:id/purge', (p) => ds.inventory.purgeItem(p.id)],
   ['POST', '/inventory/receipts', (p, qs, b) => ds.inventory.receive(b)],
   ['POST', '/inventory/adjustments', (p, qs, b) => ds.inventory.adjust(b)],
@@ -247,6 +250,21 @@ const ROUTES = [
   ['GET', '/admin/backups/allowed', () => ds.data.backupsAllowed()], // 伺服器列自動備份、從自動備份還原前先問（data.manage）
   ['POST', '/admin/notifications/purge', (p, qs, b) => ds.data.purgeNotifications(b)],
 
+  ['GET', '/registers', (p, qs) => ds.registers.list({ all: qs.all === '1' })],
+  ['GET', '/registers/options', () => ds.registers.options()],
+  ['GET', '/registers/deleted', () => ds.registers.deleted()],
+  ['POST', '/registers', (p, qs, b) => ds.registers.save(b)],
+  ['GET', '/registers/:id', (p) => ds.registers.get(p.id)],
+  ['PUT', '/registers/:id', (p, qs, b) => ds.registers.save({ ...b, id: p.id })],
+  ['DELETE', '/registers/:id', (p) => ds.registers.remove(p.id)],
+  ['POST', '/registers/:id/restore', (p) => ds.registers.restore(p.id)],
+  ['POST', '/registers/:id/purge', (p) => ds.registers.purge(p.id)],
+  ['POST', '/registers/:id/rows', (p, qs, b) => ds.registers.addRow(p.id, b)],
+  ['POST', '/registers/:id/import', (p, qs, b) => ds.registers.importRows(p.id, b)],
+  ['POST', '/registers/:id/rows/remove', (p, qs, b) => ds.registers.removeRows(p.id, b)],
+  ['PUT', '/register-rows/:id', (p, qs, b) => ds.registers.updateRow(p.id, b)],
+  ['DELETE', '/register-rows/:id', (p) => ds.registers.removeRow(p.id)],
+  ['POST', '/register-rows/:id/restore', (p) => ds.registers.restoreRow(p.id)],
   ['GET', '/relations', () => ds.relations.overview()],
   ['POST', '/relations', (p, qs, b) => ds.relations.save(b)],
   ['POST', '/relations/dismiss', (p, qs, b) => ds.relations.dismiss(b)],
@@ -325,19 +343,40 @@ function fileEntries() {
     if (wantsFile(r)) out.push({ key: `a:${r.id}`, kind: 'a', rec: r, path: archiveFilePath(r) });
     if (wantsRecordFile(r)) out.push({ key: `r:${r.id}`, kind: 'r', rec: r, path: recordFilePath(r) });
   });
+  // 📒 登記表：一個登記表一個 Excel（登記表/<名稱>.xlsx），有人登記、改欄位就重寫
+  const rows = readKey('registerRows', []).filter((x) => !x.deleted);
+  readKey('registers', []).filter((g) => !g.deleted).forEach((g) => {
+    const mine = sortRows(g, rows.filter((x) => x.registerId === g.id), g.sort); // 照登記表的預設排序
+    out.push({ key: `g:${g.id}`, kind: 'g', reg: g, rows: mine, path: registerFilePath(g) });
+  });
   return out;
+}
+
+/** 登記表的內容版本（欄位、名稱、地點、每一列有變就不一樣） */
+function registerFileVersion(e) {
+  const s = JSON.stringify([e.reg.name, e.reg.fields, e.reg.places, e.reg.sort, e.rows.map((x) => [x.id, x.updatedAt || x.createdAt, x.data])]);
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return `g${(h >>> 0).toString(36)}`;
 }
 
 function archiveFiles(msg) {
   const cfg = readKey('settings', {}).archiveFiles || {};
   if (!cfg.on || !cfg.folder) return { on: false, folder: String(cfg.folder || '') };
   const list = fileEntries();
-  const counts = { archive: list.filter((e) => e.kind === 'a').length, records: list.filter((e) => e.kind === 'r').length };
+  const counts = { archive: list.filter((e) => e.kind === 'a').length, records: list.filter((e) => e.kind === 'r').length, registers: list.filter((e) => e.kind === 'g').length };
   if (msg.peek) return { on: true, folder: cfg.folder, total: list.length, counts };
   const have = msg.have && typeof msg.have === 'object' ? msg.have : {};
   const files = []; let more = false;
   const vers = new Map();
   for (const e of list) {
+    if (e.kind === 'g') {
+      const ver = registerFileVersion(e);
+      if (have[e.key]?.ver === ver && have[e.key]?.rel === e.path.rel) continue;
+      if (files.length >= ARCHIVE_BATCH) { more = true; break; }
+      files.push({ id: e.key, rel: e.path.rel, ver, data: base64(tablesXlsx([registerSheet(e.reg, e.rows)])) });
+      continue;
+    }
     if (!vers.has(e.rec)) vers.set(e.rec, archiveFileVersion(e.rec));
     const ver = vers.get(e.rec);
     if (have[e.key]?.ver === ver && have[e.key]?.rel === e.path.rel) continue;
@@ -349,7 +388,7 @@ function archiveFiles(msg) {
   if (msg.register) out.register = base64(archiveRegisterXlsx(list.filter((e) => e.kind === 'a').map((e) => e.rec)));
   if (Array.isArray(msg.days) && msg.days.length) {
     const byDir = new Map();
-    list.forEach((e) => { const d = e.path.dir.join('/'); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(e); });
+    list.filter((e) => e.kind !== 'g').forEach((e) => { const d = e.path.dir.join('/'); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(e); });
     out.days = msg.days.map(String).map((dir) => {
       const day = dir.split('/').pop();
       const rel = `${dir}/${dayRegisterName(day)}`;

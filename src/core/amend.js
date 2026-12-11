@@ -35,7 +35,7 @@ export function amendRecord(original, { data, archiveTarget, reason, user, lastS
   const t = now();
 
   if (data) {
-    const { ok, data: clean, errors } = validateFormData(rec.snapshot, data);
+    const { ok, data: clean, errors } = validateFormData(rec.snapshot, data, { all: true });
     if (!ok) throw Errors.invalid('表單資料有誤，請檢查標示的欄位', errors);
     // 品項清單：修正畫面沒有倉庫資訊 → 同一樣東西沿用原本的倉庫
     rec.snapshot.fields.filter((f) => f.type === 'itemlist').forEach((f) => {

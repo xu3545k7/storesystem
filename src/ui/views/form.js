@@ -10,6 +10,8 @@ import { requestLimits } from '../../core/quota.js';
 import { warehouseIdsOf } from '../../domain/warehouses.js';
 import { normalizeLines, ITEMLIST_DEFAULT_MAX, ITEMLIST_MAX_LINES, coerceLines } from '../../domain/item-lines.js';
 import { fold } from '../../shared/search.js';
+import { typeIcon } from './item-types.js';
+import { shouldGroup, groupItems, itemCategory } from '../../domain/item-groups.js';
 
 const INPUT = 'w-full rounded-xl border-2 border-slate-400 px-3 text-lg focus:border-blue-700 bg-white';
 
@@ -35,9 +37,18 @@ const viewToggle = (id, view) => `<div role="group" aria-label="檢視方式" cl
       class="min-h-[40px] px-3 rounded-lg font-semibold text-slate-700 hover:bg-slate-100 aria-pressed:bg-slate-800 aria-pressed:text-white aria-pressed:hover:bg-slate-800">${label}</button>`).join('')}
   </div>`;
 /** 搜尋框（品項多時）＋檢視方式，放同一排 */
-const pickTools = (id, f, many, total, view) => `
+/** 好幾個倉庫時：🏬 依倉庫／📂 依類型 分組 */
+export const PICK_GROUPS = { wh: '🏬 依倉庫', type: '📂 依類型' };
+const groupToggle = (id, group) => `<div role="group" aria-label="分組方式" class="inline-flex shrink-0 rounded-xl border-2 border-slate-300 bg-white p-0.5">
+    ${Object.entries(PICK_GROUPS).map(([g, label]) => `<button type="button" data-pick-groupbtn="${g}" data-for="${id}" aria-pressed="${group === g}" onclick="App.pickGroup('${id}', '${g}')"
+      class="min-h-[40px] px-3 rounded-lg font-semibold text-slate-700 hover:bg-slate-100 aria-pressed:bg-slate-800 aria-pressed:text-white aria-pressed:hover:bg-slate-800">${label}</button>`).join('')}
+  </div>`;
+/** 卡片帶的資料：搜尋用的字、倉庫、類型（切換分組時 App 照這些重新分） */
+const cardAttrs = (c) => `data-pick="${esc(fold(`${c.name} ${itemCategory(c)} ${c.warehouseName || ''}`))}" data-wh="${esc(c.warehouseId || '')}" data-whname="${esc(c.warehouseName || '')}" data-whicon="${esc(c.warehouseIcon || '')}" data-type="${esc(itemCategory(c))}" data-typeat="${typeof c.typeAt === 'number' ? c.typeAt : ''}"`;
+const pickTools = (id, f, many, total, view, group = '') => `
     <div class="flex flex-wrap items-center gap-2 mb-2">
       ${many ? `<input type="search" id="${id}-find" oninput="App.filterPicks('${id}', this.value)" placeholder="🔍 打字找品項（共 ${total} 項）" aria-label="找${esc(f.label)}" class="${INPUT.replace('w-full ', '')} min-h-[48px] flex-1 min-w-[12rem]">` : '<span class="flex-1"></span>'}
+      ${group ? groupToggle(id, group) : ''}
       ${viewToggle(id, view)}
     </div>
     ${many ? `<p id="${id}-none" class="hidden mb-2 rounded-xl bg-slate-100 p-3 text-slate-700">找不到符合的品項，換個字試試。</p>` : ''}`;
@@ -46,7 +57,7 @@ const pickImage = (c, many) => (c.image
   ? `<img src="${esc(c.image)}" alt="" loading="lazy" class="w-full ${many ? 'h-20' : 'aspect-square'} object-cover rounded-xl ${L('w-10 h-10 shrink-0 aspect-auto rounded-lg')}">`
   : `<span class="w-full ${many ? 'h-10 text-2xl' : 'aspect-square text-4xl'} flex items-center justify-center bg-slate-50 rounded-xl ${L('w-10 h-10 text-xl shrink-0 aspect-auto rounded-lg')}" aria-hidden="true">📦</span>`);
 /** 品名；詳細資料時下面多一行：剩餘可領、本單位上限（打開後由 App 填，見 pickInfoHtml） */
-const pickName = (c) => `<span class="block mt-1 font-semibold leading-tight break-words ${L('mt-0 flex-1 min-w-0')}">${esc(c.name)}
+const pickName = (c) => `<span class="block mt-1 font-semibold leading-tight break-words ${L('mt-0 flex-1 min-w-0')}">${esc(c.name)}${c.warehouseName ? `<span class="hidden group-data-[gm=type]/picks:block text-xs font-normal text-slate-600">${esc(c.warehouseIcon || '📦')} ${esc(c.warehouseName)}</span>` : ''}
     <span data-pick-info="${esc(c.warehouseId || '')}" data-unit="${esc(c.unit || '')}" class="hidden ${L('block')} mt-0.5 text-sm font-normal text-slate-600">${c.unit ? `單位：${esc(c.unit)}` : ''}</span></span>`;
 
 /**
@@ -76,7 +87,7 @@ export function pickInfoHtml(s, r, unitName, unit = '') {
   }
   return parts.join('<span class="text-slate-400"> ｜ </span>');
 }
-const pickGrid = (cards) => `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 ${L('flex flex-col gap-1')}">${cards}</div>`;
+export const pickGrid = (cards) => `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 ${L('flex flex-col gap-1')}">${cards}</div>`;
 
 /**
  * 業務連好幾個倉庫：每個倉庫一個下拉（點開才看到品項）；有選到東西的那個先打開
@@ -84,21 +95,43 @@ const pickGrid = (cards) => `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 $
  * @param {(list: object[]) => string} grid
  * @param {(c: object) => boolean} picked 這張卡片有沒有選
  */
-function pickGroups(cards, grid, picked) {
+export function pickGroups(cards, grid, picked, mode = 'wh', canTypes = []) {
+  // 📂 點了可以設定：這一組的品項都在同一個自己能管理的倉庫
+  const icon = (name, list) => { const w = [...new Set(list.map((c) => c.warehouseId))]; return typeIcon(name, w[0] || '', w.length === 1 && canTypes.includes(w[0])); };
   const ids = [...new Set(cards.map((c) => c.warehouseId))];
-  if (ids.length < 2) return grid(cards);
-  return ids.map((g) => {
-    const list = cards.filter((c) => c.warehouseId === g);
+  const fold1 = (mark, name, list, flat = false) => {
     const n = list.filter(picked).length;
     return `<details data-pick-group class="group rounded-2xl border-2 border-slate-300 bg-white open:border-blue-400" ${n ? 'open' : ''}>
       <summary class="cursor-pointer min-h-[56px] px-3 flex items-center gap-2 rounded-2xl hover:bg-slate-50 font-bold text-lg">
-        <span class="text-2xl" aria-hidden="true">${esc(list[0].warehouseIcon || '📦')}</span>
-        <span class="flex-1 min-w-0 break-words">${esc(list[0].warehouseName || '其他')}<span class="ml-1 text-base font-normal text-slate-600">${list.length} 項</span></span>
+        <span class="text-2xl">${mark === '📂' ? icon(name, list) : `<span aria-hidden="true">${esc(mark)}</span>`}</span>
+        <span class="flex-1 min-w-0 break-words">${esc(name)}<span class="ml-1 text-base font-normal text-slate-600">${list.length} 項</span></span>
         <span data-pick-count class="${n ? '' : 'hidden'} shrink-0 rounded-full bg-blue-700 px-2.5 py-0.5 text-sm text-white">已選 ${n}</span>
         <span class="shrink-0 text-sm font-semibold text-blue-800 group-open:hidden" aria-hidden="true">展開 ▾</span><span class="shrink-0 text-sm font-semibold text-blue-800 hidden group-open:inline" aria-hidden="true">收起 ▴</span>
       </summary>
-      <div class="px-2 pb-2">${grid(list)}</div>
+      <div class="px-2 pb-2">${flat ? grid(list) : body(list, false)}</div>
     </details>`;
+  };
+  // 一個倉庫裡品項多：再依分類分（只有一個倉庫＝每類一個下拉；好幾個倉庫＝倉庫下拉裡面用小標題）
+  function body(list, top) {
+    if (!shouldGroup(list)) return grid(list);
+    const groups = groupItems(list);
+    if (top) return groups.map((g) => fold1('📂', g.name, g.list)).join('');
+    return groups.map((g) => {
+      const n = g.list.filter(picked).length;
+      return `<div data-pick-group class="mt-2">
+        <h4 class="flex items-center gap-2 px-1 py-1 font-bold text-slate-700">${icon(g.name, g.list)} ${esc(g.name)}<span class="text-sm font-normal text-slate-600">${g.list.length} 項</span>
+          <span data-pick-count class="${n ? '' : 'hidden'} rounded-full bg-blue-700 px-2 text-sm text-white">已選 ${n}</span></h4>
+        ${grid(g.list)}</div>`;
+    }).join('');
+  }
+  if (mode === 'type' && ids.length > 1) {
+    // 依類型：好幾個倉庫的同一類放一起（卡片上會標是哪個倉庫的）
+    return groupItems(cards).map((g) => fold1('📂', g.name, g.list, true)).join('');
+  }
+  if (ids.length < 2) return body(cards, true);
+  return ids.map((g) => {
+    const list = cards.filter((c) => c.warehouseId === g);
+    return fold1(list[0].warehouseIcon || '📦', list[0].warehouseName || '其他', list);
   }).join('');
 }
 
@@ -106,7 +139,7 @@ function pickGroups(cards, grid, picked) {
  * 看圖選品項：卡片式單選，值存在隱藏欄位（讀值、驗證都跟下拉選單一樣）
  *   業務連好幾個倉庫 → 依倉庫分組；選到的倉庫存在 #<id>-wh（同名品項在兩個倉庫都有時分得清楚）
  */
-function pickerHtml(f, id, value, warehouseId, catalog, stockLink, view = 'icons') {
+function pickerHtml(f, id, value, warehouseId, catalog, stockLink, view = 'icons', group = 'wh', canTypes = []) {
   const has = value !== undefined && value !== null && value !== '';
   const cards = [
     ...catalog.filter((c) => f.options.includes(c.name)),
@@ -114,9 +147,9 @@ function pickerHtml(f, id, value, warehouseId, catalog, stockLink, view = 'icons
     ...f.options.filter((o) => !catalog.some((c) => c.name === o)).map((o) => ({ name: o, warehouseId: '', image: '' })),
   ];
   const chosen = has ? cards.find((c) => c.name === value && (!warehouseId || !c.warehouseId || c.warehouseId === warehouseId)) : null;
-  const grouped = new Set(cards.map((c) => c.warehouseId)).size > 1;
+  const grouped = new Set(cards.map((c) => c.warehouseId)).size > 1 || shouldGroup(cards);
   const many = cards.length > PICK_SEARCH_FROM; // 品項多：沒照片的卡片矮一點、清單自己捲（數量欄位才不會被擠到很下面）
-  const card = (c) => `<label class="cursor-pointer" data-pick="${esc(fold(c.name))}" data-item="${esc(c.name)}">
+  const card = (c) => `<label class="cursor-pointer" ${cardAttrs(c)} data-item="${esc(c.name)}">
       <input type="radio" name="${id}-pick" value="${esc(c.name)}" class="peer sr-only" ${c === chosen ? 'checked' : ''} onchange="App.pickOption('${id}', this.value, '${esc(c.warehouseId || '')}')">
       <span class="block h-full rounded-2xl border-2 border-slate-300 bg-white p-2 text-center hover:border-blue-500 peer-checked:border-blue-700 peer-checked:bg-blue-50 peer-checked:ring-4 peer-checked:ring-blue-200 peer-focus-visible:ring-4 peer-focus-visible:ring-amber-400 ${L('flex items-center gap-3 text-left min-h-[52px] py-1 rounded-xl')}">
         ${pickImage(c, many)}
@@ -124,12 +157,13 @@ function pickerHtml(f, id, value, warehouseId, catalog, stockLink, view = 'icons
       </span>
     </label>`;
   const grid = (list) => pickGrid(list.map(card).join(''));
-  const body = pickGroups(cards, grid, (c) => c === chosen);
+  const multi = new Set(cards.map((c) => c.warehouseId)).size > 1;
+  const body = pickGroups(cards, grid, (c) => c === chosen, group, canTypes);
   return `<input type="hidden" id="${id}" value="${chosen ? esc(chosen.name) : ''}">
     <input type="hidden" id="${id}-wh" value="${esc(chosen?.warehouseId || '')}">
     ${f.options.length ? '' : `<div class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900 flex flex-wrap items-center gap-2"><span class="flex-1 min-w-[200px]">目前沒有可以申請的品項${stockLink ? '' : '，請洽倉庫管理人員'}。</span>${stockLink ? jumpLink(`前往「${stockLink.name}」新增品項`, `App.jumpTo('inventory', { warehouseId: '${esc(stockLink.id)}', tab: 'items' })`) : ''}</div>`}
-    ${pickTools(id, f, many, cards.length, view)}
-    <div id="${id}-picks" data-view="${view}" role="radiogroup" aria-label="${esc(f.label)}" class="group/picks ${grouped ? 'space-y-2' : 'space-y-4'} ${many && !grouped ? 'max-h-[55vh] overflow-y-auto overscroll-contain pr-1 rounded-xl border-2 border-slate-200 p-2' : ''}">${body}</div>`;
+    ${pickTools(id, f, many, cards.length, view, multi ? group : '')}
+    <div id="${id}-picks" data-view="${view}" data-gm="${group}" role="radiogroup" aria-label="${esc(f.label)}" class="group/picks ${grouped ? 'space-y-2' : 'space-y-4'} ${many && !grouped ? 'max-h-[55vh] overflow-y-auto overscroll-contain pr-1 rounded-xl border-2 border-slate-200 p-2' : ''}">${body}</div>`;
 }
 
 /* ---------- 品項清單：一張單可以選好幾樣，各填數量（像購物清單） ---------- */
@@ -148,7 +182,7 @@ export function linesSumHtml(id, lines) {
 export const LINE_ON = ['border-blue-700', 'bg-blue-50', 'ring-4', 'ring-blue-200'];
 export const LINE_OFF = ['border-slate-300', 'bg-white'];
 
-function itemListHtml(f, id, value, catalog, stockLink, warehouseId = '', view = 'icons') {
+function itemListHtml(f, id, value, catalog, stockLink, warehouseId = '', view = 'icons', group = 'wh', canTypes = []) {
   // 舊的寫法（一個品名）也當成一行；沒寫倉庫的用原本那張單的倉庫
   const lines = coerceLines(f, value).map((l) => ({ ...l, warehouseId: l.warehouseId || warehouseId }));
   const max = f.max ?? ITEMLIST_DEFAULT_MAX;
@@ -163,11 +197,11 @@ function itemListHtml(f, id, value, catalog, stockLink, warehouseId = '', view =
     if (c) qty.set(c, Math.min(max, l.qty));
   });
   const chosen = cards.filter((c) => qty.has(c)).map((c) => ({ item: c.name, qty: qty.get(c), warehouseId: c.warehouseId || '' }));
-  const grouped = new Set(cards.map((c) => c.warehouseId)).size > 1;
+  const grouped = new Set(cards.map((c) => c.warehouseId)).size > 1 || shouldGroup(cards);
   const many = cards.length > PICK_SEARCH_FROM;
   const card = (c) => {
     const n = qty.get(c) || 0;
-    return `<div data-line-card data-pick="${esc(fold(c.name))}" data-item="${esc(c.name)}" data-wh="${esc(c.warehouseId || '')}" data-qty="${n}" data-max="${max}"
+    return `<div data-line-card ${cardAttrs(c)} data-item="${esc(c.name)}" data-qty="${n}" data-max="${max}"
       class="rounded-2xl border-2 p-2 ${L('rounded-xl py-1')} ${(n ? LINE_ON : LINE_OFF).join(' ')}">
       <div class="text-center ${L('flex items-center gap-2 text-left')}">
       <button type="button" onclick="App.lineToggle(this)" aria-pressed="${n > 0}" class="block w-full rounded-xl focus-visible:ring-4 focus-visible:ring-amber-400 ${L('flex items-center gap-3 flex-1 min-w-0 min-h-[48px] text-left')}" aria-label="${esc(c.name)}${n ? `（已選 ${n}，再點一次取消）` : '（點一下加入）'}">
@@ -184,27 +218,35 @@ function itemListHtml(f, id, value, catalog, stockLink, warehouseId = '', view =
     </div>`;
   };
   const grid = (list) => pickGrid(list.map(card).join(''));
-  const body = pickGroups(cards, grid, (c) => qty.has(c));
+  const multi = new Set(cards.map((c) => c.warehouseId)).size > 1;
+  const body = pickGroups(cards, grid, (c) => qty.has(c), group, canTypes);
   return `<input type="hidden" id="${id}" value="${esc(JSON.stringify(chosen))}">
     ${f.options.length ? '' : `<div class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900 flex flex-wrap items-center gap-2"><span class="flex-1 min-w-[200px]">目前沒有可以申請的品項${stockLink ? '' : '，請洽倉庫管理人員'}。</span>${stockLink ? jumpLink(`前往「${stockLink.name}」新增品項`, `App.jumpTo('inventory', { warehouseId: '${esc(stockLink.id)}', tab: 'items' })`) : ''}</div>`}
     <div id="${id}-sum" class="sticky top-[76px] z-[5] mb-2 rounded-xl border-2 border-blue-300 bg-white/95 p-2" aria-live="polite">${linesSumHtml(id, chosen)}</div>
-    ${pickTools(id, f, many, cards.length, view)}
-    <div id="${id}-picks" data-view="${view}" data-line-box="${id}" role="group" aria-label="${esc(f.label)}（可以選好幾樣，最多 ${ITEMLIST_MAX_LINES} 樣）" class="group/picks ${grouped ? 'space-y-2' : 'space-y-4'} ${many && !grouped ? 'max-h-[55vh] overflow-y-auto overscroll-contain pr-1 rounded-xl border-2 border-slate-200 p-2' : ''}">${body}</div>`;
+    ${pickTools(id, f, many, cards.length, view, multi ? group : '')}
+    <div id="${id}-picks" data-view="${view}" data-gm="${group}" data-line-box="${id}" role="group" aria-label="${esc(f.label)}（可以選好幾樣，最多 ${ITEMLIST_MAX_LINES} 樣）" class="group/picks ${grouped ? 'space-y-2' : 'space-y-4'} ${many && !grouped ? 'max-h-[55vh] overflow-y-auto overscroll-contain pr-1 rounded-xl border-2 border-slate-200 p-2' : ''}">${body}</div>`;
 }
 
 /**
  * @param {{ catalog?, stockLink?, overRequired?: boolean, warehouseId?: string }} opts overRequired：超量時當需求說明的欄位（平常選填，超量時變必填）
  *   warehouseId：看圖選品項時，原本選的是哪個倉庫的（再申請一次、補正）
  */
-export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, stockLink = null, overRequired = false, warehouseId = '', view = 'icons' } = {}) {
+/** 今天（日期欄位預設） */
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/**
+ * @param {{ me?: string, myUnit?: string, unitNames?: string[] }} opts
+ *   me：填的人的名字（姓名欄位先帶入）；myUnit：填的人的單位（單位欄位先帶入）；unitNames：單位欄位可以選的單位
+ */
+export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, stockLink = null, overRequired = false, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', myUnit = '', unitNames = [] } = {}) {
   const id = `${prefix}-${f.key}`;
   const has = value !== undefined && value !== null && value !== '';
   const req = f.required ? ' <span class="text-red-700">*</span>' : '';
   let input;
   if (f.type === 'itemlist') {
-    input = itemListHtml(f, id, value, catalog, stockLink, warehouseId, pickView(view));
+    input = itemListHtml(f, id, value, catalog, stockLink, warehouseId, pickView(view), group, canTypes);
   } else if (f.type === 'select' && catalog) {
-    input = pickerHtml(f, id, value, warehouseId, catalog, stockLink, pickView(view));
+    input = pickerHtml(f, id, value, warehouseId, catalog, stockLink, pickView(view), group, canTypes);
   } else if (f.type === 'select') {
     const options = has && !f.options.includes(value) ? [...f.options, value] : f.options;
     input = `<select id="${id}" class="${INPUT} min-h-[52px]">
@@ -218,6 +260,23 @@ export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, 
         data-min="${f.min ?? 0}" data-max="${f.max ?? 999}" class="w-24 h-14 rounded-xl border-2 border-slate-400 text-center text-2xl font-bold">
       <button type="button" onclick="App.stepQty('${id}', 1)" aria-label="增加${esc(f.label)}" class="w-14 h-14 rounded-xl bg-slate-200 hover:bg-slate-300 text-3xl font-bold">＋</button>
     </div>`;
+  } else if (f.type === 'check') {
+    // 是／否：一個大勾選框（必填＝一定要勾）
+    return `<div>
+      <label class="flex items-center gap-3 min-h-[52px] cursor-pointer rounded-xl border-2 border-slate-300 bg-white px-3">
+        <input id="${id}" type="checkbox" ${value === '是' || value === true ? 'checked' : ''} class="w-7 h-7 accent-blue-700 shrink-0">
+        <span class="font-bold">${esc(f.label)}${req}</span></label>
+      <p id="${prefix}-err-${f.key}" class="hidden mt-1 text-red-700 font-semibold"></p>
+    </div>`;
+  } else if (f.type === 'date' || f.type === 'time') {
+    const v = has ? value : f.type === 'date' ? todayStr() : '';
+    input = `<input id="${id}" type="${f.type}" value="${esc(v)}" class="${INPUT} min-h-[52px] max-w-xs">`;
+  } else if (f.type === 'person' || f.type === 'unit' || f.type === 'phone' || f.type === 'text') {
+    const v = has ? value : f.type === 'person' ? me : f.type === 'unit' ? myUnit : '';
+    const list = f.type === 'unit' && unitNames.length ? `list="${prefix}-units"` : '';
+    const attrs = f.type === 'phone' ? 'type="tel" inputmode="tel" autocomplete="tel" maxlength="30"' : `type="text" maxlength="${f.type === 'text' ? 100 : 30}"`;
+    const ph = f.placeholder || { person: '姓名', unit: '例：一堂', phone: '例：02-1234-5678 轉 12' }[f.type] || '';
+    input = `<input id="${id}" ${attrs} ${list} value="${esc(v ?? '')}" placeholder="${esc(ph)}" class="${INPUT} min-h-[52px]">${list ? `<datalist id="${prefix}-units">${unitNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}`;
   } else {
     input = `<textarea id="${id}" rows="3" maxlength="${f.maxLength ?? 500}" class="${INPUT} py-2" placeholder="${esc(f.placeholder || '')}">${has ? esc(value) : ''}</textarea>`;
   }
@@ -259,7 +318,7 @@ function applicantUnitHtml(unitName) {
  *   stockLink：能管理這個倉庫時，沒品項可以直接前往新增；applicant：申請人（顯示自動帶入的單位）
  */
 /** @param {{ values?: object, warehouseId?: string }} opts values：預先帶入的內容（「再申請一次」用）；warehouseId：原本從哪個倉庫領 */
-export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons' } = {}) {
+export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', unitNames = [] } = {}) {
   const reasonField = wf.quota?.enabled ? wf.quota.reason_field || '' : '';
   // 有庫存或數量管控的流程：品項欄位改成看圖選（有庫存連動時只看連到的倉庫的品項，依設定的倉庫順序，同名品項才不會拿錯圖）
   const pictureField = wf.inventory?.enabled ? wf.inventory.item_field : (wf.quota?.enabled ? wf.quota.item_field : null);
@@ -287,7 +346,8 @@ export function formModal(wf, { unitInfo = null, catalog = null, stockLink = nul
         </div>
         ${applicant ? applicantUnitHtml(applicant.unitName) : ''}
         ${usesUnitSupervisor(wf) ? unitApproverHtml(unitInfo) : ''}
-        ${wf.fields.map((f) => fieldHtml(f, values[f.key], 'f', { catalog: catalog && f.key === pictureField ? catalog : null, stockLink, overRequired: f.key === reasonField, warehouseId, view })).join('')}
+        ${wf.fields.filter((f) => !f.fill_at).map((f) => fieldHtml(f, values[f.key], 'f', { catalog: catalog && f.key === pictureField ? catalog : null, stockLink, overRequired: f.key === reasonField, warehouseId, view, group, canTypes, me, myUnit: applicant?.unitName || '', unitNames })).join('')}
+        ${laterFieldsNote(wf)}
         ${wf.quota?.enabled || wf.inventory?.enabled ? `
           <div id="quota-box" class="space-y-2" aria-live="polite"></div>
           ${reasonField ? '' : `<div id="quota-reason-wrap" class="hidden">
@@ -443,10 +503,53 @@ export function readFormWarehouse(wf, prefix = 'f') {
   return key ? document.getElementById(`${prefix}-${key}-wh`)?.value || '' : '';
 }
 
+/**
+ * 途中才填的欄位：輪到的人按「核准／完成／確認」時跳出來填
+ * @param {{ fields: object[], verb: string, needNote?: boolean, noteLabel?: string, notice?: string, me?: string, myUnit?: string, unitNames?: string[] }} o
+ */
+export function stepFillModal(rec, step, { fields, verb, needNote = false, noteLabel = '備註（選填）', notice = '', me = '', myUnit = '', unitNames = [] }) {
+  const done = fields.map((f) => ({ f, v: rec.data?.[f.key] }));
+  return `
+    <form id="st-form" class="flex flex-col max-h-[90vh]" novalidate>
+      <div class="sticky top-0 bg-white border-b-2 border-slate-200 px-5 py-4 flex items-center gap-3 z-10">
+        <h2 class="flex-1 text-xl font-extrabold">${esc(step.label)}・${esc(verb)}<span class="block text-base font-mono font-normal text-slate-600">${esc(rec.id)}</span></h2>
+        <button type="button" onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl">✕</button>
+      </div>
+      <div class="px-5 py-4 space-y-4 overflow-y-auto">
+        <p class="text-slate-700">這一步要填下面的資料，填好按「${esc(verb)}」。</p>
+        ${notice ? `<div class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-950">${notice}</div>` : ''}
+        ${done.map(({ f, v }) => fieldHtml(f, v === '' ? undefined : v, 'st', { me, myUnit, unitNames })).join('')}
+        <div>
+          <label for="st-note" class="block font-bold mb-1">${esc(noteLabel)}${needNote ? ' <span class="text-red-700">*</span>' : ''}</label>
+          <textarea id="st-note" rows="2" maxlength="500" class="${INPUT} py-2"></textarea>
+          <p id="st-note-err" class="hidden mt-1 text-red-700 font-semibold"></p>
+        </div>
+      </div>
+      <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex gap-3">
+        <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>
+        <button type="submit" class="flex-[2] min-h-[52px] rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold">${esc(verb)}</button>
+      </div>
+    </form>`;
+}
+
+/** 申請表下面：哪些欄位之後由誰填（申請人不用填） */
+function laterFieldsNote(wf) {
+  const tasks = allTasks(wf);
+  const later = wf.fields.filter((f) => f.fill_at);
+  if (!later.length) return '';
+  const byTask = [...new Set(later.map((f) => f.fill_at))].map((id) => {
+    const t = tasks.find((x) => x.id === id);
+    return `「${esc(t?.label || '後面的步驟')}」時填：${later.filter((f) => f.fill_at === id).map((f) => esc(f.label)).join('、')}`;
+  });
+  return `<p class="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-3 text-slate-700">🕒 這些不用現在填，流程走到那一步時由經手的人填：<br>${byTask.join('<br>')}</p>`;
+}
+
 /** 讀取表單輸入（以 id 取值；不用 form.elements[name]，因為 'item' 會撞到內建方法） */
 export function readFormInput(wf, prefix = 'f') {
   return Object.fromEntries(wf.fields.map((f) => {
-    const v = document.getElementById(`${prefix}-${f.key}`)?.value ?? '';
+    const el = document.getElementById(`${prefix}-${f.key}`);
+    if (f.type === 'check') return [f.key, !!el?.checked];
+    const v = el?.value ?? '';
     return [f.key, f.type === 'itemlist' ? normalizeLines(v) : v]; // 品項清單：隱藏欄位裡是 JSON
   }));
 }

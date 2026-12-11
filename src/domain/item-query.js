@@ -6,6 +6,7 @@
  */
 import { stockStatus } from './inventory.js';
 import { searchWords, matchesWords } from '../shared/search.js';
+import { itemCategory, groupItems, shouldGroup } from './item-groups.js';
 
 const statusKey = (i) => stockStatus(i).key;
 
@@ -48,14 +49,19 @@ export const defaultSortDir = (sort) => ITEM_SORTS[sort]?.dir || 'asc';
 
 /**
  * @param {object[]} items 品項（summary.items 的格式）
- * @param {{ q?: string, filter?: string, sort?: string, dir?: 'asc'|'desc' }} opts
+ * @param {{ q?: string, filter?: string, sort?: string, dir?: 'asc'|'desc', cat?: string }} opts cat：只看這個分類
  * @param {'stock'|'items'} kind 哪一個分頁（決定有哪些篩選）
- * @returns {{ rows: object[], words: string[], total: number, matched: number, counts: Record<string, number>, filtered: boolean }}
+ * @returns {{ rows: object[], words: string[], total: number, matched: number, counts: Record<string, number>, filtered: boolean,
+ *   cats: { name: string, n: number }[], cat: string, groups: { name: string, list: object[] }[]|null }}
+ *   cats：分類（數字＝符合目前搜尋的）；groups：原本順序、品項夠多時依分類分組（不分組＝null）
  */
-export function queryItems(items, { q = '', filter = '', sort = '', dir = '' } = {}, kind = 'stock') {
+export function queryItems(items, { q = '', filter = '', sort = '', dir = '', cat = '' } = {}, kind = 'stock') {
   const filters = kind === 'items' ? ITEM_FILTERS : STOCK_FILTERS;
   const words = searchWords(q);
-  const found = items.filter((i) => matchesWords(words, i.name, i.note));
+  const searched = items.filter((i) => matchesWords(words, i.name, i.note, itemCategory(i)));
+  const cats = shouldGroup(items) ? groupItems(searched).map((g) => ({ name: g.name, n: g.list.length })) : [];
+  if (!cats.some((c) => c.name === cat) && !(cat && shouldGroup(items) && items.some((i) => itemCategory(i) === cat))) cat = '';
+  const found = cat ? searched.filter((i) => itemCategory(i) === cat) : searched;
   const counts = Object.fromEntries(Object.entries(filters).map(([k, f]) => [k, found.filter(f).length]));
   const test = filters[filter];
   const rows = (test ? found.filter(test) : found).map((item, at) => ({ item, at }));
@@ -65,5 +71,7 @@ export function queryItems(items, { q = '', filter = '', sort = '', dir = '' } =
     // 一樣的時候照原本順序
     rows.sort((a, b) => by.cmp(a.item, b.item) * sign || a.at - b.at);
   }
-  return { rows: rows.map((r) => r.item), words, total: items.length, matched: found.length, counts, filtered: !!(words.length || test) };
+  const list = rows.map((r) => r.item);
+  const groups = !by && !cat && cats.length > 1 && list.length >= 2 ? groupItems(list).filter((g) => g.list.length) : null;
+  return { rows: list, words, total: items.length, matched: found.length, counts, filtered: !!(words.length || test || cat), cats, cat, groups };
 }

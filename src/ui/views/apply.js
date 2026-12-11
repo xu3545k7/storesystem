@@ -46,12 +46,45 @@ function serviceCard(wf) {
     </article>`;
 }
 
-/** 業務清單（搜尋時只重畫這塊） */
-export function serviceList(services, filters) {
-  const list = filterServices(services, filters);
-  if (!services.length) return '<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-600 text-lg">目前沒有您可以申請的業務</p>';
-  if (!list.length) return '<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-600 text-lg">找不到符合的申請業務</p>';
-  return `<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">${list.map(serviceCard).join('')}</div>`;
+/** 申請頁的「📒 紀錄歸檔」分類：可以直接登記的登記表 */
+export const REG_CATEGORY = '📒 紀錄歸檔';
+
+function filterRegisters(registers, { q = '', category = '' }) {
+  if (category && category !== REG_CATEGORY) return [];
+  const k = lower(q).trim();
+  return registers.filter((r) => !k || [r.name, r.desc, REG_CATEGORY, ...r.fields.map((f) => f.label)].some((v) => lower(v).includes(k)));
+}
+
+function registerCard(reg) {
+  const must = reg.fields.filter((f) => f.required).map((f) => f.label);
+  const opt = reg.fields.filter((f) => !f.required).map((f) => f.label);
+  const fieldsLine = [must.length ? `要填：${esc(must.join('、'))}` : '', opt.length ? `選填：${esc(opt.join('、'))}` : ''].filter(Boolean).join('；');
+  return `
+    <article class="bg-white rounded-2xl border-2 border-lime-600 hover:border-lime-700 p-4 flex flex-col gap-2">
+      <div class="flex items-start gap-3">
+        <span class="text-5xl" aria-hidden="true">${esc(reg.icon || '📒')}</span>
+        <div class="flex-1 min-w-0">
+          <h3 class="text-xl font-extrabold">${esc(reg.name)}</h3>
+          <span class="inline-block mt-0.5 rounded-md bg-lime-50 border border-lime-600 px-2 py-0.5 text-sm text-lime-900">${REG_CATEGORY}</span>
+        </div>
+      </div>
+      ${reg.desc ? `<p class="text-slate-800">${esc(reg.desc)}</p>` : ''}
+      <p class="text-sm text-slate-600">${fieldsLine}</p>
+      <p class="text-sm text-slate-600">不用審核，登記了就記進登記表${reg.count ? `・目前 ${reg.count} 筆` : ''}</p>
+      <div class="flex flex-wrap gap-2 mt-auto pt-1">
+        <button onclick="App.applyRegAdd(${jsArg(reg.id)})" class="flex-1 min-h-[48px] px-4 rounded-xl bg-lime-700 hover:bg-lime-800 text-white font-bold">📝 登記一筆</button>
+        <button onclick="App.regJump(${jsArg(reg.id)})" class="${BTN} border-slate-400 hover:bg-slate-100">看登記表 ↗</button>
+      </div>
+    </article>`;
+}
+
+/** 業務清單（搜尋時只重畫這塊）；registers＝可以直接登記的登記表 */
+export function serviceList(services, filters, registers = []) {
+  const list = filters.category === REG_CATEGORY ? [] : filterServices(services, filters);
+  const regs = filterRegisters(registers, filters);
+  if (!services.length && !registers.length) return '<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-600 text-lg">目前沒有您可以申請的業務</p>';
+  if (!list.length && !regs.length) return '<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center text-slate-600 text-lg">找不到符合的申請業務</p>';
+  return `<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">${list.map(serviceCard).join('')}${regs.map(registerCard).join('')}</div>`;
 }
 
 const MINE_TABS = { active: '進行中', done: '已結案', rejected: '被駁回／撤回', all: '全部' };
@@ -64,8 +97,9 @@ function mineFilter(records, userId, tab) {
   return mine;
 }
 
-export function applyView({ services, filters, records, ctx }) {
+export function applyView({ services, registers = [], filters, records, ctx }) {
   const categories = [...new Set(services.map(categoryOf))].sort();
+  if (registers.length) categories.push(REG_CATEGORY);
   const chip = (value, label) => `<button onclick="App.setApplyCategory(${jsArg(value)})" aria-pressed="${filters.category === value}"
     class="${BTN} ${filters.category === value ? 'border-blue-700 bg-blue-700 text-white' : 'border-slate-300 bg-white hover:bg-slate-100'}">${esc(label)}</button>`;
   const mine = mineFilter(records, ctx.user.id, filters.mine);
@@ -75,11 +109,11 @@ export function applyView({ services, filters, records, ctx }) {
     <p class="text-slate-700 mb-3">選擇要申請的業務，填好表單送出即可，進度會即時通知您。新上線的業務會標示 <span class="rounded-md bg-red-600 px-1.5 text-sm font-bold text-white">NEW</span>。</p>
     <div class="bg-white rounded-2xl border-2 border-slate-200 p-3 mb-3">
       <label for="apply-q" class="sr-only">搜尋申請業務</label>
-      <input id="apply-q" type="search" value="${esc(filters.q)}" placeholder="🔍 搜尋業務，例如：領貨、報修、口罩…"
+      <input id="apply-q" type="search" value="${esc(filters.q)}" placeholder="🔍 搜尋業務或登記表，例如：領貨、報修、鑰匙…"
         class="w-full min-h-[52px] rounded-xl border-2 border-slate-400 px-3 text-lg" oninput="App.setApplyQuery(this.value)">
       ${categories.length > 1 ? `<div class="flex flex-wrap gap-2 mt-3" role="group" aria-label="分類">${chip('', '全部')}${categories.map((c) => chip(c, c)).join('')}</div>` : ''}
     </div>
-    <div id="apply-services">${serviceList(services, filters)}</div>
+    <div id="apply-services">${serviceList(services, filters, registers)}</div>
 
     <section class="mt-8" aria-labelledby="h-mine-apply">
       <h2 id="h-mine-apply" class="text-xl font-extrabold mb-3">🗂️ 我的申請</h2>

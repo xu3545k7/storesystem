@@ -8,7 +8,9 @@ import { pager } from './history.js';
 import { t } from '../terms.js';
 import { accessPicker } from './access-picker.js';
 import { deletedSection } from './trash.js';
+import { typeIcon } from './item-types.js';
 import { groupByLocation } from '../../core/locations.js';
+import { guessCategory, itemCategory, groupItems, groupedOptions, shouldGroup, groupBy, unitGroupOf, OTHER_GROUP } from '../../domain/item-groups.js';
 
 const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
@@ -134,7 +136,8 @@ function warehouseCard(wh, summary, { canManage, canSettings, canEditAccess = fa
         ${canManage ? `
           <button onclick="App.openReceive()" class="min-h-[48px] px-4 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold">＋ 進貨單</button>
           <button onclick="App.openAdjust()" class="${BTN} border-purple-600 text-purple-800 hover:bg-purple-50">盤點調整</button>
-          <button onclick="App.openTransfer()" class="${BTN} border-amber-600 text-amber-900 hover:bg-amber-50">🔁 移轉到其他倉庫</button>` : ''}
+          <button onclick="App.openTransfer()" class="${BTN} border-amber-600 text-amber-900 hover:bg-amber-50">🔁 移轉到其他倉庫</button>
+          <button onclick="App.openItemTypes()" class="${BTN} border-blue-600 text-blue-900 hover:bg-blue-50" title="品項分哪些類型、自動歸類的關鍵字">🗂️ 類型設定</button>` : ''}
         <button onclick="App.openStocktake()" class="${BTN} border-teal-600 text-teal-900 hover:bg-teal-50" title="${canManage ? '匯出、匯入盤存表（.ods／.xlsx／.csv）' : '匯出盤存表（.ods／.csv）'}">📋 盤存表${canManage ? '匯出／匯入' : ''}</button>
         ${canSettings ? `<button onclick="App.openWarehouseForm('${esc(wh.id)}')" class="${BTN} border-slate-400 hover:bg-slate-100">⚙️ 倉庫設定</button>` : ''}
       </div>
@@ -163,7 +166,7 @@ function noServiceNotice(wh, summary, canCreateWorkflow, joinable = []) {
 /* ---------- 庫存清單：搜尋、篩選、排序（「目前庫存」「品項設定」共用） ---------- */
 
 /** 清單的條件（App.state.inv.list） */
-export const emptyInvList = () => ({ q: '', stock: '', items: '', sort: '', dir: '' });
+export const emptyInvList = () => ({ q: '', stock: '', items: '', sort: '', dir: '', cat: '' });
 
 /** 排序方向的說明 */
 const dirText = (sort, dir) => {
@@ -196,7 +199,7 @@ function searchBox(list, count) {
 }
 
 /** 篩選鈕＋排序＋筆數 */
-function listTools(kind, list, r) {
+function listTools(kind, list, r, canManage = false) {
   const sel = list[kind];
   const chip = (key, label, n) => {
     const on = sel === key;
@@ -207,6 +210,7 @@ function listTools(kind, list, r) {
   const chips = filterLabels(kind).filter(([k]) => r.counts[k] || sel === k).map(([k, label]) => chip(k, label, r.counts[k] || 0)).join('');
   const dir = list.dir || defaultSortDir(list.sort);
   return `
+    ${catChips(r, canManage)}
     <div role="group" aria-label="篩選" class="flex gap-2 overflow-x-auto no-scrollbar sm:flex-wrap -mx-1 px-1">
       ${chip('', '全部', r.matched)}${chips}
     </div>
@@ -222,6 +226,31 @@ function listTools(kind, list, r) {
       </div>
     </div>`;
 }
+
+/** 📂 分類鈕（品項夠多才有）：點了只看這一類，再點一次＝全部 */
+function catChips(r, canManage = false) {
+  if (r.cats.length < 2 && !r.cat) return '';
+  const chip = (name, label, n) => {
+    const on = r.cat === name;
+    return `<button type="button" data-cat="${esc(name)}" aria-pressed="${on}" onclick="App.invList('cat', this.dataset.cat, true)"
+      class="shrink-0 min-h-[44px] px-3 rounded-xl border-2 font-semibold whitespace-nowrap ${on ? 'bg-blue-700 border-blue-700 text-white' : 'bg-white border-blue-200 text-blue-900 hover:bg-blue-50'}">${esc(label)}
+      <span class="ml-1 text-sm ${on ? '' : 'text-slate-600'}">${n}</span></button>`;
+  };
+  return `<div role="group" aria-label="分類" class="mb-2 flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap -mx-1 px-1">
+      <span class="shrink-0 font-bold inline-flex items-center">${typeIcon('', r.whId || '', canManage, { label: ' 類型' })}</span>
+      ${chip('', '全部', r.cats.reduce((n, c) => n + c.n, 0))}${r.cats.map((c) => chip(c.name, c.name, c.n)).join('')}
+      ${canManage ? '<button type="button" onclick="App.openItemTypes()" class="shrink-0 min-h-[44px] px-3 rounded-xl border-2 border-dashed border-blue-500 font-semibold text-blue-800 hover:bg-blue-50 whitespace-nowrap">⚙️ 類型設定</button>' : ''}
+    </div>`;
+}
+
+/**
+ * 依分類分組畫（原本順序、品項夠多時）；不分組就直接畫
+ * @param {{ groups: {name, list}[]|null, rows: object[] }} r
+ * @param {(list: object[]) => string} body 一組的內容
+ * @param {(g: {name, list}) => string} head 組的標題
+ */
+const byGroups = (r, body, head) => (r.groups ? r.groups.map((g) => head(g) + body(g.list)).join('') : body(r.rows));
+const groupTitle = (g, whId = '', can = false) => `<span class="inline-flex items-center gap-1">${typeIcon(g.name, whId, can)} ${esc(g.name)}</span><span class="ml-2 text-base font-normal text-slate-600">${g.list.length} 項</span>`;
 
 /** 找不到 */
 const noMatch = (list, r, kind) => {
@@ -260,10 +289,10 @@ function stockTab(summary, canManage, list) {
 
 /** 目前庫存：篩選鈕＋表格（電腦）／卡片（手機）；搜尋、篩選時只重畫這一塊 */
 export function stockResults(summary, canManage, list = emptyInvList()) {
-  const r = queryItems(summary.items.filter((i) => i.active), { q: list.q, filter: list.stock, sort: list.sort, dir: list.dir }, 'stock');
+  const r = queryItems(summary.items.filter((i) => i.active), { q: list.q, filter: list.stock, sort: list.sort, dir: list.dir, cat: list.cat }, 'stock');
   const name = (i) => `<span class="font-semibold">${markWords(i.name, r.words)}</span>${i.note ? `<span class="block text-sm text-slate-600">${markWords(i.note, r.words)}</span>` : ''}`;
   return `
-    ${listTools('stock', list, r)}
+    ${listTools('stock', list, r, canManage)}
     ${r.rows.length ? `
     <div data-keep-scroll="inv-table-1" class="hidden md:block bg-white rounded-2xl border-2 border-slate-200 overflow-x-auto">
       <table class="w-full text-left">
@@ -280,7 +309,7 @@ export function stockResults(summary, canManage, list = emptyInvList()) {
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-200">
-          ${r.rows.map((i) => {
+          ${byGroups(r, (rows) => rows.map((i) => {
             const st = stockStatus(i);
             return `<tr class="hover:bg-blue-50">
               <td class="p-3"><div class="flex items-center gap-3">${thumb(i, 'w-14 h-14', { canManage })}<div>${name(i)}</div></div></td>
@@ -295,12 +324,12 @@ export function stockResults(summary, canManage, list = emptyInvList()) {
                 <button onclick="App.invLedgerFor('${esc(i.id)}')" class="${BTN} border-slate-400 hover:bg-slate-100 whitespace-nowrap">紀錄</button>
               </div></td>
             </tr>`;
-          }).join('')}
+          }).join(''), (g) => `<tr class="bg-slate-100"><th colspan="8" scope="colgroup" class="px-3 py-2 text-left text-lg font-extrabold">${groupTitle(g, summary.warehouseId, canManage)}</th></tr>`)}
         </tbody>
       </table>
     </div>
-    <ul class="md:hidden space-y-3">
-      ${r.rows.map((i) => {
+    <div class="md:hidden">${byGroups(r, (rows) => `<ul class="space-y-3 mb-3">
+      ${rows.map((i) => {
         const st = stockStatus(i);
         return `<li class="${BOX}">
           <div class="flex items-start gap-3">
@@ -318,7 +347,7 @@ export function stockResults(summary, canManage, list = emptyInvList()) {
           </div>
         </li>`;
       }).join('')}
-    </ul>` : noMatch(list, r, 'stock')}`;
+    </ul>`, (g) => `<h3 class="pt-2 pb-2 text-lg font-extrabold">${groupTitle(g, summary.warehouseId, canManage)}</h3>`)}</div>` : noMatch(list, r, 'stock')}`;
 }
 
 /** 進出紀錄：篩選 + 清單 + 分頁 */
@@ -335,7 +364,7 @@ export function ledgerView({ query, result, items }) {
         <label for="lg-item" class="block font-bold mb-1">品項</label>
         <select id="lg-item" class="${sel}" onchange="App.invFilter('itemId', this.value)">
           <option value="">全部品項</option>
-          ${items.map((i) => `<option value="${esc(i.id)}" ${query.itemId === i.id ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}
+          ${itemOptgroups(items, (i) => `<option value="${esc(i.id)}" ${query.itemId === i.id ? 'selected' : ''}>${esc(i.name)}</option>`)}
         </select>
       </div>
       <div>
@@ -426,17 +455,17 @@ function itemsTab(summary, canManage, deleted = [], list = emptyInvList()) {
 
 /** 品項設定：篩選鈕＋卡片 */
 export function itemsResults(summary, canManage, list = emptyInvList()) {
-  const r = queryItems(summary.items, { q: list.q, filter: list.items, sort: list.sort, dir: list.dir }, 'items');
+  const r = queryItems(summary.items, { q: list.q, filter: list.items, sort: list.sort, dir: list.dir, cat: list.cat }, 'items');
   return `
-    ${listTools('items', list, r)}
-    ${r.rows.length ? `<div class="grid gap-3 md:grid-cols-2">
-      ${r.rows.map((i) => `
+    ${listTools('items', list, r, canManage)}
+    ${r.rows.length ? byGroups(r, (rows) => `<div class="grid gap-3 md:grid-cols-2 mb-4">
+      ${rows.map((i) => `
         <section class="${BOX} ${i.active ? '' : 'bg-slate-50'}">
           <div class="flex flex-wrap items-start gap-3">
             ${thumb(i, 'w-24 h-24', { canManage })}
             <div class="flex-1 min-w-[140px]">
               <h3 class="text-lg font-extrabold">${markWords(i.name, r.words)}${i.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm text-slate-800">已停用</span>'}</h3>
-              <p class="text-slate-700">單位：${esc(i.unit)}・${esc(t('stock.minimum'))}：${i.safety_stock || '未設定'}</p>
+              <p class="text-slate-700">單位：${esc(i.unit)}・${esc(t('stock.minimum'))}：${i.safety_stock || '未設定'}・📂 ${esc(itemCategory(i))}${i.category ? '' : '<span class="text-sm text-slate-500">（自動）</span>'}</p>
               <p class="text-slate-700">${esc(t('stock.available'))} <b>${i.available}</b>（${esc(t('stock.onHand'))} ${i.stock}）</p>
               ${i.image ? '' : '<p class="text-sm text-amber-800">尚未上傳圖片</p>'}
               ${i.note ? `<p class="text-sm text-slate-600">${markWords(i.note, r.words)}</p>` : ''}
@@ -447,7 +476,7 @@ export function itemsResults(summary, canManage, list = emptyInvList()) {
             </div>` : ''}
           </div>
         </section>`).join('')}
-    </div>` : noMatch(list, r, 'items')}`;
+    </div>`, (g) => `<h3 class="pt-2 pb-2 text-lg font-extrabold">${groupTitle(g, summary.warehouseId, canManage)}</h3>`) : noMatch(list, r, 'items')}`;
 }
 
 const modalHead = (title) => `
@@ -461,8 +490,17 @@ const modalFoot = (label, cls) => `
     <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>
     <button type="submit" class="flex-[2] min-h-[52px] rounded-xl text-white text-lg font-bold ${cls}">${label}</button>
   </div>`;
-const itemOptions = (items, selected) => items.filter((i) => i.active)
-  .map((i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.onHand'))} ${i.stock} ${esc(i.unit)}）</option>`).join('');
+/**
+ * 品項下拉的選項：多的時候依分類用 <optgroup> 分組；少的時候平平列（有 label 就包一層）
+ * @param {object[]} list
+ * @param {(i: object) => string} opt 一個 <option>
+ * @param {string} [label] 不分組時外面那層 optgroup 的名稱
+ */
+export const itemOptgroups = (list, opt, label = '') => (shouldGroup(list)
+  ? groupedOptions(list, opt, { esc })
+  : label ? `<optgroup label="${esc(label)}">${list.map(opt).join('')}</optgroup>` : list.map(opt).join(''));
+const itemOptions = (items, selected) => itemOptgroups(items.filter((i) => i.active),
+  (i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.onHand'))} ${i.stock} ${esc(i.unit)}）</option>`);
 
 /** 進貨單「品項」下拉的「新品項」選項值 */
 export const NEW_ITEM = '__new';
@@ -513,7 +551,7 @@ export function receiptLineHtml(items, n, selected = '', qty = '') {
         <div class="flex-1 min-w-[180px]"><label for="${id}-item" class="block font-bold mb-1">品項</label>
           <select id="${id}-item" data-k="item" onchange="App.receiptLineChanged(${n})" class="${INPUT}">
             <option value="">請選擇…</option>
-            <optgroup label="現有品項">${items.filter((i) => i.active).map((i) => `<option value="${esc(i.id)}" data-unit="${esc(i.unit)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（現有 ${i.stock} ${esc(i.unit)}）</option>`).join('')}</optgroup>
+            ${itemOptgroups(items.filter((i) => i.active), (i) => `<option value="${esc(i.id)}" data-unit="${esc(i.unit)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（現有 ${i.stock} ${esc(i.unit)}）</option>`, '現有品項')}
             <optgroup label="清單裡沒有？"><option value="${NEW_ITEM}">＋ 新品項（自己輸入名稱）</option></optgroup>
           </select></div>
         <div class="w-32"><label for="${id}-qty" class="block font-bold mb-1">數量<span id="${id}-unit" class="font-normal text-slate-600">${unit ? `（${esc(unit)}）` : ''}</span></label>
@@ -565,7 +603,7 @@ export function transferLineHtml(items, n, selected = '') {
         <div class="flex-1 min-w-[180px]"><label for="${id}-item" class="block font-bold mb-1">品項</label>
           <select id="${id}-item" data-k="item" class="${INPUT}">
             <option value="">請選擇…</option>
-            ${list.map((i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.available'))} ${i.available} ${esc(i.unit)}）</option>`).join('')}
+            ${itemOptgroups(list, (i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.available'))} ${i.available} ${esc(i.unit)}）</option>`)}
           </select></div>
         <div class="w-28"><label for="${id}-qty" class="block font-bold mb-1">數量</label>
           <input id="${id}-qty" data-k="qty" type="number" inputmode="numeric" min="1" class="${INPUT} text-xl font-bold"></div>
@@ -627,18 +665,32 @@ export function adjustModal(items, selected = '') {
 }
 
 /** @param {object[]} items 這個倉庫的品項（單位的下拉選單列出在用的） */
-export function itemModal(item = null, presetName = '', items = []) {
+/** 類型下拉的「自動」選項：依關鍵字會歸到哪一類 */
+export const autoLabel = (guess) => `自動（依關鍵字${guess === OTHER_GROUP ? '：目前沒有符合的，放「其他」' : `：${guess}`}）`;
+
+/**
+ * @param {{name, words}[]} types 這個倉庫的類型（🗂️ 類型設定）
+ * @param {boolean} canTypes 可以改類型設定（倉庫管理人員）
+ */
+export function itemModal(item = null, presetName = '', items = [], types = [], canTypes = false) {
   const isNew = !item;
   return `
     <form id="inv-form" class="p-5 space-y-4" novalidate>
       ${modalHead(isNew ? '＋ 新增品項' : `編輯品項：${esc(item.name)}`)}
       <div><label for="it-name" class="block font-bold mb-1">品項名稱（同一個倉庫內不可重複，建立後不可改）</label>
-        ${isNew ? `<input id="it-name" maxlength="30" value="${esc(presetName)}" placeholder="例：成人紙尿褲(箱)" class="${INPUT}">`
+        ${isNew ? `<input id="it-name" maxlength="30" value="${esc(presetName)}" oninput="App.itemCatGuess(this.value)" placeholder="例：成人紙尿褲(箱)" class="${INPUT}">`
           : `<p class="min-h-[48px] flex items-center font-bold">${esc(item.name)}<span class="ml-2 font-normal text-slate-600">（建立後不可改）</span></p>`}</div>
       <div class="grid grid-cols-2 gap-3">
         <div><label for="it-unit" class="block font-bold mb-1">單位</label>${unitPicker('it-unit', items, item?.unit || '')}</div>
         <div><label for="it-safety" class="block font-bold mb-1">${esc(t('stock.minimum'))}</label><input id="it-safety" type="number" inputmode="numeric" min="0" value="${esc(item?.safety_stock ?? 0)}" class="${INPUT}"></div>
       </div>
+      <div><div class="flex flex-wrap items-end justify-between gap-2 mb-1"><label for="it-cat" class="font-bold">類型（品項多時依類型分組）</label>
+          ${canTypes ? '<button type="button" onclick="App.openItemTypes()" class="min-h-[40px] px-2 rounded-lg text-sm font-semibold text-blue-800 underline hover:bg-blue-50">⚙️ 類型設定 ↗</button>' : ''}</div>
+        <select id="it-cat" class="${INPUT}">
+          <option value="" data-auto>${esc(autoLabel(guessCategory(item?.name || presetName, types)))}</option>
+          ${types.map((x) => `<option value="${esc(x.name)}" ${item?.category === x.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+          ${item?.category && !types.some((x) => x.name === item.category) ? `<option value="${esc(item.category)}" selected>${esc(item.category)}</option>` : ''}
+        </select></div>
       <div><label for="it-note" class="block font-bold mb-1">備註（選填）</label><input id="it-note" maxlength="60" value="${esc(item?.note || '')}" class="${INPUT}"></div>
       <div>
         <span class="block font-bold mb-1">品項圖片（同仁填單時看圖選品項）</span>

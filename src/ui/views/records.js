@@ -67,7 +67,10 @@ export function actionButtons(rec, { user, access }, only = 'all') {
     // 扣庫存的步驟：提醒按下去會自動扣
     const stockTip = def.id === deductTaskOf(rec.snapshot) && !rec.stockOut
       ? `<p class="w-full text-sm font-semibold text-blue-900">📦 按下後系統會自動${esc(stockOutText(rec))}</p>` : '';
-    return `<div class="w-full flex flex-wrap gap-2 ${asProxy ? 'rounded-xl border-2 border-dashed border-slate-300 p-2' : on ? 'rounded-xl border-2 border-violet-300 bg-violet-50/50 p-2' : ''}">${tag}${buttons}${stockTip}</div>`;
+    // 途中才填的欄位：提醒按下去時要填什麼
+    const fill = (rec.snapshot?.fields || []).filter((f) => f.fill_at === def.id);
+    const fillTip = fill.length ? `<p class="w-full text-sm font-semibold text-slate-700">✏️ 按下去時要填：${fill.map((f) => esc(f.label)).join('、')}</p>` : '';
+    return `<div class="w-full flex flex-wrap gap-2 ${asProxy ? 'rounded-xl border-2 border-dashed border-slate-300 p-2' : on ? 'rounded-xl border-2 border-violet-300 bg-violet-50/50 p-2' : ''}">${tag}${buttons}${fillTip}${stockTip}</div>`;
   };
   return [...own.map((t) => group(t, false)), ...proxy.map((t) => group(t, true))].join('');
 }

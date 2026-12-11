@@ -31,7 +31,7 @@ export function historyRounds(rec) {
 }
 const VERB = {
   submit: '送出申請', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報有問題', remind: '提醒確認',
-  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', withdraw: '撤回',
+  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回',
 };
 
 const metaLine = (h) => `${esc(fmtTime(h.time))}・${esc(h.actorName)}`;
@@ -43,6 +43,10 @@ const noteBox = (note, tone = 'slate') => (note
  * 一個步驟在時間軸上的內容
  * @param {object} [ctx] { user, access }：扣庫存的提醒只給能處理這一步的人
  */
+/** 這一步填了什麼（途中才填的欄位） */
+const filledBox = (h) => (h?.filled?.length
+  ? `<dl class="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-sm grid grid-cols-[auto_1fr] gap-x-2">${h.filled.map((x) => `<dt class="text-slate-600">${esc(x.label)}</dt><dd class="font-semibold break-words">${esc(x.text)}</dd>`).join('')}</dl>` : '');
+
 function taskHtml(rec, def, ctx = null) {
   const st = rec.tasks?.[def.id];
   const status = st?.status || 'waiting';
@@ -53,7 +57,10 @@ function taskHtml(rec, def, ctx = null) {
   const modeLabel = modesOf(def.type)[def.mode]?.label || '';
   let body = '';
 
-  if (def.type === 'NOTIFY') {
+  if (def.type === 'REGISTER') {
+    const reg = entries.find((h) => h.action === 'register');
+    body = reg ? `<p class="text-slate-700">${esc(fmtTime(reg.time))}・${esc(reg.note)}</p>` : '<p class="text-slate-500">走到這一步時自動登記到登記表</p>';
+  } else if (def.type === 'NOTIFY') {
     const sent = entries.find((h) => h.action === 'notify');
     body = sent
       ? `<p class="text-slate-700">${esc(fmtTime(sent.time))}・${esc(sent.note)}</p>`
@@ -78,11 +85,14 @@ function taskHtml(rec, def, ctx = null) {
     const rej = entries.find((h) => h.action === 'reject');
     if (doneEntry) {
       const verb = doneEntry.action === 'confirm' ? `確認${doneEntry.resolved ? '沒問題了' : ''}` : '';
-      body = `<p class="text-slate-700">✓ ${metaLine(doneEntry)}${verb ? ` ${esc(verb)}` : ''}</p>${noteBox(doneEntry.note)}${stockBox(doneEntry)}`;
+      body = `<p class="text-slate-700">✓ ${metaLine(doneEntry)}${verb ? ` ${esc(verb)}` : ''}</p>${filledBox(doneEntry)}${noteBox(doneEntry.note)}${stockBox(doneEntry)}`;
     } else if (rej) body = `<p class="text-red-800 font-semibold">✕ ${metaLine(rej)} 駁回</p>${noteBox(rej.note, 'red')}`;
     else if (status === 'active') body = `<p class="font-semibold text-amber-800 animate-pulse">⏳ 等待 ${esc(waitingFor(rec, def, st))}${def.type === 'CONFIRM' ? ' 確認' : ''}</p>`;
     else if (status === 'cancelled') body = `<p class="text-slate-500">已取消（${rec.status === 'WITHDRAWN' ? '申請人撤回' : rec.status === 'RETURNED' ? '退回申請人補正' : '流程被駁回'}）</p>`;
     else body = `<p class="text-slate-500">負責：${esc(def.assignees.map((s) => slotLabel(s, names, rec)).join('、'))}</p>`;
+    // 這一步要填的欄位（還沒填時提醒）
+    const fill = (rec.snapshot?.fields || []).filter((f) => f.fill_at === def.id);
+    if (fill.length && !doneEntry && !rej && status !== 'cancelled') body += `<p class="mt-1 text-sm text-slate-600">✏️ 這一步要填：${esc(fill.map((f) => f.label).join('、'))}</p>`;
     // 扣庫存的步驟：還沒完成前提醒「完成時會自動扣」（只給能處理這一步的人看）
     const canDo = !!ctx?.access && ctx.access.canActTask(ctx.user, rec, def.id);
     if (!doneEntry && !rej && status !== 'cancelled' && def.id === deductTaskOf(rec.snapshot) && !rec.stockOut && canDo) {

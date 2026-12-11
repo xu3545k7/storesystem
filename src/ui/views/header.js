@@ -43,8 +43,8 @@ function bottomNav(current, todoCount, moreBadge = 0) {
       <div class="grid grid-cols-4">
         ${item('home', '🏠', '首頁', todoCount)}
         ${item('apply', '📝', '申請')}
-        ${item('history', '📋', '紀錄', 0, "App.navTo('history')", current === 'history' || current === 'archive')}
-        ${item('more', '☰', '更多', moreBadge, 'App.openMobileMenu()', !MOBILE_MAIN.includes(current) && current !== 'archive')}
+        ${item('history', '📋', '紀錄', 0, "App.navTo('history')", current === 'history' || current === 'archive' || current === 'registers')}
+        ${item('more', '☰', '更多', moreBadge, 'App.openMobileMenu()', !MOBILE_MAIN.includes(current) && current !== 'archive' && current !== 'registers')}
       </div>
     </nav>`;
 }
@@ -133,6 +133,7 @@ export const RECORDS_MENU = [
   { title: '', items: [
     { view: 'history', label: '📋 歷史紀錄搜尋' },
     { view: 'archive', label: '🗄️ 歸檔查詢' },
+    { view: 'registers', label: '📒 登記表' },
   ] },
 ];
 /** 📊 報表：看得到才有（看全部報表的權限、看得到的倉庫、自己管的單位、看得到全部單據的業務） */

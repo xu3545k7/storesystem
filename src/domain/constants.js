@@ -19,6 +19,7 @@ export const STEP_TYPES = {
   APPROVE: { icon: '✅', name: '審核',     auto: false, chip: 'bg-amber-50 text-amber-900 border-amber-500' },
   EXECUTE: { icon: '🛠️', name: '處理',     auto: false, chip: 'bg-blue-50 text-blue-900 border-blue-500' },
   CONFIRM: { icon: '👍', name: '確認',     auto: false, chip: 'bg-teal-50 text-teal-900 border-teal-500' },
+  REGISTER: { icon: '📒', name: '紀錄歸檔', auto: true,  chip: 'bg-lime-50 text-lime-900 border-lime-600' },
   ARCHIVE: { icon: '🗄️', name: '歸檔',     auto: true,  chip: 'bg-green-50 text-green-900 border-green-600' },
   AMEND:   { icon: '✏️', name: '資料修正', auto: true,  chip: 'bg-purple-50 text-purple-900 border-purple-500' },
 };

@@ -38,7 +38,7 @@ import { quotaSummary } from './quota.js';
 import { pickWarehouse } from './inventory.js';
 import { Errors } from '../shared/errors.js';
 import { nowISO } from '../shared/time.js';
-import { MAX_NOTE_LENGTH } from './validation.js';
+import { MAX_NOTE_LENGTH, validateFormData } from './validation.js';
 
 const REMIND_GAP_MS = 10 * 60 * 1000; // 同一步驟「提醒確認」的最短間隔
 export const STOCK_FIX_ID = 'stock_fix'; // 自動扣不下去時，加給倉庫管理人員的「補扣帳」步驟
@@ -151,6 +151,14 @@ export function createEngine({
     rec.tasks[task.id] = st;
     // 「申請人的單位主管」以啟動當下的單位設定為準
     if (usesUnitSupervisor(task)) rec.unitSupervisors = supervisorsOf(rec.unitId);
+
+    if (task.type === 'REGISTER') {
+      // 📒 紀錄歸檔：自動登記到登記表（寫入在資料層的同一個交易，見 local-data-source 的 commit）
+      rec.history.push({ ...systemEntry(task), action: 'register', note: '登記到登記表' });
+      out.events.push({ type: 'register', recordId: rec.id, taskId: task.id, label: task.label, registerId: task.register_id, map: task.register_map || {} });
+      st.status = 'done';
+      return;
+    }
 
     if (task.type === 'NOTIFY') {
       const recipients = resolveSlots(task.targets, users(), rec, org);
@@ -454,7 +462,7 @@ export function createEngine({
    * @param {object} original 資料庫中目前的單據（不會被修改）
    * @param {{ taskId: string, decision: 'approve'|'reject'|'execute', note?: string }} action
    */
-  function act(original, user, { taskId, decision, note = '' } = {}) {
+  function act(original, user, { taskId, decision, note = '', data = null } = {}) {
     if (!original?.snapshot) throw Errors.notFound('找不到此單據的流程');
     const def = findTask(original, taskId);
     if (!def) throw Errors.notFound('找不到此步驟');
@@ -473,6 +481,14 @@ export function createEngine({
       actorId: user.id, actorName, time: now(), note, ...(on ? { onBehalfOf: on.id, onBehalfOfName: displayName(on) } : {}),
     };
     remember(rec, [user]);
+    // 途中才填的欄位（掛在這一步）：按核准／完成／確認時一起填；退回、駁回、回報問題不用填
+    const fillFields = (rec.snapshot.fields || []).filter((f) => f.fill_at === taskId);
+    if (fillFields.length && ['approve', 'execute', 'confirm'].includes(decision)) {
+      const { ok, data: filled, errors } = validateFormData(rec.snapshot, data || {}, { step: taskId });
+      if (!ok) throw Errors.invalid('請先填好這一步要填的欄位', errors);
+      Object.assign(rec.data, filled);
+      entry.filled = fillFields.map((f) => ({ key: f.key, label: f.label, text: fieldText(f, filled[f.key]) })).filter((x) => x.text);
+    }
     if (def.gate === 'quota' && rec.quota && (decision === 'approve' || decision === 'reject')) {
       // 超量審核的結果永久保留在單據上（核准也留紀錄）
       Object.assign(rec.quota, {

@@ -15,7 +15,7 @@ import { tablesXlsx } from './table-file.js';
 
 const VERB = {
   submit: '送出申請', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報有問題', remind: '提醒確認',
-  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', withdraw: '撤回',
+  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回',
 };
 
 export { wantsFile, wantsRecordFile };

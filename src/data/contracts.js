@@ -398,7 +398,7 @@ export const DATA_SOURCE_CONTRACT = {
   reports: ['available', 'get'],
   quota: ['check', 'items'],
   locations: ['list', 'save', 'remove', 'move'],
-  inventory: ['catalog', 'summary', 'movements', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
+  inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
   records: ['search', 'list', 'get', 'create', 'act', 'withdraw', 'remind', 'resubmit'],
@@ -410,6 +410,7 @@ export const DATA_SOURCE_CONTRACT = {
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
+  registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'removeRow', 'restoreRow'],
   system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],
 };
 

@@ -90,6 +90,8 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     assetChecks: `${prefix}assetChecks`,         // asset_checks（盤點）
     assetCategories: `${prefix}assetCategories`, // asset_categories（財產類別，可以自己新增）
     relations: `${prefix}relations`,             // relation_groups（🔗 資料關聯：哪些品項／財產是同一個東西）
+    registers: `${prefix}registers`,             // registers（📒 登記表：自己設計欄位的紀錄表）
+    registerRows: `${prefix}registerRows`,       // register_rows（登記表的每一列）
     session: `${prefix}session`,                 // sessions（sessionStorage）
     upgrades: `${prefix}upgrades`,               // 已經做過的一次性升級（不在資料庫裡，部署時改用 migration）
   };
@@ -443,6 +445,8 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.assetCategories, seed.assetCategories);
       write(KEYS.settings, {});
       write(KEYS.relations, { groups: [], dismissed: [] });
+      write(KEYS.registers, []);
+      write(KEYS.registerRows, []);
     },
 
     /**
@@ -464,6 +468,8 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.sequences, {});
       write(KEYS.settings, { setupPending: true }); // 管理員第一次登入：帶他匯入人員、領物
       write(KEYS.relations, { groups: [], dismissed: [] });
+      write(KEYS.registers, []);
+      write(KEYS.registerRows, []);
       svc.ensureElectronicArchive();
     },
 
@@ -486,6 +492,24 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     /** 🔗 資料關聯：{ groups: [{ id, kind, name, members }], dismissed: ['a|b'] } */
     getRelations() { const v = read(KEYS.relations, {}); return { groups: Array.isArray(v.groups) ? v.groups : [], dismissed: Array.isArray(v.dismissed) ? v.dismissed : [] }; },
     saveRelations(v) { write(KEYS.relations, v); },
+    /* ---------- 📒 登記表 ---------- */
+    getRegisters() { return live(read(KEYS.registers, [])); },
+    getAllRegisters() { return read(KEYS.registers, []); },
+    saveRegister(r) {
+      const list = read(KEYS.registers, []);
+      const idx = list.findIndex((x) => x.id === r.id);
+      if (idx >= 0) list[idx] = r; else list.push(r);
+      write(KEYS.registers, list);
+      return r;
+    },
+    getRegisterRows() { return read(KEYS.registerRows, []); },
+    saveRegisterRow(row) {
+      const list = read(KEYS.registerRows, []);
+      const idx = list.findIndex((x) => x.id === row.id);
+      if (idx >= 0) list[idx] = row; else list.push(row);
+      write(KEYS.registerRows, list);
+      return row;
+    },
     saveSettings(map) { write(KEYS.settings, map); },
 
     /* ---------- settings：系統用詞（只存改過的） ---------- */
@@ -795,6 +819,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
           delegations: read(KEYS.delegations, []),
           assets: read(KEYS.assets, []), assetChecks: read(KEYS.assetChecks, []), assetCategories: read(KEYS.assetCategories, []),
           relations: read(KEYS.relations, { groups: [], dismissed: [] }),
+          registers: read(KEYS.registers, []), registerRows: read(KEYS.registerRows, []),
         },
       };
     },
@@ -843,6 +868,8 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.assets, Array.isArray(t.assets) ? t.assets : []);
       write(KEYS.assetChecks, Array.isArray(t.assetChecks) ? t.assetChecks : []);
       write(KEYS.relations, t.relations && typeof t.relations === 'object' && !Array.isArray(t.relations) ? t.relations : { groups: [], dismissed: [] }); // 舊備份沒有
+      write(KEYS.registers, Array.isArray(t.registers) ? t.registers : []); // 舊備份沒有
+      write(KEYS.registerRows, Array.isArray(t.registerRows) ? t.registerRows : []);
       if (Array.isArray(t.assetCategories)) write(KEYS.assetCategories, t.assetCategories);
       else { localStorage.removeItem(KEYS.assetCategories); write(KEYS.assetCategories, buildSeedData().assetCategories); }
       if (Array.isArray(t.warehouses)) write(KEYS.warehouses, t.warehouses);

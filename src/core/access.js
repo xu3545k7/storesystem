@@ -40,7 +40,7 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
   function isAssignee(user, rec, taskId) {
     const st = rec?.tasks?.[taskId];
     const def = findTask(rec, taskId);
-    if (!user || !st || !def || st.status !== 'active' || def.type === 'NOTIFY') return false;
+    if (!user || !st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER') return false;
     // 已經核准過（自己按的，或代理人代他按的）不能再核准一次
     if ((st.approvals || []).some((a) => a.userId === user.id || a.onBehalfOf === user.id)) return false;
     if (def.exclude_applicant && user.id === rec.applicantId) return false; // 不能審核自己的超量申請
@@ -66,7 +66,7 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
     if (!user || !rec || !isActive(rec)) return false;
     const st = rec.tasks?.[taskId];
     const def = findTask(rec, taskId);
-    if (!st || !def || st.status !== 'active' || def.type === 'NOTIFY') return false;
+    if (!st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER') return false;
     return isMine(user, rec, taskId) || can(user, 'record.proxy_act');
   }
 

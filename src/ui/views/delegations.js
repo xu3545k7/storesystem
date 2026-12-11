@@ -7,6 +7,7 @@
  * 放在 <div id="dl-box"> 裡：設定、取消之後只重畫這一塊
  */
 import { titleLabel } from '../../domain/constants.js';
+import { groupedOptions, unitGroupOf } from '../../domain/item-groups.js';
 import { esc } from '../../shared/html.js';
 import { fmtTime, toDateInput } from '../../shared/time.js';
 import { DELEGATION_STATUS, DELEGATION_MAX_DAYS } from '../../domain/delegations.js';
@@ -82,7 +83,7 @@ function form(userId, candidates, { open = false, now = Date.now(), who = '你' 
           <label for="dl-deputy" class="block font-bold mb-1">由誰代理</label>
           <select id="dl-deputy" class="${INPUT}">
             <option value="">請選擇…</option>
-            ${candidates.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${titleLabel(p) ? ` ${esc(titleLabel(p))}` : ''}${p.unitName ? `（${esc(p.unitName)}）` : ''}</option>`).join('')}
+            ${groupedOptions(candidates, (p) => `<option value="${esc(p.id)}">${esc(p.name)}${titleLabel(p) ? ` ${esc(titleLabel(p))}` : ''}${p.unitName ? `（${esc(p.unitName)}）` : ''}</option>`, { keyOf: unitGroupOf(), from: 8, esc })}
           </select>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">

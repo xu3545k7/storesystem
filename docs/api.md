@@ -305,7 +305,8 @@ POST 和 PUT 的規則：
 |---|---|---|---|---|
 | GET | `/inventory/catalog` | — | `200 [{ id, name, unit, image, warehouseId }]`（啟用中倉庫的啟用中品項，不含數量） | 已登入（填單看圖選品項） |
 | POST | `/inventory/items` | `{ warehouseId, name, unit, safety_stock, note, image }` | `201 InventoryItem`（stock = 0） | 能管理該倉庫；名稱在同一倉庫內不可重複 |
-| PUT | `/inventory/items/:id` | `{ unit, safety_stock, note, active, image }` | `200 InventoryItem` | 能管理品項所屬倉庫；`name`、`warehouseId` 不可改。只換圖片時也送整筆（`image: ""` = 移除圖片） |
+| PUT | `/inventory/types` | `{ warehouseId, types: [{ name, words, from? }], items?: [{ id, category }] }` | `200 { warehouse, types, changed }` | 能管理該倉庫。🗂️ 類型設定：類型清單照順序存在倉庫（`itemTypes`）；`from`＝原本名稱（改名時品項跟著換）；拿掉的類型、`category: ""` ＝依關鍵字自動。品項回傳時帶 `type`（實際類型）、`typeAt`（順序） |
+| PUT | `/inventory/items/:id` | `{ unit, safety_stock, note, category, active, image }` | `200 InventoryItem` | 能管理品項所屬倉庫；`name`、`warehouseId` 不可改。只換圖片時也送整筆（`image: ""` = 移除圖片） |
 | POST | `/inventory/receipts` | 進貨單，見下方（帶 `warehouseId`） | `201 Receipt` | 能管理該倉庫 |
 | POST | `/inventory/adjustments` | `{ itemId, counted, reason }` | `201 StockMovement`（type = ADJUST，qty = 差額） | 能管理品項所屬倉庫；數量相同回 422 |
 | POST | `/inventory/transfers` | `{ fromWarehouseId, toWarehouseId, note?, lines: [{ itemId, qty }] }` | `201 { transferNo, from, to, lines, movements, createdItems }` | **兩邊倉庫都能管理**（缺一邊回 403，訊息說明需要對方倉庫的權限） |
@@ -903,6 +904,28 @@ POST 和 PUT 的規則：
 | 方法 | 路徑 | 回應 | 說明 |
 |---|---|---|---|
 | POST | `/system/reset` | `204` | 需要 `system.reset`。**只在測試環境開放**，正式環境請回 404。重置前先自動備份，備份不了回 503；畫面上要打「重置」兩個字 |
+
+### 📒 登記表（規則見 `src/domain/registers.js`）
+
+自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|select|check, required, options?, hint? }], add_by, view_by, managers, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+`register.manage` 可以新增登記表、管理全部；`managers` 管這一個；`add_by` 可以登記（預設所有人）；`view_by` 看全部的列（自己登記的一定看得到）。
+
+| 方法 | 路徑 | 回應 | 說明 |
+|---|---|---|---|
+| GET | `/registers` | `{ canCreate, registers: [{ …, canManage, canViewAll, canAdd, count, missing, lastAt }] }` | 看得到的登記表；`?all=1` 含已停用 |
+| GET | `/registers/options` | `[{ id, name, icon, active, fields }]` | 需要 `workflow.manage`（流程設定 → 🗄️ 歸檔選用） |
+| GET | `/registers/:id` | `{ register, rows, usedBy, files? }` | 列：新的在上面，`mine`、`missing`（待補的必填）；管理的人另外拿到 `add_by／view_by／managers`、哪些流程歸檔時會登記；`files: { folder, sep, error, pending }`＝💽 存成檔案打開時電子檔的資料夾（檔案在 `登記表/<名稱>.xlsx`） |
+| POST | `/registers` | 登記表 | 需要 `register.manage`；`places: [地點…]`＝紙本放哪（空的＝💾 只做電子），最多 5 個、每個 40 字；`sort: { key: 欄位key｜@createdAt｜@by, dir: asc｜desc }`＝預設排序（null＝新登記的在上面），存成的 Excel 也照這個排 |
+| PUT | `/registers/:id` | 登記表 | 管理這個登記表的人；欄位的 `key` 不變，改名不影響舊資料 |
+| DELETE | `/registers/:id` | `{ id, name, usedBy }` | 放到已刪除（保留天數內可以恢復）；流程歸檔時就不再登記 |
+| GET | `/registers/deleted` · POST `/registers/:id/restore` · POST `/registers/:id/purge` | | 需要 `register.manage`；永久刪除連同每一列 |
+| POST | `/registers/:id/import` | `{ added: [id…], dup, bad }` | ⬆ 匯入：`{ rows: [{ 欄位key: 值 }…], fileName }`，一次最多 2000 筆；有問題的、和已經有的一模一樣的略過（畫面上先用 `importPlan` 預覽） |
+| POST | `/registers/:id/rows/remove` | `{ removed }` | `{ ids }` 一次刪好幾列（匯入後 ↩ 復原）；自己登記的，管理者可以刪任何一列 |
+| POST | `/registers/:id/rows` | 那一列 | `{ 欄位key: 值 }`；必填、數字、日期（YYYY-MM-DD）、時間（HH:MM）、選項不對 → 422，`details.fields` 標出哪一格 |
+| PUT | `/register-rows/:id` | 那一列 | 登記的人或管理者 |
+| DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）；過了保留天數自動永久刪除 |
+
+**流程歸檔時同時登記**：流程的 `archive.register_id`、`archive.register_map: { 登記表欄位key: 來源 }`；來源是流程欄位的 key，或 `@id`（單號）`@workflow` `@applicant` `@unit` `@createdAt` `@archivedAt` `@archiveNo` `@status` `@note`（最後的處理備註）`@handler`（最後處理的人）；沒設定的欄位照名稱自動對應。單據歸檔的同一個交易裡寫入一列（`source.recordId`＝單號），必填沒帶到也照樣登記並標「待補」。
 
 ### 🔗 資料關聯（規則見 `src/domain/relations.js`）
 
