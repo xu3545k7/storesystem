@@ -44,7 +44,7 @@ import { calcText } from './calc.js';
 import { displayName } from './constants.js';
 import { parseSlot, WAREHOUSE_MANAGERS } from './assignees.js';
 import { orgNames } from './org.js';
-import { recordLines, isItemList, linesShort } from './item-lines.js';
+import { recordLines, isItemList, linesShort, linesText } from './item-lines.js';
 
 export const DEFAULT_WORKFLOWS = [
   {
@@ -286,8 +286,11 @@ export function waitingSince(rec, tasks = activeTasks(rec)) {
   return perTask[0] || rec.history?.at(-1)?.time || rec.createdAt;
 }
 
-/** 依 summary_fields 產生一行摘要：文字以「：」串接，數字顯示為「× n」 */
-export function summarize(flow, data = {}) {
+/**
+ * 依 summary_fields 產生一行摘要：文字以「：」串接，數字顯示為「× n」
+ * @param {{ full?: boolean }} [opts] full：品項全部列出（通知用：倉庫要知道全部要備什麼）；平常只列前 2 樣「等 5 樣」
+ */
+export function summarize(flow, data = {}, { full = false } = {}) {
   if (!flow) return '';
   const keys = flow.summary_fields?.length ? flow.summary_fields : [flow.fields[0]?.key];
   let s = '';
@@ -295,7 +298,7 @@ export function summarize(flow, data = {}) {
     const f = flow.fields.find((x) => x.key === key);
     const v = data[key];
     if (!f || v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length)) continue;
-    if (isItemList(f)) s += `${s ? '：' : ''}${linesShort(v)}`; // 一張單好幾樣：「原子筆 × 2、膠帶 × 1 等 5 樣」
+    if (isItemList(f)) s += `${s ? '：' : ''}${full ? linesText(v) : linesShort(v)}`; // 一張單好幾樣：「原子筆 × 2、膠帶 × 1 等 5 樣」
     else if (f.type === 'calc') s += `${s ? '・' : ''}${f.label} ${calcText(f, v)}`; // 🧮「總額 15,000 元」
     else s += f.type === 'stepper' ? ` × ${v}` : `${s ? '：' : ''}${v}`;
   }
@@ -303,3 +306,5 @@ export function summarize(flow, data = {}) {
 }
 
 export const summaryOf = (rec) => summarize(rec.snapshot, rec.data);
+/** 通知用的摘要：品項全部列出 */
+export const fullSummaryOf = (rec) => summarize(rec.snapshot, rec.data, { full: true });

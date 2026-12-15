@@ -7,7 +7,7 @@ import { $, esc } from '../shared/html.js';
 import { nowISO, ymd, fmtTime, toDateInput, relTime } from '../shared/time.js';
 import { displayName, titleLabel, isActive } from '../domain/constants.js';
 import { findTask, summaryOf, deductTaskOf, stockOutText, isRestockFlow, returnTargets, flowOf, activeTasks, waitingSince } from '../domain/workflows.js';
-import { EVERYONE, orgSlot, slotLabel, setPersonIn, userSlot, namesOf, slotMatches, ASSIGNEE_SUPERVISOR } from '../domain/assignees.js';
+import { EVERYONE, orgSlot, slotLabel, setPersonIn, userSlot, namesOf, slotMatches, ASSIGNEE_SUPERVISOR, APPLICANT } from '../domain/assignees.js';
 import { PERMISSION_DEFS, PERMISSION_KEYS, grantUntil } from '../domain/permissions.js';
 import { grantsSection, grantUntilText } from './views/grants.js';
 import { ADV_OPTS } from './views/page-help.js';
@@ -81,7 +81,8 @@ import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIE
 import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
 import { notifyCategory } from '../domain/notifications.js';
 import { databaseView, browseView, archiveTargetModal, archiveLocRow, amendModal, jsonModal, DB_TABLES, cellText } from './views/database.js';
-import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN, setPreviewUnits, condTarget, ADV_OPEN, advKey } from './views/workflow-editor.js';
+import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN, setPreviewUnits, condTarget, ADV_OPEN, advKey, notifyPreviewHtml } from './views/workflow-editor.js';
+import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, varNames } from '../domain/notify-vars.js';
 import { condFields, COND_OPS, TIMEOUT_TYPES, TIMEOUT_MAX_LEVELS, timeoutLevels, nextLevelAfter, deadlineTargets, cleanDeadline, fixElses, stageGroups } from '../domain/conditions.js';
 import { setFileSrc, fileChips, readFiles } from './views/attachments-ui.js';
 import { FILE_LIMITS, sizeText } from '../domain/attachments.js';
@@ -792,6 +793,63 @@ export function createApp(ds, config) {
       this.wfOpenBlock('field', d.fields.length - 1);
       setTimeout(() => { const el = $('#wf-modal-body input'); el?.focus(); el?.select(); }, 40);
     },
+    /** 💬 通知文字打字：存進草稿、只換掉下面那行預覽（不重畫，游標不跳） */
+    wfNotifyInput(el, path) {
+      this.wfSet(path, el.value);
+      const taskPath = path.slice(0, path.lastIndexOf('.'));
+      const t = getPath(this.editor.draft, taskPath);
+      const pv = document.getElementById(`${el.id}-pv`);
+      if (t && pv) pv.outerHTML = notifyPreviewHtml({ ...t, _path: taskPath }, path.slice(path.lastIndexOf('.') + 1), el.value, el.id);
+    },
+    /** ＋ 插入變數：插在游標的位置（沒點過就接在最後） */
+    wfInsertVar(inputId, path, token) {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? start;
+      const v = `${el.value.slice(0, start)}${token}${el.value.slice(end)}`;
+      if (v.length > NOTIFY_TEXT_MAX) { UI.toast(`通知內容最多 ${NOTIFY_TEXT_MAX} 字`, 'error'); return; }
+      el.value = v;
+      const at = start + token.length;
+      if (!window.matchMedia?.('(pointer: coarse)').matches) el.focus(); // 手機不要跳出鍵盤蓋住選單
+      el.setSelectionRange?.(at, at);
+      this.wfNotifyInput(el, path);
+    },
+    /**
+     * 📝 通知步驟改成「要對方回填」：例如通知倉庫備貨 → 倉庫按「已回覆」時填「可提供時間」
+     *   同一階段通知申請人的步驟移到下一個階段（等填好才通知），通知內容帶上 {可提供時間}
+     */
+    wfNotifyToReply(si, ti) {
+      const d = this.editor.draft;
+      const stage = d.stages?.[si];
+      const t = stage?.tasks?.[ti];
+      if (!t || t.type !== 'NOTIFY') return;
+      const before = JSON.parse(JSON.stringify(d));
+      let fieldLabel = '可提供時間';
+      for (let n = 2; d.fields.some((f) => f.label === fieldLabel); n++) fieldLabel = `可提供時間${n}`;
+      const label = String(t.label || '').replace(/^通知/, '') || t.label || '回覆';
+      const notifyText = `${t.notify_text || t.label}，請回覆${fieldLabel}`.slice(0, NOTIFY_TEXT_MAX);
+      Object.assign(t, { type: 'EXECUTE', label, assignees: [...(t.targets || [])], mode: 'any', action_text: '已回覆', require_note: false, notify_assignee: true, notify_text: notifyText });
+      delete t.targets;
+      d.fields.push({ ...defaultField('text'), label: fieldLabel, required: true, fill_at: t.id, placeholder: '例：12/23（三）下午 2 點' });
+      // 同一階段要通知申請人的：移到後面（等回填好才通知），帶上這個時間；有條件分岔的階段不動，請他自己拖
+      const plain = !stage.when?.length && !stage.otherwise && !stage.tasks.some((x) => x.when?.length || x.otherwise);
+      const toApplicant = stage.tasks.filter((x) => x !== t && x.type === 'NOTIFY' && (x.targets || []).includes(APPLICANT));
+      let moved = '';
+      if (plain && toApplicant.length) {
+        stage.tasks = stage.tasks.filter((x) => !toApplicant.includes(x));
+        toApplicant.forEach((x) => {
+          if (!varNames(x.notify_text).includes(fieldLabel)) x.notify_text = `${x.notify_text || x.label}，時間：{${fieldLabel}}`.slice(0, NOTIFY_TEXT_MAX);
+        });
+        d.stages.splice(si + 1, 0, { tasks: toApplicant });
+        moved = `；「${toApplicant.map((x) => x.label).join('、')}」移到後面，會帶上這個時間`;
+      } else if (toApplicant.length) {
+        moved = `；「${toApplicant.map((x) => x.label).join('、')}」跟它同時進行，要帶上時間請拖到它後面`;
+      }
+      if (this.editor.block?.kind === 'task') this.editor.block = { kind: 'task', a: si, b: stage.tasks.indexOf(t) }; // 開著的設定視窗跟著這一步（位置可能變了）
+      this.renderEditor();
+      this._draftUndoToast(before, `📝「${label}」改成要回填：按「已回覆」時填「${fieldLabel}」${moved}`);
+    },
     wfNewUser() {
       this.openUserForm({ onSaved: async () => { this.editor.users = await ds.users.list(); } });
     },
@@ -1154,6 +1212,10 @@ export function createApp(ds, config) {
         + '登記錯了 登記錯 改錯 填錯 打錯 寫錯 登記簿 紀錄表 記錄表 改不了 不能改 怎麼改', run: () => { this.navTo('registers'); UI.toast('📒 打開登記表 → 點格子就能直接改', 'info'); } });
       if (can('register.manage')) add({ kind: 'action', label: '📝 設定誰可以修改登記表', sub: '📒 登記表 › ⚙️ 設定欄位 › 👥 誰可以用：誰可以修改全部的列、登記的人能不能改自己的', keys: '登記表 權限 登記表權限 誰可以改 誰能改 誰可以修改 修改權限 編輯權限 改的權限 不能改 改不了 鎖定 鎖住 唯讀 只能看 '
         + '登記後不能改 改自己 自己登記的 登記的人 修改全部 改全部 誰可以用', run: () => { this.navTo('registers'); UI.toast('📒 打開登記表 →「⚙️ 設定欄位」→「👥 誰可以用」', 'info'); } });
+      if (can('workflow.manage')) add({ kind: 'action', label: '💬 通知內容放日期、領物時間', sub: '⚙️ 流程設定 › 點步驟 › 通知內容：{下週三}、{明天}、{申請人}、欄位名稱（＋ 插入變數、即時預覽）', keys: '通知內容 通知文字 自訂通知 改通知 通知 通知時間 通知日期 通知加日期 領物時間 領取時間 領貨時間 什麼時候領 日期 時間 固定時間 下週 下禮拜 下個禮拜 下星期 星期幾 禮拜幾 週幾 明天 後天 幾天後 '
+        + '變數 插入變數 申請人 品項 申請物 通知申請人 通知倉庫 通知領取 備貨', run: () => { this.navTo('settings'); UI.toast('💬 點要改的流程 → 點步驟 →「通知內容」下面的「＋ 插入變數」（{下週三}、{申請人}、欄位…）', 'info'); } });
+      if (can('workflow.manage')) add({ kind: 'action', label: '📝 通知完要對方回填（倉庫填可提供時間）', sub: '⚙️ 流程設定 › 點「通知倉庫備貨」› 📝 通知完要對方回填？→ 改成要回填的步驟', keys: '回填 回覆 可提供時間 可領取時間 倉庫填時間 倉庫回覆 填時間 回覆時間 備貨 通知倉庫 倉庫備貨 約時間 安排時間 領物時間 領取時間 '
+        + '通知完 要回覆 要填 改成處理', run: () => { this.navTo('settings'); UI.toast('📝 點要改的流程 → 點「通知倉庫備貨」→「📝 通知完要對方回填？」→「改成要回填的步驟」', 'info'); } });
       if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
       add({ kind: 'action', label: '💬 客服小幫手', sub: '問問題、查我的單到哪了、各單位電話、找真人', keys: '客服 幫忙 問題 問 協助 小幫手 聊天 電話 進度', suggest: true, run: () => this.openHelp() });
       add({ kind: 'action', label: '🌙 深色／淺色模式', sub: '切換畫面顏色', keys: '深色 淺色 夜間 主題 顏色', run: () => this.toggleTheme() });
@@ -1491,6 +1553,7 @@ export function createApp(ds, config) {
         case 'stock-template': return this._canImportStock() ? { label: '⬇ 下載空白範本', run: () => this.stTemplate() } : null;
         case 'stocktake-edit': return (this.warehouses || []).some((w) => w.canManage) ? this._helpGo('✏️ 打開盤存表直接改', () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('export'), 300); }, true) : null;
         case 'registers': return allowed.registers !== false ? this._helpGo('📒 登記表', () => this.navTo('registers')) : null;
+        case 'workflows': return this.access.can(this.user(), 'workflow.manage') ? this._helpGo('⚙️ 流程設定', () => this.navTo('settings'), true) : null;
         case 'user-import': return this.access.can(this.user(), 'user.manage') ? this._helpGo('📥 從 Excel 匯入人員', () => this.openUserImport(), true) : null;
         default: return null;
       }
@@ -3733,6 +3796,17 @@ export function createApp(ds, config) {
     wfSet(path, value, rerender = false) {
       const d = this.editor.draft;
       const oldItem = d.inventory?.item_field;
+      // 欄位改名：通知文字裡的 {舊名稱} 跟著改（兩個都有名字才改，避免打到一半清空）
+      const renamed = /^fields\.(\d+)\.label$/.exec(path);
+      if (renamed) {
+        const was = String(d.fields?.[Number(renamed[1])]?.label || '').trim();
+        const now = String(value || '').trim();
+        if (was && now && was !== now && !d.fields.some((f, i) => i !== Number(renamed[1]) && String(f.label || '').trim() === was)) {
+          (d.stages || []).forEach((st) => st.tasks.forEach((t) => NOTIFY_TEXT_KEYS.forEach((k) => {
+            if (t[k]) t[k] = t[k].split(`{${was}}`).join(`{${now}}`);
+          })));
+        }
+      }
       setPath(d, path, value);
       // 領用預設開數量管控（沒替單位設上限就是不限）；品項欄位跟著庫存連動
       if (path === 'inventory.direction' && value === 'in' && d.quota) d.quota.enabled = false; // 🛒 補貨不算單位額度

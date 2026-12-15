@@ -12,6 +12,7 @@ import { DEDUCT_TYPES } from '../domain/workflows.js';
 import { toMultiItem } from '../domain/item-lines.js';
 import { cleanWhen, cleanTimeout, stageElse, taskElse } from '../domain/conditions.js';
 import { FILE_LIMITS } from '../domain/attachments.js';
+import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, varNames, knownVar, varFields } from '../domain/notify-vars.js';
 
 export const FIELD_TYPES = {
   text: '一行文字',
@@ -46,8 +47,8 @@ const cleanRegisterMap = (raw) => {
 /** 只防呆（太大的資料），不限制流程能拉多長：階段、步驟、欄位都可以一直加 */
 const LIMITS = { fields: 100, stages: 100, tasksPerStage: 20, slots: 100, options: 200, warehouses: 20 };
 const str = (v) => String(v ?? '').trim();
-/** 可以自訂的按鈕、通知文字（沒填＝預設：核准、駁回、有問題、「請審核「步驟名稱」」） */
-export const TEXT_MAX = { approve_text: 10, reject_text: 10, return_text: 10, problem_text: 10, notify_text: 60, reject_notify: 60, return_notify: 60 };
+/** 可以自訂的按鈕、通知文字（沒填＝預設：核准、駁回、有問題、「請審核「步驟名稱」」）；通知文字可以放 {下週三} 等變數，放寬到 100 字 */
+export const TEXT_MAX = { approve_text: 10, reject_text: 10, return_text: 10, problem_text: 10, notify_text: NOTIFY_TEXT_MAX, reject_notify: NOTIFY_TEXT_MAX, return_notify: NOTIFY_TEXT_MAX };
 const TEXT_NAMES = {
   approve_text: '核准按鈕文字', reject_text: '駁回按鈕文字', return_text: '退回按鈕文字', problem_text: '「有問題」按鈕文字',
   notify_text: '通知內容', reject_notify: '駁回時通知申請人的話', return_notify: '退回時通知申請人的話',
@@ -355,6 +356,16 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
       .map((x) => (x.type === 'calc' ? lateSource(x, seen) : x)).filter((x) => x?.fill_at)
       .sort((a, b) => (stageOfTask.get(b.fill_at) ?? -1) - (stageOfTask.get(a.fill_at) ?? -1))[0] || null;
   };
+  // 💬 通知文字裡的 {變數}：要認得；途中才填的欄位要在更早的階段就填好（同一階段同時進行，還沒填）
+  stages.forEach((st, si) => st.tasks.forEach((t) => NOTIFY_TEXT_KEYS.forEach((k) => {
+    if (!t[k]) return;
+    const where = `「${t.label}」的${TEXT_NAMES[k]}`;
+    const bad = [...new Set(varNames(t[k]))].filter((v) => !knownVar(v, fields));
+    if (bad.length) errors.push(`${where}：${bad.map((v) => `{${v}}`).join('、')} 系統不認得（要用欄位名稱、申請人等這張單的資料，或日期例如 {下週三}；可以用「＋ 插入變數」挑）`);
+    varFields(t[k], fields).filter((f) => f.fill_at && stageOfTask.has(f.fill_at) && stageOfTask.get(f.fill_at) >= si).forEach((f) => {
+      errors.push(`${where}用到「${f.label}」，但要到「${fillable.get(f.fill_at)?.label || '後面的步驟'}」才填；請把「${t.label}」放到那一步後面（下一個階段）`);
+    });
+  })));
   stages.forEach((st, si) => [[st.when, `進到階段 ${si + 1} 的箭頭`], ...st.tasks.map((t) => [t.when, `分岔到「${t.label}」的箭頭`])].forEach(([when, where]) => (when || []).forEach((r) => {
     const f = fields.find((x) => x.key === r.field);
     // 🧮 計算欄位：看公式用到的欄位裡最晚填的那個

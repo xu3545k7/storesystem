@@ -38,9 +38,10 @@ const ITEM = 'w-full text-left min-h-[44px] px-3 py-1.5 rounded-lg border border
  * @param {boolean} [p.full] 按鈕撐滿一行（表單裡）
  * @param {boolean} [p.close] 用法 1：選了就收起來（例如加欄位：加完要先取名字）；預設開著，可以接著加
  * @param {boolean} [p.small] 小一點的按鈕（放在一行裡，例如欄位的種類）
+ * @param {string} [p.searchPh] 搜尋框的提示（預設找人用的）
  * @typedef {{ value: any, label: string, sub?: string, icon?: string, disabled?: boolean, note?: string }} Item
  */
-export function groupPicker({ id, label = '請選擇…', groups = [], top = [], bottom = [], pick = null, input = null, inline = false, searchMin = 10, empty = '沒有可以選的', full = false, close = false, small = false }) {
+export function groupPicker({ id, label = '請選擇…', groups = [], top = [], bottom = [], pick = null, input = null, inline = false, searchMin = 10, empty = '沒有可以選的', full = false, close = false, small = false, searchPh = '🔍 打字找（名字、職稱、單位…）' }) {
   const gid = `gp-${id}`;
   const list = groups.filter((g) => g.items?.length || g.html);
   const total = top.length + bottom.length + list.reduce((n, g) => n + (g.items?.length || 0), 0);
@@ -73,7 +74,7 @@ export function groupPicker({ id, label = '請選擇…', groups = [], top = [],
     <div data-gp-panel class="${inline ? '' : 'mt-1 rounded-xl border-2 border-slate-300 bg-white p-2 shadow-md'} text-slate-900 text-base font-normal text-left space-y-1 max-h-[60vh] overflow-y-auto">
       ${total > searchMin ? `
         <label class="sr-only" for="${gid}-q">打字找</label>
-        <input id="${gid}-q" type="search" autocomplete="off" placeholder="🔍 打字找（名字、職稱、單位…）" oninput="UI.gpFilter(this)"
+        <input id="${gid}-q" type="search" autocomplete="off" placeholder="${esc(searchPh)}" oninput="UI.gpFilter(this)"
           class="w-full min-h-[44px] rounded-lg border-2 border-slate-300 px-3 focus:border-blue-700">` : ''}
       ${top.length ? `<div class="grid gap-0.5 ${top.length > 3 ? 'sm:grid-cols-2' : ''}">${top.map((x) => btn(x)).join('')}</div>` : ''}
       ${list.map(groupHtml).join('')}
