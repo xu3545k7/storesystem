@@ -73,8 +73,8 @@ export function reportSheets(data, f) {
   if (data?.records) {
     sheets.push({
       name: '申請統計', title: `申請統計 ${rangeText(r)}`,
-      headers: ['業務', '總數', '待處理', '進行中', '退回補正', '已歸檔', '已駁回', '已撤回', '平均幾天辦完'], widths: ['6cm', '2cm', '2cm', '2cm', '2cm', '2cm', '2cm', '2cm', '3cm'],
-      rows: data.records.rows.map((w) => [w.name, w.total, w.PENDING, w.IN_PROGRESS, w.RETURNED, w.COMPLETED, w.REJECTED, w.WITHDRAWN, w.avgDays ?? '']),
+      headers: ['業務', '總數', '待處理', '進行中', '退回補正', '已歸檔', '已駁回', '已撤回', '已作廢', '平均幾天辦完'], widths: ['6cm', '2cm', '2cm', '2cm', '2cm', '2cm', '2cm', '2cm', '2cm', '3cm'],
+      rows: data.records.rows.map((w) => [w.name, w.total, w.PENDING, w.IN_PROGRESS, w.RETURNED, w.COMPLETED, w.REJECTED, w.WITHDRAWN, w.VOIDED || 0, w.avgDays ?? '']),
     });
   }
   return sheets;
@@ -159,7 +159,7 @@ function stockHtml(s, { canRestock = false } = {}) {
 
 function recordsHtml(rs) {
   if (!rs?.total) return '<p class="rounded-xl border-2 border-dashed border-slate-300 p-6 text-center text-slate-600">這段期間沒有申請。</p>';
-  const cols = [['PENDING', '待處理'], ['IN_PROGRESS', '進行中'], ['RETURNED', '退回補正'], ['COMPLETED', '已歸檔'], ['REJECTED', '已駁回'], ['WITHDRAWN', '已撤回']];
+  const cols = [['PENDING', '待處理'], ['IN_PROGRESS', '進行中'], ['RETURNED', '退回補正'], ['COMPLETED', '已歸檔'], ['REJECTED', '已駁回'], ['WITHDRAWN', '已撤回'], ['VOIDED', '已作廢']];
   return `
     <p class="text-slate-700">共 ${rs.total} 張</p>
     <div class="overflow-x-auto rounded-2xl border-2 border-slate-200 bg-white">

@@ -4,11 +4,16 @@
  *   ⚙️ 設定欄位：欄位名稱、類型、必填、選項（直接在方塊上改，↑↓ 排順序，✕ 拿掉可以 ↩ 復原）、誰可以登記／看全部／管理
  *   流程歸檔時也可以登記一列（流程設定 → 🗄️ 歸檔 → 📒 同時登記到登記表）
  */
+import { fileInputHtml, filesView } from './attachments-ui.js';
+import { FILE_LIMITS } from '../../domain/attachments.js';
 import { esc, jsArg } from '../../shared/html.js';
 import { fmtTime } from '../../shared/time.js';
 import { REG_FIELD_TYPES, REG_LIMITS, REG_ICONS, cellText, rowMatches, rowFilterMatch, activeFilters, FILTER_KIND, regPlaces, registerFilePath,
-  sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, SORT_EXTRA } from '../../domain/registers.js';
+  sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, SORT_EXTRA, isNumeric, regTotals, AGG_KINDS, aggOf } from '../../domain/registers.js';
+import { calcText } from '../../domain/calc.js';
+import { calcEditor } from './workflow-editor.js';
 import { accessPicker } from './access-picker.js';
+import { groupPicker, fieldTypeGroups } from './group-picker.js';
 import { onOffSwitch } from './workflow-editor.js';
 import { deletedSection } from './trash.js';
 
@@ -19,6 +24,8 @@ const PRIMARY = 'min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text
 const SMALL = 'min-h-[40px] min-w-[40px] px-2 rounded-lg border-2 border-slate-300 bg-white font-bold hover:bg-slate-100 disabled:opacity-40';
 
 const typeIcon = (t) => REG_FIELD_TYPES[t]?.icon || '🔤';
+/** 欄位種類依分類收起來（＋ 新增欄位、改種類共用） */
+const regTypeGroups = () => fieldTypeGroups(Object.entries(REG_FIELD_TYPES).map(([k, t]) => [k, t.label, t.icon]));
 const star = (f) => (f.required ? '<span class="text-red-700" aria-label="必填">＊</span>' : '');
 
 /* ======================================================================
@@ -71,6 +78,23 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
         class="w-full min-h-[40px] px-2 rounded-lg font-bold whitespace-nowrap inline-flex items-center gap-1 ${cls.includes('text-right') ? 'justify-end' : ''} hover:bg-slate-200 ${on ? 'text-blue-800' : ''}">${inner}<span aria-hidden="true" class="${on ? '' : 'opacity-30'}">${on ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}</span></button></th>`;
   };
   const missingN = rows.filter((r) => r.missing.length).length;
+  // 📊 統計：筆數＋數字欄位的總和／平均（有搜尋、篩選就只算看得到的）
+  const totals = regTotals(reg, shown);
+  const filtered = shown.length !== rows.length;
+  const firstText = fields.findIndex((f) => !isNumeric(f));
+  const countText = `${filtered ? '符合' : '共'} ${totals.count} 筆`;
+  const tfoot = `<tfoot class="bg-slate-100 border-t-2 border-slate-400" data-reg-total><tr>
+      ${fields.map((f, i) => {
+        if (i === firstText) return `<td class="px-3 py-2 font-extrabold whitespace-nowrap">📊 ${countText}</td>`;
+        const c = totals.cols.find((x) => x.key === f.key);
+        return `<td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">${c && c.value !== null ? `<span class="block text-xs font-semibold text-slate-600">${AGG_KINDS[c.agg]}</span><b class="text-lg">${esc(c.text)}</b>` : ''}</td>`;
+      }).join('')}
+      <td class="px-3 py-2 font-extrabold whitespace-nowrap">${firstText < 0 ? `📊 ${countText}` : ''}</td><td></td><td></td><td></td></tr></tfoot>`;
+  const statBar = `
+    <div class="flex flex-wrap items-stretch gap-2" data-reg-stats aria-label="統計${filtered ? '（符合條件的列）' : ''}">
+      <span class="rounded-xl border-2 border-slate-300 bg-white px-3 py-1.5"><span class="block text-xs font-semibold text-slate-600">📊 ${filtered ? '符合條件' : '筆數'}</span><b class="text-lg">${totals.count}</b> 筆${filtered ? `<span class="text-sm text-slate-600">（共 ${rows.length}）</span>` : ''}</span>
+      ${totals.cols.map((c) => `<span class="rounded-xl border-2 border-indigo-200 bg-indigo-50 px-3 py-1.5"><span class="block text-xs font-semibold text-slate-600">${esc(c.label)}・${AGG_KINDS[c.agg]}${filtered ? '（符合的）' : ''}</span><b class="text-lg tabular-nums text-indigo-900">${c.value === null ? '—' : esc(c.text)}</b></span>`).join('')}
+    </div>`;
   const canEdit = (r) => reg.canManage || r.mine;
   const actions = (r) => (canEdit(r) ? `
     <span class="inline-flex gap-1">
@@ -82,13 +106,14 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
   const cell = (f, r) => {
     const t = cellText(f, r.data?.[f.key]);
     const empty = !t && f.required && f.type !== 'check';
-    return `<td class="px-3 py-2 align-top ${f.type === 'number' ? 'text-right tabular-nums' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}</td>`;
+    if (f.type === 'file' && t) return `<td class="px-3 py-1 align-top">${filesView(r.data[f.key], { compact: true })}</td>`;
+    return `<td class="px-3 py-2 align-top ${isNumeric(f) ? 'text-right tabular-nums' : ''} ${f.type === 'calc' ? 'font-semibold text-indigo-900' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}</td>`;
   };
   const table = `
     <div class="hidden md:block overflow-x-auto rounded-2xl border-2 border-slate-200 bg-white" data-keep-scroll="reg-table">
       <table class="min-w-full text-left">
         <thead class="bg-slate-100 text-slate-800">
-          <tr>${fields.map((f) => th(f.key, `${typeIcon(f.type)} ${esc(f.label)}${star(f)}`, f.type === 'number' ? 'text-right' : '')).join('')}
+          <tr>${fields.map((f) => th(f.key, `${typeIcon(f.type)} ${esc(f.label)}${star(f)}`, isNumeric(f) ? 'text-right' : '')).join('')}
             ${th('@by', '登記人')}${th('@createdAt', '時間')}
             <th scope="col" class="px-3 py-2 font-bold whitespace-nowrap">來源單號</th><th scope="col" class="px-3 py-2"><span class="sr-only">動作</span></th></tr>
         </thead>
@@ -99,13 +124,14 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
             <td class="px-3 py-2 align-top whitespace-nowrap">${src(r)}</td>
             <td class="px-2 py-1 align-top text-right">${actions(r)}</td></tr>`).join('')}
         </tbody>
+        ${tfoot}
       </table>
     </div>`;
   const cards = `
     <ul class="md:hidden space-y-2">
       ${shown.map((r) => `<li data-reg-row="${esc(r.id)}" class="rounded-2xl border-2 ${r.missing.length ? 'border-amber-400' : 'border-slate-200'} bg-white p-3">
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          ${fields.map((f) => { const t = cellText(f, r.data?.[f.key]); return t ? `<dt class="text-slate-600">${esc(f.label)}</dt><dd class="font-semibold break-words whitespace-pre-wrap">${esc(t)}</dd>` : ''; }).join('')}
+          ${fields.map((f) => { const t = cellText(f, r.data?.[f.key]); return t ? `<dt class="text-slate-600">${esc(f.label)}</dt><dd class="font-semibold break-words ${f.type === 'file' ? 'min-w-0' : 'whitespace-pre-wrap'}">${f.type === 'file' ? filesView(r.data[f.key]) : esc(t)}</dd>` : ''; }).join('')}
         </dl>
         ${miss(r)}
         <div class="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600">
@@ -134,10 +160,10 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
           <input id="reg-q" type="search" value="${esc(st.q)}" placeholder="🔍 搜尋任何欄位、登記人、單號" oninput="App.regFind(this.value)" class="${INPUT}"></label>
         ${missingN ? `<button type="button" onclick="App.regOnlyMissing()" aria-pressed="${st.missing ? 'true' : 'false'}"
           class="min-h-[48px] px-3 rounded-xl border-2 font-bold ${st.missing ? 'border-amber-600 bg-amber-100 text-amber-900' : 'border-amber-400 bg-white text-amber-800 hover:bg-amber-50'}">⚠ 待補 ${missingN} 筆</button>` : ''}
-        <span class="text-sm text-slate-600" id="reg-count">${shown.length === rows.length ? `共 ${rows.length} 筆` : `${shown.length} ／ ${rows.length} 筆`}</span>
       </div>
       ${filterPanel(reg, rows, st)}
       ${sortBar(reg, sort, saved)}
+      ${rows.length ? statBar : ''}
       ${shown.length ? table + cards : empty}
     </section>`;
 }
@@ -208,13 +234,13 @@ function filterPanel(reg, rows, st) {
         return `<select id="${id()}" onchange="${set()}" class="${IN}"><option value="">全部</option>${opts.map((o) => `<option ${String(f0[k] || '') === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
       }
       case 'range': {
-        const [a, b, ta, tb, type] = f.type === 'number' ? ['min', 'max', '最少', '最多', 'text" inputmode="decimal'] : ['from', 'to', '從', '到', f.type];
-        const ev = f.type === 'number' ? 'oninput' : 'onchange';
+        const [a, b, ta, tb, type] = isNumeric(f) ? ['min', 'max', '最少', '最多', 'text" inputmode="decimal'] : ['from', 'to', '從', '到', f.type];
+        const ev = isNumeric(f) ? 'oninput' : 'onchange';
         // 空的日期框瀏覽器會用淡色顯示今天，看起來像有填：上面寫清楚「不限」
         const one = (part, t) => {
           const empty = !String(f0[k]?.[part] ?? '').trim();
           return `<label class="block min-w-0"><span class="block text-sm ${empty ? 'text-slate-600' : 'font-bold text-blue-800'}">${t}${empty ? '（不限）' : ''}</span>
-            <input id="${id(part)}" type="${type}" aria-label="${esc(f.label)} ${t}" placeholder="不限" value="${val(k, part)}" ${ev}="${set(part)}" class="${IN} ${empty && f.type !== 'number' ? 'text-slate-400' : ''}"></label>`;
+            <input id="${id(part)}" type="${type}" aria-label="${esc(f.label)} ${t}" placeholder="不限" value="${val(k, part)}" ${ev}="${set(part)}" class="${IN} ${empty && !isNumeric(f) ? 'text-slate-400' : ''}"></label>`;
         };
         return `<div class="grid grid-cols-2 gap-2">${one(a, ta)}${one(b, tb)}</div>`;
       }
@@ -268,7 +294,14 @@ export function rowModal(reg, row = null, { me = '', myUnit = '', unitNames = []
       return `<label class="flex items-center gap-3 min-h-[48px] cursor-pointer"><input type="checkbox" ${attrs} ${val === true ? 'checked' : ''} class="w-7 h-7 accent-blue-700">
         <span class="font-bold">${esc(f.label)}${star(f)}</span></label>${hint}${err}`;
     }
+    if (f.type === 'calc') { // 🧮 不用填：上面的數字一改就跟著算（存的時候系統再算一次）
+      const has = val !== undefined && val !== null && val !== '';
+      return `<p class="font-bold mb-1">🧮 ${esc(f.label)} <span class="font-normal text-sm text-slate-600">（自動計算）</span></p>${hint}
+        <output id="${id}" data-calc="${esc(JSON.stringify(f.formula || []))}" data-prefix="reg-f" data-dec="${f.decimals ?? 0}" data-suffix="${esc(f.suffix || '')}" data-value="${has ? esc(val) : ''}" aria-live="polite"
+          class="flex items-center min-h-[52px] rounded-xl border-2 border-indigo-300 bg-indigo-50 px-3 text-2xl font-extrabold text-indigo-900">${esc(has ? calcText(f, val) : '—')}</output>`;
+    }
     const label = `<label for="${id}" class="block font-bold mb-1">${esc(f.label)}${star(f)}</label>`;
+    if (f.type === 'file') return `<p class="font-bold mb-1">📎 ${esc(f.label)}${star(f)}</p>${hint}${fileInputHtml(id, val, FILE_LIMITS.perField, `data-reg-field="${esc(f.key)}"`)}${err}`;
     if (f.type === 'textarea') return `${label}${hint}<textarea ${attrs} rows="3" maxlength="${REG_LIMITS.textarea}" class="${INPUT} py-2">${esc(val ?? '')}</textarea>${err}`;
     if (f.type === 'select') {
       const opts = [...(f.options || [])];
@@ -340,12 +373,10 @@ export function registerEditModal(st) {
         <span class="text-lg font-bold text-slate-500 w-7 text-center" aria-hidden="true">${i + 1}</span>
         <input value="${esc(f.label)}" maxlength="${REG_LIMITS.label}" aria-label="第 ${i + 1} 個欄位的名稱" placeholder="欄位名稱，例如：訪客姓名" oninput="App.regDef(${i}, 'label', this.value)"
           class="flex-1 min-w-[10rem] min-h-[44px] rounded-xl border-2 border-slate-300 px-2 text-lg font-bold bg-white">
-        <select aria-label="第 ${i + 1} 個欄位的類型" onchange="App.regDef(${i}, 'type', this.value, true)" class="min-h-[44px] rounded-xl border-2 border-slate-300 px-2 bg-white">
-          ${Object.entries(REG_FIELD_TYPES).map(([k, t]) => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}
-        </select>
+        ${groupPicker({ id: `reg-ft-${i}`, small: true, groups: regTypeGroups(), input: { id: `reg-ftv-${i}`, value: f.type, onchange: `App.regDef(${i}, 'type', this.value, true)` } })}
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <label class="inline-flex items-center gap-2 min-h-[44px] pr-2 cursor-pointer font-semibold"><input type="checkbox" class="w-6 h-6 accent-blue-700" ${f.required ? 'checked' : ''} onchange="App.regDef(${i}, 'required', this.checked, true)">必填</label>
+        ${f.type === 'calc' ? '<span class="inline-flex items-center min-h-[44px] pr-2 text-slate-700">🧮 系統算，不用填</span>' : `<label class="inline-flex items-center gap-2 min-h-[44px] pr-2 cursor-pointer font-semibold"><input type="checkbox" class="w-6 h-6 accent-blue-700" ${f.required ? 'checked' : ''} onchange="App.regDef(${i}, 'required', this.checked, true)">必填</label>`}
         <input value="${esc(f.hint || '')}" maxlength="${REG_LIMITS.hint}" aria-label="第 ${i + 1} 個欄位的說明" placeholder="說明（選填，填的時候會看到）" oninput="App.regDef(${i}, 'hint', this.value)"
           class="flex-1 min-w-[10rem] min-h-[44px] rounded-xl border-2 border-slate-300 px-2 bg-white">
         <span class="ml-auto flex gap-1">
@@ -356,6 +387,11 @@ export function registerEditModal(st) {
       </div>
       ${f.type === 'select' ? `<label class="block text-sm"><span class="font-semibold text-slate-700">選項</span>（用頓號、逗號或換行分開）
         <textarea rows="2" oninput="App.regDef(${i}, 'options', this.value)" placeholder="例：已歸還、未歸還" class="mt-0.5 w-full rounded-xl border-2 border-slate-300 px-2 py-1 bg-white">${esc((f.options || []).join('、'))}</textarea></label>` : ''}
+      ${f.type === 'calc' ? calcEditor(f, i, d.fields, { ns: 'reg', note: '登記的時候即時算給他看，存的時候系統再算一次；改了公式，舊的列也照新的算。' }) : ''}
+      ${isNumeric(f) ? `<label class="flex flex-wrap items-center gap-2 text-sm"><span class="font-semibold text-slate-700">📊 表格最下面</span>
+        <select onchange="App.regDef(${i}, 'agg', this.value, true)" aria-label="第 ${i + 1} 個欄位在表格最下面的統計" class="min-h-[40px] rounded-lg border-2 border-slate-300 px-2 bg-white">
+          ${Object.entries(AGG_KINDS).map(([k, t]) => `<option value="${k}" ${aggOf(f) === k ? 'selected' : ''}>${k === 'sum' ? `${t}（預設）` : t}</option>`).join('')}</select>
+        <span class="text-slate-600">有搜尋、篩選時只算符合的列</span></label>` : ''}
     </li>`;
   const pickers = st.users ? `
     <details class="rounded-2xl border-2 border-slate-300 bg-white" ${st.openAccess ? 'open' : ''} ontoggle="App.regAccessToggle(this.open)">
@@ -392,9 +428,7 @@ export function registerEditModal(st) {
           <button type="button" onclick="App.regUndo()" ${st.undo.length ? '' : 'disabled'} class="${BTN}">↩ 復原</button>
         </div>
         <ol class="space-y-2">${d.fields.map(fieldCard).join('')}</ol>
-        <div class="flex flex-wrap gap-1.5" aria-label="新增欄位">
-          ${Object.entries(REG_FIELD_TYPES).map(([k, t]) => `<button type="button" onclick="App.regDefAdd('${k}')" class="min-h-[44px] px-3 rounded-xl border-2 border-dashed border-blue-500 bg-white text-blue-800 font-semibold hover:bg-blue-50">＋ ${t.icon} ${t.label}</button>`).join('')}
-        </div>
+        ${groupPicker({ id: 'reg-add-field', label: '＋ 新增欄位（選種類）', close: true, groups: regTypeGroups(), pick: (k) => `App.regDefAdd(${JSON.stringify(k)})` })}
         ${pickers}
         ${d.id && st.canDelete ? `<div class="pt-2 border-t-2 border-slate-100"><button type="button" onclick="App.regRemove(${jsArg(d.id)})" class="min-h-[44px] px-3 rounded-xl border-2 border-red-600 text-red-700 font-semibold hover:bg-red-50">🗑 刪除這個登記表</button></div>` : ''}
       </div>
@@ -485,7 +519,7 @@ export function importModal(st) {
         </div>
         <section class="space-y-2">
           <h3 class="font-extrabold">① 欄位對應 <span class="font-normal text-sm text-slate-600">（名稱一樣的已經幫你對好；不對可以改）</span></h3>
-          <div class="grid gap-2 md:grid-cols-2">${fields.map(mapRow).join('')}</div>
+          <div class="grid gap-2 md:grid-cols-2">${fields.filter((f) => f.type !== 'calc').map(mapRow).join('')}</div>
           ${plan.unused.length ? `<p class="text-sm text-slate-600">檔案裡這些欄沒有用到：${esc(plan.unused.join('、'))}</p>` : ''}
         </section>
         <section class="space-y-2">

@@ -1,6 +1,6 @@
 /**
  * 🔑 臨時開權限：人員設定視窗裡的「這個人的權限」
- *   - 位階給的（跟著組織圖的位階走）
+ *   - 層級給的（跟著組織圖的層級走）
  *   - ⏱ 臨時開啟的：還沒到期也沒收回的，可以「收回」（🏢 開給他整個單位的也列出來，收回＝整個單位一起收回）
  *   - ＋ 臨時開啟權限：勾要開的權限（只列自己有、他還沒有的）→ 開多久（最長永久）→ 原因（選填）
  *   - 過去的紀錄：到期、收回的
@@ -66,7 +66,9 @@ export function grantFormFields(user, { button = '🔑 開啟' } = {}) {
 /**
  * @param {object} p
  * @param {object} p.user 這個人 { id, name, role, active }
- * @param {string[]} p.byRank 位階給的權限
+ * @param {string[]} p.byRank 層級給的權限
+ * @param {string[]} [p.byPeople] 👤 指定給他的權限（指定人員裡有他，或他的單位、職稱）
+ * @param {boolean} [p.permLink] 顯示「改他的功能權限 ↗」（看得到 🔑 功能權限頁）
  * @param {object[]} p.grants 這個人的全部紀錄（PermissionGrant，含 status）
  * @param {string[]} p.myPerms 我自己有的權限（只能開這些）
  * @param {object} p.me 我 { id, role }
@@ -74,15 +76,16 @@ export function grantFormFields(user, { button = '🔑 開啟' } = {}) {
  * @param {boolean} [p.open] 「＋ 臨時開啟權限」展開
  * @param {number} [p.now]
  */
-export function grantsSection({ user, byRank = [], grants = [], myPerms = [], me = {}, canGrant = false, open = false, now = Date.now() }) {
-  const head = '<h3 class="font-extrabold text-lg">🔑 這個人的權限</h3>';
+export function grantsSection({ user, byRank = [], byPeople = [], grants = [], myPerms = [], me = {}, canGrant = false, open = false, permLink = false, now = Date.now() }) {
+  const head = `<div class="flex flex-wrap items-center gap-2"><h3 class="flex-1 font-extrabold text-lg">🔑 這個人的功能權限</h3>
+    ${permLink ? `<button type="button" onclick="UI.closeModal(); App.daToPerm('${esc(user.id)}')" class="min-h-[40px] px-3 rounded-lg border-2 border-blue-300 bg-white text-sm font-semibold text-blue-800 hover:bg-blue-50">改他的功能權限 ↗</button>` : ''}</div>`;
   if (user.role === 'admin') {
     return `<div id="ue-grants" class="rounded-xl border-2 border-slate-200 bg-slate-50 p-3 space-y-2">${head}
       <p class="text-slate-700">👑 系統管理員：本來就有全部權限，不用另外開。</p></div>`;
   }
   const active = grants.filter((g) => g.status === 'active');
   const past = grants.filter((g) => g.status !== 'active');
-  const has = new Set([...byRank, ...active.flatMap((g) => g.perms)]);
+  const has = new Set([...byRank, ...byPeople, ...active.flatMap((g) => g.perms)]);
   const canRevoke = (g) => canGrant && (me.role === 'admin' || g.grantedBy === me.id || g.perms.every((k) => myPerms.includes(k)));
   const isSelf = user.id === me.id;
   const offer = PERMISSION_DEFS.filter((p) => myPerms.includes(p.key) && !has.has(p.key));
@@ -92,7 +95,7 @@ export function grantsSection({ user, byRank = [], grants = [], myPerms = [], me
     : isSelf ? '<p class="text-sm text-slate-600">不能開權限給自己；需要的話請其他有「臨時開權限」的人幫忙。</p>'
     : user.active === false ? '<p class="text-sm text-slate-600">這個帳號已停用，開了也不能用。</p>'
     : `<details id="grant-new" class="rounded-xl border-2 border-blue-300 bg-white" ${open ? 'open' : ''}>
-        <summary class="cursor-pointer list-none min-h-[48px] px-3 flex items-center font-bold text-blue-800 hover:bg-blue-50 rounded-xl">＋ 臨時開啟權限<span class="ml-2 text-sm font-normal text-slate-600">（他的位階原本沒有的）</span></summary>
+        <summary class="cursor-pointer list-none min-h-[48px] px-3 flex items-center font-bold text-blue-800 hover:bg-blue-50 rounded-xl">＋ 臨時開啟權限<span class="ml-2 text-sm font-normal text-slate-600">（他原本沒有的）</span></summary>
         <div class="p-3 pt-1 space-y-3">
           ${offer.length ? `
           <fieldset>
@@ -145,9 +148,13 @@ export function grantsSection({ user, byRank = [], grants = [], myPerms = [], me
     <div id="ue-grants" class="rounded-xl border-2 border-slate-200 bg-slate-50 p-3 space-y-3">
       ${head}
       <div>
-        <p class="font-bold text-slate-700 mb-1">位階給的</p>
-        <p>${byRank.length ? chips(byRank) : '<span class="text-sm text-slate-600">（位階沒有另外的權限）</span>'}</p>
+        <p class="font-bold text-slate-700 mb-1">🪜 層級給的</p>
+        <p>${byRank.length ? chips(byRank) : '<span class="text-sm text-slate-600">（他的層級沒有另外的權限）</span>'}</p>
       </div>
+      ${byPeople.length ? `<div>
+        <p class="font-bold text-slate-700 mb-1">👤 指定給他的</p>
+        <p>${chips(byPeople)}</p>
+      </div>` : ''}
       <div>
         <p class="font-bold text-slate-700 mb-1">⏱ 臨時開啟的</p>
         ${activeList}

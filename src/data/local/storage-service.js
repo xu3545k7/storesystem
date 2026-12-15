@@ -9,6 +9,7 @@
  */
 import { displayName } from '../../domain/constants.js';
 import { normalizeRankPermissions, rankPermissionsFromRoles } from '../../domain/permissions.js';
+import { addDaysDate, ANNOUNCE_DEFAULT_MAX } from '../../domain/announcements.js';
 import { isExpired } from '../../domain/archives.js';
 import { reservedByItem, reservedOf } from '../../core/inventory.js';
 import { DEFAULT_ITEMS } from '../../domain/inventory.js';
@@ -69,14 +70,14 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     notifications: `${prefix}notifications`,     // notifications
     users: `${prefix}users`,                     // users
     rolePermissions: `${prefix}rolePermissions`, // （舊）role_permissions：只在升級時讀取
-    rankPermissions: `${prefix}rankPermissions`, // rank_permissions：每個權限從哪個位階以上開始有
+    rankPermissions: `${prefix}rankPermissions`, // rank_permissions：每個權限從哪一層以上開始有
     workflows: `${prefix}workflows`,             // workflows
     workflowTemplates: `${prefix}workflowTemplates`, // workflow_templates（📐 自己存的流程模板；內建的寫在程式裡）
     rotations: `${prefix}rotations`,             // assignment_rotations（輪流分派進度）
     archiveTargets: `${prefix}archiveTargets`,   // archive_targets（歸檔目標）
     sequences: `${prefix}sequences`,             // archive_sequences（歸檔流水號）
     units: `${prefix}units`,                     // units + unit_supervisors + unit_quotas + unit_titles
-    ranks: `${prefix}ranks`,                     // ranks（位階表，由低到高）
+    ranks: `${prefix}ranks`,                     // ranks（層級表，由低到高）
     warehouses: `${prefix}warehouses`,           // warehouses（倉庫與誰能查看／管理）
     items: `${prefix}items`,                     // inventory_items（含目前庫存）
     movements: `${prefix}movements`,             // stock_movements（進出紀錄）
@@ -84,6 +85,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     terms: `${prefix}terms`,                     // settings（系統用詞）
     settings: `${prefix}settings`,               // settings（其他系統設定：已刪除的資料保留幾天）
     passwordResets: `${prefix}passwordResets`,   // password_resets（忘記密碼的申請）
+    signups: `${prefix}signups`,                 // signups（登入頁「申請帳號」，等系統管理員同意）
     permissionGrants: `${prefix}permissionGrants`, // permission_grants（臨時開給某個人的權限）
     delegations: `${prefix}delegations`,         // delegations（職務代理人：請假時誰代理）
     assets: `${prefix}assets`,                   // assets + asset_history（財產與保管人）
@@ -92,6 +94,8 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     relations: `${prefix}relations`,             // relation_groups（🔗 資料關聯：哪些品項／財產是同一個東西）
     registers: `${prefix}registers`,             // registers（📒 登記表：自己設計欄位的紀錄表）
     registerRows: `${prefix}registerRows`,       // register_rows（登記表的每一列）
+    files: `${prefix}files`,                     // files（📎 附件的資料：檔名、大小、誰上傳；檔案本身在 server/data/files/）
+    drafts: `${prefix}drafts`,                   // drafts（📝 填到一半的申請單：一個人每個業務一張）
     session: `${prefix}session`,                 // sessions（sessionStorage）
     upgrades: `${prefix}upgrades`,               // 已經做過的一次性升級（不在資料庫裡，部署時改用 migration）
   };
@@ -133,6 +137,17 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       svc.upgradeOnce('quota-default-on', svc.upgradeQuotaDefaultOn);
       svc.upgradeOnce('report-view-head', svc.upgradeReportViewHead);
       svc.upgradeOnce('restock-workflow', svc.upgradeRestockWorkflow);
+      svc.upgradeOnce('announce-expiry', svc.upgradeAnnounceExpiry);
+    },
+
+    /**
+     * 升級：公告會過期。舊的公告沒有過期日 → 從今天起顯示預設的最長天數（90 天），不會一升級就不見
+     */
+    upgradeAnnounceExpiry() {
+      const list = read(KEYS.announcements, []);
+      let changed = false;
+      list.forEach((a) => { if (!a.expiresAt && !a.deleted) { a.expiresAt = addDaysDate(ANNOUNCE_DEFAULT_MAX); changed = true; } });
+      if (changed) write(KEYS.announcements, list);
     },
 
     /**
@@ -216,7 +231,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     },
 
     /**
-     * 升級：角色權限 → 位階權限。每個權限取原本有這個權限的人裡最低的位階當門檻，
+     * 升級：角色權限 → 層級權限。每個權限取原本有這個權限的人裡最低的層級當門檻，
      * 所以原本有的人照樣有；之後「管理人員」角色不再用（只分系統管理員與一般帳號）
      */
     upgradeRankPermissions() {
@@ -294,13 +309,13 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       return true;
     },
 
-    /* ---------- rank_permissions：權限綁位階 ---------- */
+    /* ---------- rank_permissions：權限綁層級 ---------- */
     getRankPermissions() { return normalizeRankPermissions(read(KEYS.rankPermissions, {}), read(KEYS.ranks, []).map((r) => r.id)); },
     saveRankPermissions(map) { write(KEYS.rankPermissions, normalizeRankPermissions(map, read(KEYS.ranks, []).map((r) => r.id))); },
 
     /**
-     * 升級：還沒有位階的舊資料 → 建立預設位階；每個單位補上職稱清單
-     * （預設單位用預設職稱，其他依單位成員現有的職稱猜位階：主任／…長 → 主管、組長 → 組長、其他 → 基層）
+     * 升級：還沒有層級的舊資料 → 建立預設層級；每個單位補上職稱清單
+     * （預設單位用預設職稱，其他依單位成員現有的職稱猜層級：主任／…長 → 主管、組長 → 組長、其他 → 基層）
      */
     upgradeRanks() {
       if (localStorage.getItem(KEYS.ranks)) return false;
@@ -318,7 +333,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       return true;
     },
 
-    /* ---------- ranks：位階表 ---------- */
+    /* ---------- ranks：層級表 ---------- */
     getRanks() { return read(KEYS.ranks, []); },
     saveRanks(list) { write(KEYS.ranks, list); },
 
@@ -438,6 +453,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.movements, seed.movements);
       write(KEYS.announcements, seed.announcements);
       write(KEYS.passwordResets, []);
+      write(KEYS.signups, []);
       write(KEYS.permissionGrants, []);
       write(KEYS.delegations, []);
       write(KEYS.assets, seed.assets);
@@ -447,11 +463,12 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.relations, { groups: [], dismissed: [] });
       write(KEYS.registers, []);
       write(KEYS.registerRows, []);
+      write(KEYS.files, []);
     },
 
     /**
      * 正式開始（全新的正式後端第一次啟動）：沒有假資料
-     *   留下：位階、權限門檻、單位與職稱（不含主管、領用上限）、財產類別、預設的「電子歸檔」
+     *   留下：層級、權限門檻、單位與職稱（不含主管、領用上限）、財產類別、預設的「電子歸檔」
      *   清空：人員（只剩 admin）、流程（用內建模板建）、單據、倉庫、品項、財產、公告…
      * @param {object} admin 唯一的系統管理員（密碼已雜湊）
      */
@@ -463,13 +480,14 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.rankPermissions, seed.rankPermissions);
       write(KEYS.assetCategories, seed.assetCategories);
       [KEYS.workflows, KEYS.records, KEYS.notifications, KEYS.archiveTargets, KEYS.workflowTemplates, KEYS.warehouses, KEYS.items, KEYS.movements,
-        KEYS.announcements, KEYS.passwordResets, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks].forEach((k) => write(k, []));
+        KEYS.announcements, KEYS.passwordResets, KEYS.signups, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks, KEYS.drafts].forEach((k) => write(k, []));
       write(KEYS.rotations, {});
       write(KEYS.sequences, {});
       write(KEYS.settings, { setupPending: true }); // 管理員第一次登入：帶他匯入人員、領物
       write(KEYS.relations, { groups: [], dismissed: [] });
       write(KEYS.registers, []);
       write(KEYS.registerRows, []);
+      write(KEYS.files, []);
       svc.ensureElectronicArchive();
     },
 
@@ -509,6 +527,16 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       if (idx >= 0) list[idx] = row; else list.push(row);
       write(KEYS.registerRows, list);
       return row;
+    },
+    /* ---------- 📎 附件（只有檔名等資料；原型才把小檔案的內容一起放這裡） ---------- */
+    getFiles() { return read(KEYS.files, []); },
+    findFile(id) { return read(KEYS.files, []).find((x) => x.id === id) || null; },
+    saveFile(meta) {
+      const list = read(KEYS.files, []);
+      const idx = list.findIndex((x) => x.id === meta.id);
+      if (idx >= 0) list[idx] = meta; else list.push(meta);
+      write(KEYS.files, list);
+      return meta;
     },
     saveSettings(map) { write(KEYS.settings, map); },
 
@@ -672,6 +700,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     /** 改人員的顯示順序（組織圖拖曳；ids 照新順序，沒列到的照原本順序排在後面） */
     reorderUsers(ids) { write(KEYS.users, reorder(read(KEYS.users, []), ids)); },
     getPasswordResets() { return read(KEYS.passwordResets, []); },
+    getSignups() { return read(KEYS.signups, []); },
     /* ---------- assets：財產（軟刪除：getAssets 不含已刪除） ---------- */
     getAssets() { return live(read(KEYS.assets, [])); },
     getAllAssets() { return read(KEYS.assets, []); },
@@ -694,11 +723,15 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     getAssetChecks() { return read(KEYS.assetChecks, []); },
     saveAssetChecks(list) { write(KEYS.assetChecks, list); },
     savePasswordResets(list) { write(KEYS.passwordResets, list); },
+    saveSignups(list) { write(KEYS.signups, list); },
     /* ---------- permission_grants：臨時開給某個人的權限（到期、收回的也留著當紀錄） ---------- */
     getPermissionGrants() { return read(KEYS.permissionGrants, []); },
     savePermissionGrants(list) { write(KEYS.permissionGrants, list); },
     /* ---------- delegations：職務代理人（結束、取消的也留著當紀錄） ---------- */
     getDelegations() { return read(KEYS.delegations, []); },
+    /* ---------- drafts：📝 申請單草稿（送出後刪掉） ---------- */
+    getDrafts() { return read(KEYS.drafts, []); },
+    saveDrafts(list) { write(KEYS.drafts, list); },
     saveDelegations(list) { write(KEYS.delegations, list); },
 
 
@@ -724,6 +757,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
         completed: count('COMPLETED'),
         rejected: count('REJECTED'),
         withdrawn: count('WITHDRAWN'),
+        voided: count('VOIDED'),
         archived: records.filter((r) => r.archive).length,
         overQuota: records.filter((r) => r.quota?.over).length,
         overQuotaPending: records.filter((r) => r.quota?.decision === 'pending').length,
@@ -815,11 +849,13 @@ export function createStorageService(prefix = 'wfproto.v9.') {
           terms: read(KEYS.terms, {}),
           settings: read(KEYS.settings, {}),
           passwordResets: read(KEYS.passwordResets, []),
+          signups: read(KEYS.signups, []),
           permissionGrants: read(KEYS.permissionGrants, []),
           delegations: read(KEYS.delegations, []),
           assets: read(KEYS.assets, []), assetChecks: read(KEYS.assetChecks, []), assetCategories: read(KEYS.assetCategories, []),
           relations: read(KEYS.relations, { groups: [], dismissed: [] }),
           registers: read(KEYS.registers, []), registerRows: read(KEYS.registerRows, []),
+          files: read(KEYS.files, []), // 📎 只有檔名等資料；檔案本身在 server/data/files/（要一起複製）
         },
       };
     },
@@ -836,7 +872,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       const arrays = ['workflows', 'records', 'notifications', 'users', 'archiveTargets', 'units', 'items', 'movements', 'announcements'];
       const objects = ['rotations', 'sequences'];
       if (dump?.app !== 'wfproto' || !t) throw new Error('這不是本系統的備份檔');
-      // 第 8 版少了用詞設定、第 8–9 版少了倉庫、第 8–10 版少了位階：還原後自動升級
+      // 第 8 版少了用詞設定、第 8–9 版少了倉庫、第 8–10 版少了層級：還原後自動升級
       if (![8, 9, 10, 11, BACKUP_SCHEMA].includes(dump.schema)) throw new Error(`備份檔版本不符（檔案：${dump.schema}，系統：${BACKUP_SCHEMA}）`);
       if (!t.rankPermissions && !t.rolePermissions) throw new Error('備份檔內容不完整');
       if (t.warehouses !== undefined && !Array.isArray(t.warehouses)) throw new Error('備份檔內容不完整');
@@ -850,7 +886,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.records, t.records);
       write(KEYS.notifications, t.notifications);
       write(KEYS.users, t.users);
-      // 舊版備份是角色權限：先放著，下面升級成位階權限
+      // 舊版備份是角色權限：先放著，下面升級成層級權限
       localStorage.removeItem(KEYS.rankPermissions);
       if (t.rolePermissions) write(KEYS.rolePermissions, t.rolePermissions);
       write(KEYS.rotations, t.rotations);
@@ -863,6 +899,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.terms, normalizeTerms(t.terms && typeof t.terms === 'object' ? t.terms : {}));
       write(KEYS.settings, t.settings && typeof t.settings === 'object' && !Array.isArray(t.settings) ? t.settings : {}); // 舊備份沒有：用預設
       write(KEYS.passwordResets, Array.isArray(t.passwordResets) ? t.passwordResets : []);
+      write(KEYS.signups, Array.isArray(t.signups) ? t.signups : []);
       write(KEYS.permissionGrants, Array.isArray(t.permissionGrants) ? t.permissionGrants : []); // 舊備份沒有：當作沒有臨時權限
       write(KEYS.delegations, Array.isArray(t.delegations) ? t.delegations : []);
       write(KEYS.assets, Array.isArray(t.assets) ? t.assets : []);
@@ -870,6 +907,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.relations, t.relations && typeof t.relations === 'object' && !Array.isArray(t.relations) ? t.relations : { groups: [], dismissed: [] }); // 舊備份沒有
       write(KEYS.registers, Array.isArray(t.registers) ? t.registers : []); // 舊備份沒有
       write(KEYS.registerRows, Array.isArray(t.registerRows) ? t.registerRows : []);
+      write(KEYS.files, Array.isArray(t.files) ? t.files : []); // 舊備份沒有
       if (Array.isArray(t.assetCategories)) write(KEYS.assetCategories, t.assetCategories);
       else { localStorage.removeItem(KEYS.assetCategories); write(KEYS.assetCategories, buildSeedData().assetCategories); }
       if (Array.isArray(t.warehouses)) write(KEYS.warehouses, t.warehouses);

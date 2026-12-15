@@ -17,7 +17,7 @@ import { createPasswordHasher, isHashed } from '../src/shared/password.js';
 import { AppError } from '../src/shared/errors.js';
 import { archiveFileHtml, archiveFileVersion, archiveRegisterXlsx, recordRegisterXlsx, wantsFile, wantsRecordFile } from '../src/core/archive-file.js';
 import { archiveFilePath, recordFilePath, dayRegisterName } from '../src/domain/archives.js';
-import { registerFilePath, registerSheet, sortRows } from '../src/domain/registers.js';
+import { registerFilePath, registerSheet, sortRows, rowsWithCalcs } from '../src/domain/registers.js';
 import { tablesXlsx } from '../src/core/table-file.js';
 
 const PREFIX = 'srv.';
@@ -75,6 +75,11 @@ const ROUTES = [
   ['GET', '/auth/me', async () => { const s = await ds.auth.me(); if (!s) throw new AppError('請先登入', 401, 'UNAUTHORIZED'); return s; }],
   ['PATCH', '/auth/me', (p, qs, b) => ds.auth.updateMe(b)],
   ['POST', '/auth/forgot-password', (p, qs, b) => ds.auth.forgotPassword(b)],
+  ['GET', '/auth/signup-options', () => ds.auth.signupOptions()],
+  ['POST', '/auth/signup', (p, qs, b) => ds.auth.requestAccount(b)],
+  ['GET', '/signups', () => ds.signups.list()],
+  ['POST', '/signups/:id/approve', (p, qs, b) => ds.signups.approve(p.id, b)],
+  ['POST', '/signups/:id/reject', (p) => ds.signups.reject(p.id)],
   ['GET', '/auth/me/access', () => ds.auth.myAccess()],
 
   ['GET', '/password-resets', () => ds.passwordResets.list()],
@@ -114,6 +119,8 @@ const ROUTES = [
 
   ['GET', '/settings/terms', () => ds.settings.terms()],
   ['PUT', '/settings/terms', (p, qs, b) => ds.settings.saveTerms(b)],
+  ['GET', '/settings/announce', () => ds.settings.announce()],
+  ['PUT', '/settings/announce', (p, qs, b) => ds.settings.saveAnnounce(b)],
   ['GET', '/settings/trash', () => ds.settings.trash()],
   ['PUT', '/settings/trash', (p, qs, b) => ds.settings.saveTrash(b)],
   ['GET', '/settings/setup', () => ds.settings.setup()],
@@ -151,15 +158,24 @@ const ROUTES = [
   ['PUT', '/archive-locations', (p, qs, b) => ds.archives.saveLocation(b)],
   ['POST', '/archive-locations/remove', (p, qs, b) => ds.archives.removeLocation(b)],
 
+  ['GET', '/records/on-behalf', (p, qs) => ds.records.onBehalfOptions(qs.workflowId || '')],
   ['GET', '/records/search', (p, qs) => ds.records.search(q(qs))],
   ['GET', '/records', (p, qs) => ds.records.list(q(qs))],
   ['GET', '/records/:id', (p) => ds.records.get(p.id)],
-  ['POST', '/records', (p, qs, b) => ds.records.create(b.workflowId, b.data || {}, { quotaReason: b.quotaReason || '', warehouseId: b.warehouseId || '' })],
+  ['POST', '/records', (p, qs, b) => ds.records.create(b.workflowId, b.data || {}, { quotaReason: b.quotaReason || '', warehouseId: b.warehouseId || '', onBehalfOf: b.onBehalfOf || '' })],
+  ['GET', '/drafts', () => ds.drafts.list()],
+  ['PUT', '/drafts/:workflowId', (p, qs, b) => ds.drafts.save(p.workflowId, b)],
+  ['DELETE', '/drafts/:workflowId', (p) => ds.drafts.remove(p.workflowId)],
   ['POST', '/records/:id/actions', (p, qs, b) => ds.records.act(p.id, b)],
   ['POST', '/records/:id/withdraw', (p, qs, b) => ds.records.withdraw(p.id, b)],
+  ['POST', '/records/:id/void', (p, qs, b) => ds.records.void(p.id, b)],
+  ['POST', '/records/:id/undo', (p) => ds.records.undo(p.id)],
   ['POST', '/records/:id/resubmit', (p, qs, b) => ds.records.resubmit(p.id, b.data || {}, { quotaReason: b.quotaReason || '', warehouseId: b.warehouseId || '' })],
   ['POST', '/records/:id/remind', (p, qs, b) => ds.records.remind(p.id, b)],
-  ['POST', '/quota/check', (p, qs, b) => ds.quota.check(b.workflowId, b.data || {}, { warehouseId: b.warehouseId || '' })],
+  ['GET', '/records/:id/signers', (p, qs) => ds.records.signerOptions(p.id, qs.taskId)],
+  ['POST', '/records/:id/signers', (p, qs, b) => ds.records.addSigner(p.id, b)],
+  ['POST', '/records/:id/signers/remove', (p, qs, b) => ds.records.removeSigner(p.id, b)],
+  ['POST', '/quota/check', (p, qs, b) => ds.quota.check(b.workflowId, b.data || {}, { warehouseId: b.warehouseId || '', onBehalfOf: b.onBehalfOf || '' })],
   ['GET', '/quota/items', (p, qs) => ds.quota.items(qs.workflowId || '')],
   ['GET', '/reports/available', () => ds.reports.available()],
   ['GET', '/reports', (p, qs) => ds.reports.get(qs)],
@@ -219,6 +235,7 @@ const ROUTES = [
 
   ['GET', '/notifications', () => ds.notifications.list()],
   ['POST', '/notifications/read', (p, qs, b) => ds.notifications.markRead(b.ids ?? null)],
+  ['POST', '/notifications/quick', (p, qs, b) => ds.notifications.quick(b)],
 
   ['GET', '/users', () => ds.users.list()],
   ['GET', '/users/deleted', () => ds.users.deleted()],
@@ -235,6 +252,7 @@ const ROUTES = [
   ['PUT', '/permissions', (p, qs, b) => ds.permissions.save(b)],
   ['GET', '/permission-grants', (p, qs) => ds.grants.list(q(qs))],
   ['GET', '/users/:id/permissions', (p) => ds.grants.forUser(p.id)],
+  ['GET', '/users/:id/access', (p) => ds.users.access(p.id)],
   ['POST', '/permission-grants', (p, qs, b) => ds.grants.create(b)],
   ['POST', '/permission-grants/:id/revoke', (p) => ds.grants.revoke(p.id)],
   ['GET', '/delegations/mine', () => ds.delegations.mine()],
@@ -250,6 +268,9 @@ const ROUTES = [
   ['GET', '/admin/backups/allowed', () => ds.data.backupsAllowed()], // 伺服器列自動備份、從自動備份還原前先問（data.manage）
   ['POST', '/admin/notifications/purge', (p, qs, b) => ds.data.purgeNotifications(b)],
 
+  // 📎 附件：只給 server.py 呼叫（檔案本身由 server.py 收、存、送；這裡記資料、檢查權限）
+  ['POST', '/files/register', (p, qs, b) => ds.files.register(b)],
+  ['GET', '/files/access', (p, qs, b) => ds.files.access(b.id || qs.id)],
   ['GET', '/registers', (p, qs) => ds.registers.list({ all: qs.all === '1' })],
   ['GET', '/registers/options', () => ds.registers.options()],
   ['GET', '/registers/deleted', () => ds.registers.deleted()],
@@ -346,7 +367,7 @@ function fileEntries() {
   // 📒 登記表：一個登記表一個 Excel（登記表/<名稱>.xlsx），有人登記、改欄位就重寫
   const rows = readKey('registerRows', []).filter((x) => !x.deleted);
   readKey('registers', []).filter((g) => !g.deleted).forEach((g) => {
-    const mine = sortRows(g, rows.filter((x) => x.registerId === g.id), g.sort); // 照登記表的預設排序
+    const mine = sortRows(g, rowsWithCalcs(g, rows.filter((x) => x.registerId === g.id)), g.sort); // 照登記表的預設排序（🧮 先算好）
     out.push({ key: `g:${g.id}`, kind: 'g', reg: g, rows: mine, path: registerFilePath(g) });
   });
   return out;
@@ -423,6 +444,7 @@ async function handle(msg) {
     setEntropy(msg.entropy);
     bridge.beginRequest(null);
     const purged = ds._sweepTrash();
+    try { ds._sweepTimeouts(); } catch { /* 下次再試 */ } // ⏰ 逾時的步驟（沒人用的時候也會處理）
     bridge.endRequest();
     return { ok: true, purged, changes: bridge.takeChanges() };
   }

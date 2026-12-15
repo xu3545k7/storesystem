@@ -1,4 +1,5 @@
 /** 📋 盤存表：⬇ 匯出（.ods／.csv）、📥 匯入（先比對、確定了才寫入） */
+import { advancedOptions } from './page-help.js';
 import { esc } from '../../shared/html.js';
 import { rocMonthText, planHasWork, STOCKTAKE_TITLE_MAX } from '../../core/stocktake.js';
 
@@ -38,12 +39,8 @@ function exportPanel({ warehouses, selected, months, month, title, format }) {
       <span><b>${label}</b><span class="block text-sm text-slate-600">${hint}</span></span></label>`;
   const views = warehouses.filter((w) => w.canView);
   return `
-    <div class="grid sm:grid-cols-2 gap-3">
-      <div><label for="st-month" class="block font-bold mb-1">月份</label>
-        <select id="st-month" onchange="App.stRefresh()" class="${INPUT}">${months.map((m) => `<option value="${m.value}" ${m.value === month ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
-      <div><span class="block font-bold mb-1">格式</span>
-        <div class="flex gap-2">${radio('ods', '.ods', 'LibreOffice、Excel 都能開，有公式和框線')}${radio('csv', '.csv', '純文字')}</div></div>
-    </div>
+    <div><label for="st-month" class="block font-bold mb-1">月份</label>
+      <select id="st-month" onchange="App.stRefresh()" class="${INPUT}">${months.map((m) => `<option value="${m.value}" ${m.value === month ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
     ${views.length > 1 ? `
     <fieldset>
       <legend class="font-bold mb-1">倉庫 <span class="font-normal text-slate-600">（一個倉庫一張工作表）</span>
@@ -55,8 +52,12 @@ function exportPanel({ warehouses, selected, months, month, title, format }) {
             <span aria-hidden="true">${esc(w.icon || '📦')}</span><span class="font-semibold">${esc(w.name)}</span></label>`).join('')}
       </div>
     </fieldset>` : ''}
-    <div><label for="st-title" class="block font-bold mb-1">標題 <span class="font-normal text-slate-600">（印在表的最上面）</span></label>
-      <input id="st-title" maxlength="${STOCKTAKE_TITLE_MAX}" value="${esc(title)}" placeholder="例：○○機關物品盤存表" class="${INPUT}"></div>
+    ${advancedOptions('stocktake', [`格式 .${format}`, title && `標題「${title}」`].filter(Boolean), `<div class="space-y-3">
+      <div><span class="block font-bold mb-1">格式</span>
+        <div class="flex gap-2">${radio('ods', '.ods', 'LibreOffice、Excel 都能開，有公式和框線')}${radio('csv', '.csv', '純文字')}</div></div>
+      <div><label for="st-title" class="block font-bold mb-1">標題 <span class="font-normal text-slate-600">（印在表的最上面）</span></label>
+        <input id="st-title" maxlength="${STOCKTAKE_TITLE_MAX}" value="${esc(title)}" placeholder="例：○○機關物品盤存表" class="${INPUT}"></div>
+    </div>`, { cls: '' })}
     <div id="st-preview" aria-live="polite"><p class="text-slate-600">讀取中…</p></div>
     <p id="st-err" class="hidden text-red-700 font-semibold whitespace-pre-line" role="alert"></p>
     <div class="flex gap-3">

@@ -143,6 +143,8 @@ export function tablesXlsx(sheets, at = new Date()) {
       ...(top ? [`<row r="1">${xcell('A1', s.title || names[si], 1)}</row>`] : []),
       `<row r="${top + 1}">${s.headers.map((h, ci) => xcell(`${colName(ci)}${top + 1}`, h, 2)).join('')}</row>`,
       ...s.rows.map((r, ri) => `<row r="${ri + top + 2}">${r.map((v, ci) => xcell(`${colName(ci)}${ri + top + 2}`, v, 3)).join('')}</row>`),
+      // footer：最下面的合計列（粗體，跟欄名同一個樣式）
+      ...(s.footer && s.rows.length ? [`<row r="${s.rows.length + top + 2}">${s.footer.map((v, ci) => xcell(`${colName(ci)}${s.rows.length + top + 2}`, v, 2)).join('')}</row>`] : []),
     ];
     files.push({ name: `xl/worksheets/sheet${si + 1}.xml`, data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${si ? '' : ' tabSelected="1"'}><pane ySplit="${top + 1}" topLeftCell="A${top + 2}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${

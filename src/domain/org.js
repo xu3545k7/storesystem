@@ -1,18 +1,18 @@
 /**
- * 組織：位階與職稱
+ * 組織：層級與職稱
  *
- * 位階（ranks）：全系統一份，依順序由低到高，例如「基層人員 < 組長 < 主管」。名稱、順序都可以改。
- *   以 id 記錄（rk_…），所以改名稱或調順序後，「組長以上」這類設定仍指向同一個位階。
- * 職稱（unit.titles）：每個單位自己的職稱清單，每個職稱對應一個位階，例如
+ * 層級（ranks）：全系統一份，依順序由低到高，例如「基層人員 < 組長 < 主管」。名稱、順序都可以改。
+ *   以 id 記錄（rk_…），所以改名稱或調順序後，「組長以上」這類設定仍指向同一個層級。
+ * 職稱（unit.titles）：每個單位自己的職稱清單，每個職稱對應一個層級，例如
  *   一堂（各堂）：照服員 → 基層人員、堂長 → 主管
  *   保健組（多數單位）：同仁 → 基層人員、組長 → 組長、主任 → 主管
- * 人員的位階 = 他所屬單位裡，他的職稱對應的位階（沒有單位或職稱不在清單裡 → 沒有位階）。
+ * 人員的層級 = 他所屬單位裡，他的職稱對應的層級（沒有單位或職稱不在清單裡 → 沒有層級）。
  *
- * 「對象」（slot，見 domain/assignees.js）可以用單位與位階指定：
+ * 「對象」（slot，見 domain/assignees.js）可以用單位與層級指定：
  *   unit:<單位>            該單位全體
- *   unit:<單位>:<位階>     該單位、這個位階以上
- *   rank:<位階>            各單位、這個位階以上
- *   applicant_unit[:<位階>] 申請人所屬單位（這個位階以上），不含申請人自己
+ *   unit:<單位>:<層級>     該單位、這一層以上
+ *   rank:<層級>            各單位、這一層以上
+ *   applicant_unit[:<層級>] 申請人所屬單位（這一層以上），不含申請人自己
  */
 
 export const DEFAULT_RANKS = [
@@ -34,7 +34,7 @@ export const DEFAULT_UNIT_TITLES = {
   unit_ga: [...OFFICE_TITLES(), { title: '水電師傅', rankId: 'rk_staff' }],
 };
 
-/** 舊資料升級：依職稱猜位階（猜不到就當基層） */
+/** 舊資料升級：依職稱猜層級（猜不到就當基層） */
 export function guessRankId(title) {
   if (/主任|主管|長$|經理|院長|督導/.test(title)) return 'rk_head';
   if (/組長|領班|副/.test(title)) return 'rk_lead';
@@ -54,23 +54,23 @@ export function createOrg({ ranks = [], units = [] } = {}) {
   return {
     ranks,
     units,
-    /** 位階的層級：1 = 最低；0 = 不存在 */
+    /** 層級：1 = 最低；0 = 不存在 */
     levelOf: (rankId) => level.get(rankId) || 0,
     rankIdOf,
-    /** 人員的層級：0 = 沒有位階 */
+    /** 人員的層級：0 = 沒有層級 */
     userLevel: (user) => level.get(rankIdOf(user)) || 0,
     rankName: (rankId) => ranks.find((r) => r.id === rankId)?.name || '',
     unitName: (unitId) => units.find((u) => u.id === unitId)?.name || '',
   };
 }
 
-/** 是否達到某位階以上（位階已刪除 → 不符合） */
+/** 是否達到某一層以上（層級已刪除 → 不符合） */
 export const atLeast = (org, user, rankId) => {
   const need = org?.levelOf(rankId) || 0;
   return need > 0 && (org.userLevel(user) || 0) >= need;
 };
 
-/** 顯示名稱表（給 slotLabel 用）：'unit:<id>' → 單位名、'rank:<id>' → 位階名 */
+/** 顯示名稱表（給 slotLabel 用）：'unit:<id>' → 單位名、'rank:<id>' → 層級名 */
 export function orgNames(org) {
   if (!org) return {};
   return Object.fromEntries([

@@ -7,6 +7,7 @@
  *            點一下選取（可以選好幾個），下方會出現「🔗 連成一組」「放進這一組」等按鈕（手機、不方便拖的人用）
  *   👀 總表：選要哪幾組、哪些欄位（例如只要名稱和剩餘可領），先預覽，再下載 Excel 或列印
  */
+import { pageHelp } from './page-help.js';
 import { esc } from '../../shared/html.js';
 import { t } from '../terms.js';
 import { ASSET_STATUS } from '../../domain/assets.js';
@@ -338,9 +339,8 @@ export function relationsView({ data, st, model, sugs, links = {} }) {
         <div class="inline-flex rounded-xl border-2 border-slate-800 overflow-hidden" role="group" aria-label="顯示方式">${seg('graph', '🗺️ 關聯圖')}${seg('list', '📋 清單')}</div>
         <button type="button" onclick="App.relSheet()" class="min-h-[44px] px-3 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold">👀 總表（預覽→Excel）</button>
       </div>
-      <p class="text-slate-700">不同${k.col}裡其實是同一個東西的${kind === 'item' ? '品項（例如三個倉庫都有的紙尿褲）' : '財產（名稱不一樣，例如「輪椅」和「一般輪椅」）'}連成一組，就能一起看、匯出成一張總表。${canManage
-        ? '<b>拖到某一組＝加進去</b>；<b>拖到另一個還沒關聯的上面＝連成新的一組</b>；拖回「還沒關聯的」＝拿出來。也可以點一下選取，再按下面的按鈕。弄錯了按提示上的「↩ 復原」。'
-        : '（要建立或修改關聯，需要「🔗 資料關聯」權限）'}</p>
+      ${pageHelp('relations', `不同${k.col}裡其實是同一個東西的${kind === 'item' ? '品項（例如三個倉庫都有的紙尿褲）' : '財產（例如「輪椅」和「一般輪椅」）'}連成一組，就能一起看、匯出成一張總表。${canManage ? '' : '（要建立或修改關聯，需要「🔗 資料關聯」權限）'}`,
+    canManage ? '<p><b>拖到某一組＝加進去</b>；<b>拖到另一個還沒關聯的上面＝連成新的一組</b>；拖回「還沒關聯的」＝拿出來。</p><p>也可以點一下選取，再按下面的按鈕。弄錯了按提示上的「↩ 復原」。</p>' : '')}
       <div class="flex flex-wrap items-center gap-2">
         <div class="inline-flex rounded-xl border-2 border-slate-300 overflow-hidden" role="tablist" aria-label="資料種類">
           ${tabs.map(([v, label, n]) => `<button type="button" role="tab" aria-selected="${kind === v}" onclick="App.relTab('${v}')" class="min-h-[44px] px-3 font-bold ${kind === v ? 'bg-blue-700 text-white' : 'bg-white hover:bg-slate-100'}">${label} <span class="text-sm font-normal">${n}</span></button>`).join('')}

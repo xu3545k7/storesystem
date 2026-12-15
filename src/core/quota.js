@@ -16,7 +16,7 @@ export function usedThisMonth(records, { unitId, workflowId, itemField, qtyField
   const cfgOf = (r) => [r.snapshot?.quota, r.snapshot?.inventory].find((c) => c?.item_field === itemField && c.qty_field) || cfg;
   return records
     .filter((r) => r.id !== excludeId && r.unitId === unitId && r.workflowId === workflowId
-      && !['REJECTED', 'WITHDRAWN', 'RETURNED'].includes(r.status) && monthKey(r.createdAt) === month)
+      && !['REJECTED', 'WITHDRAWN', 'RETURNED'].includes(r.status) && !(r.status === 'VOIDED' && !r.stockOut) && monthKey(r.createdAt) === month) // 作廢的：東西已經領走才算
     .reduce((sum, r) => sum + linesOf(cfgOf(r), r.snapshot?.fields || [], r.data).filter((l) => l.item === item).reduce((n, l) => n + (Number(l.qty) || 0), 0), 0);
 }
 

@@ -14,6 +14,7 @@ import { fmtTime } from '../../shared/time.js';
 import { UI } from '../components.js';
 import { recordCard } from './records.js';
 import { announcementsSection } from './announcements.js';
+import { helpFab } from './helpdesk.js';
 
 const QUICK_LIMIT = 6;
 
@@ -53,7 +54,19 @@ const notifyBanner = () => `
     <button onclick="App.dismissNotifyBanner()" class="min-h-[48px] px-4 rounded-xl border-2 border-slate-400 font-semibold hover:bg-white">不用了</button>
   </div>`;
 
-export function homeView({ user, access, records, todo, proxyTodo = [], toFix = [], delegators = [], todoSort = 'wait', proxyOpen = false, workflows, announcements = [], expandedIds, showNotifyBanner = false, assetCard = '' }) {
+/** ☑ 一次核准好幾張：選了之後浮在下面的列（App._batchPaint 也用這個更新） */
+export function batchBarHtml(n, total, word = '核准') {
+  if (!n) return '';
+  return `
+    <div class="pointer-events-auto max-w-full rounded-2xl border-2 border-green-700 bg-white shadow-xl p-2 flex flex-wrap items-center justify-center gap-2">
+      <span class="px-2 font-bold" role="status">已選 ${n} 張</span>
+      <button type="button" onclick="App.batchApprove()" class="min-h-[48px] px-4 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold">✔ 一起${esc(word)}（${n}）</button>
+      ${n < total ? `<button type="button" onclick="App.batchAll(true)" class="min-h-[48px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-100">全選（${total}）</button>` : ''}
+      <button type="button" onclick="App.batchAll(false)" class="min-h-[48px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-100">取消選取</button>
+    </div>`;
+}
+
+export function homeView({ user, access, records, todo, proxyTodo = [], toFix = [], delegators = [], todoSort = 'wait', proxyOpen = false, workflows, announcements = [], expandedIds, annSeen = new Set(), showNotifyBanner = false, assetCard = '', batchIds = new Set(), batchSel = new Set(), batchWord = '核准' }) {
   const ctx = { user, access };
   const todoIds = new Set([...todo, ...proxyTodo, ...toFix].map((r) => r.id));
   const myActive = records.filter((r) => r.applicantId === user.id && isActive(r) && !todoIds.has(r.id));
@@ -85,8 +98,9 @@ export function homeView({ user, access, records, todo, proxyTodo = [], toFix = 
         <p class="w-full text-sm text-slate-600">流程交給你（或你的職稱、你管的單位或倉庫）的步驟，請優先處理。</p>
         ${delegators.length ? `<p class="w-full rounded-xl border-2 border-violet-300 bg-violet-50 px-3 py-2 text-violet-950">🧑‍🤝‍🧑 你現在是 <b>${delegators.map((p) => esc(displayName(p))).join('、')}</b> 的職務代理人${delegators.length === 1 && delegators[0].until ? `（到 ${esc(fmtTime(delegators[0].until))}）` : ''}：輪到他的單也列在這裡，標「職務代理」。<button onclick="App.go('account')" class="ml-1 font-semibold text-blue-800 underline">查看 ↗</button></p>` : ''}
       </div>
+      ${batchIds.size > 1 ? '<p class="mb-2 text-sm text-slate-600">☑ 好幾張要核准：勾卡片右上角，再按下面的「一起核准」<span class="hidden sm:inline">（Shift 點＝選一段）</span><span class="sm:hidden">（也可以長按卡片）</span></p>' : ''}
       ${own.length
-        ? `<div class="grid gap-3 md:grid-cols-2">${own.map((r) => recordCard(r, ctx, 'own')).join('')}</div>`
+        ? `<div class="grid gap-3 md:grid-cols-2">${own.map((r) => recordCard(r, ctx, 'own', { batch: batchIds.size > 1 && batchIds.has(r.id) ? { on: batchSel.has(r.id) } : null })).join('')}</div>`
         : `<div class="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-6 text-center text-slate-600 text-lg">🎉 目前沒有你承辦的單據${proxy.length ? `<span class="block text-base">下面有 ${proxy.length} 張可以代理</span>` : ''}</div>`}
     </section>`;
 
@@ -115,14 +129,16 @@ export function homeView({ user, access, records, todo, proxyTodo = [], toFix = 
       <div class="grid gap-3 md:grid-cols-2">${toFix.map((r) => recordCard(r, ctx, false)).join('')}</div>
     </section>` : '';
 
+  const selected = [...batchSel].filter((id) => batchIds.has(id)).length;
   return `
+    ${batchIds.size > 1 ? `<div id="batch-bar" class="fixed inset-x-0 bottom-20 sm:bottom-6 z-40 flex justify-center px-3 pointer-events-none">${batchBarHtml(selected, batchIds.size, batchWord)}</div>` : ''}
     ${showNotifyBanner ? notifyBanner() : ''}
     <p class="text-lg mb-4">您好，<b>${esc(displayName(user))}</b> ${UI.rankBadge(user)}${user.unitName ? `<span class="ml-2 text-slate-600">${esc(user.unitName)}</span>` : ''}</p>
 
     ${fixSection}
     ${assetCard}
     ${todo.length ? todoSection : ''}
-    ${announcementsSection(announcements, { canStart, expandedIds, canManage: access.can(user, 'announcement.manage') })}
+    ${announcementsSection(announcements, { canStart, expandedIds, canManage: access.can(user, 'announcement.manage'), seenIds: annSeen })}
     ${todo.length ? '' : todoSection}
 
 
@@ -151,5 +167,7 @@ export function homeView({ user, access, records, todo, proxyTodo = [], toFix = 
     <section aria-labelledby="h-mine">
       <h2 id="h-mine" class="text-xl font-extrabold mb-3">🕒 我的申請（處理中）</h2>
       <div class="grid gap-3 md:grid-cols-2">${myActive.map((r) => recordCard(r, ctx, false)).join('')}</div>
-    </section>` : ''}`;
+    </section>` : ''}
+    ${helpFab()}
+    <div class="h-20 sm:h-16" aria-hidden="true"></div>`;
 }

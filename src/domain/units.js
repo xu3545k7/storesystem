@@ -6,7 +6,7 @@
  *   monthly      每月上限（整個單位當月合計；null = 不限；不含被駁回的單）
  * 超過上限時，申請人必須說明額外需求，流程最前面會自動加一關「超量審核」給單位主管。
  *
- * 職稱：titles: [{ title, rankId }]，這個單位有哪些職稱、各是哪個位階（見 domain/org.js）
+ * 職稱：titles: [{ title, rankId }]，這個單位有哪些職稱、各是哪個層級（見 domain/org.js）
  */
 import { DEFAULT_UNIT_TITLES } from './org.js';
 
@@ -44,6 +44,30 @@ export const DEFAULT_UNITS = [
   },
   { id: 'unit_ga', name: '秘書室', phone: `${TEL} 219、267、289、285；FAX (03)365-9251`, location: '行政大樓一樓', supervisors: ['u7'], active: true, note: '', titles: DEFAULT_UNIT_TITLES.unit_ga, quotas: [] },
 ];
+
+/** 往上找主管最多幾層（流程可以指定「往上第 2～5 層主管」） */
+export const CHAIN_MAX = 5;
+
+/**
+ * ⬆ 申請人往上的主管：[[第 1 層], [第 2 層], …]
+ *   從申請人的單位開始，沿著「上級單位」（parent_id）往上；每一個單位取「在職、不是申請人、前面層級沒出現過」的主管，
+ *   這個單位沒有這種主管（例如申請人自己就是主管）就再往上一個單位
+ * @param {(id: string) => object|null} findUnit 啟用中的單位
+ * @param {(id: string) => boolean} isActiveUser
+ */
+export function supervisorChain(findUnit, isActiveUser, unitId, applicantId) {
+  const chain = [];
+  const seen = new Set([applicantId]);
+  const visited = new Set();
+  let unit = unitId ? findUnit(unitId) : null;
+  while (unit && !visited.has(unit.id) && chain.length < CHAIN_MAX) {
+    visited.add(unit.id);
+    const ids = (unit.supervisors || []).filter((id) => !seen.has(id) && isActiveUser(id));
+    if (ids.length) { chain.push(ids); ids.forEach((id) => seen.add(id)); }
+    unit = unit.parent_id ? findUnit(unit.parent_id) : null;
+  }
+  return chain;
+}
 
 /** 2026-12（本地時間） */
 export const monthKey = (iso) => {

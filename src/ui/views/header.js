@@ -69,6 +69,7 @@ export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], 
         <h2 class="flex-1 text-xl font-extrabold">☰ 全部功能</h2>
         <button type="button" onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl">✕</button>
       </div>
+      <button type="button" onclick="UI.closeModal(); App.openFinder()" class="w-full min-h-[56px] px-4 rounded-2xl border-2 border-blue-600 bg-white text-left text-lg text-slate-600">🔍 找功能、業務${['user.manage', 'unit.manage', 'access.manage', 'permission.grant', 'delegation.manage'].some((p) => access?.can(user, p)) ? '、人' : ''}…</button>
       ${groups.map((g) => `
         <section>
           <h3 class="mb-2 font-extrabold text-slate-700">${esc(g.label)}${countBadge(g.sections.flatMap((s) => s.items).reduce((n, i) => n + (i.badge || 0), 0))}</h3>
@@ -80,6 +81,7 @@ export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], 
           <button onclick="UI.closeModal(); App.openNotifications()" class="min-h-[56px] rounded-2xl border-2 border-slate-200 bg-white text-lg font-bold">🔔 通知</button>
           <button onclick="UI.closeModal(); App.openAccountMenu()" class="min-h-[56px] rounded-2xl border-2 border-slate-200 bg-white text-lg font-bold">⚙️ 我的帳號</button>
         </div>
+        ${access?.can(user, 'notify.quick') ? '<button onclick="UI.closeModal(); App.openQuickNotify()" class="mt-2 w-full min-h-[56px] rounded-2xl border-2 border-rose-500 bg-white text-lg font-bold text-rose-800">📣 快速通知</button>' : ''}
         ${user.role === 'admin' ? '' : '<button onclick="UI.closeModal(); App.requestHelp()" class="mt-2 w-full min-h-[56px] rounded-2xl border-2 border-blue-600 bg-white text-lg font-bold text-blue-800">🙋 請系統管理員協助</button>'}
       </section>
     </div>`;
@@ -112,9 +114,8 @@ export const BACKOFFICE_MENU = [
   // 🏢 組織＝誰在哪裡；🛡️ 權限＝誰能做什麼、看得到什麼、做過什麼（兩組頁面上方的分頁見 org-tabs.js）
   { id: 'org', label: '🏢 組織', sections: [
     { title: '', items: [
-      { view: 'org', label: '🗺️ 組織圖（單位・位階・人員）', perm: ['unit.manage', 'permission.grant', 'delegation.manage'] },
+      { view: 'org', label: '🗺️ 組織圖（單位・層級・主管・上限）', perm: ['unit.manage', 'permission.grant', 'delegation.manage'] },
       { view: 'access', label: '👥 人員清單', perm: 'user.manage' },
-      { view: 'units', label: '📊 單位與上限', perm: 'unit.manage' },
     ] },
   ] },
   { id: 'perm', label: '🛡️ 權限', sections: [
@@ -242,7 +243,11 @@ export function headerView({
     <div class="app-topbar text-white">
       <div class="max-w-5xl mx-auto px-4 py-2.5 flex items-center gap-2 sm:gap-3">
         <div class="flex-1 min-w-0">${brand(subtitle)}</div>
+        <button onclick="App.openFinder()" aria-label="找功能（按 / 也可以）" title="🔍 找功能（按 / 也可以）"
+          class="topbar-btn hidden sm:flex w-12 h-12 shrink-0 rounded-full text-2xl items-center justify-center">🔍</button>
         ${themeToggle()}
+        ${access?.can(user, 'notify.quick') ? `<button onclick="App.openQuickNotify()" aria-label="快速通知：直接發通知給選的人" title="📣 快速通知"
+          class="topbar-btn w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">📣</button>` : ''}
         <button onclick="App.openNotifications()" aria-label="通知中心，${unread} 則未讀"
           class="topbar-btn relative w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">
           🔔${unread ? `<span class="topbar-badge absolute -top-0.5 -right-0.5 min-w-[24px] h-6 rounded-full bg-red-600 border-2 text-sm font-bold flex items-center justify-center px-1">${unread}</span>` : ''}

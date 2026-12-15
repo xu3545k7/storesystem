@@ -1,9 +1,12 @@
 /** 畫面 3：動態填單（依流程配方 fields 產生表單）；也用於資料庫管理的「資料修正」 */
+import { fileInputHtml, readFiles } from './attachments-ui.js';
+import { calcText, evalFormula, refKey } from '../../domain/calc.js';
 import { esc } from '../../shared/html.js';
 import { jumpLink } from './links.js';
 import { limitText } from '../../domain/units.js';
-import { UNIT_SUPERVISOR } from '../../domain/assignees.js';
-import { allTasks } from '../../domain/workflows.js';
+import { UNIT_SUPERVISOR, slotLabel } from '../../domain/assignees.js';
+import { allTasks, namesOnRecord } from '../../domain/workflows.js';
+import { deadlineTargets, describeTimeout, describeTimeouts, timeoutLevels, TIMEOUT_UNITS, TIMEOUT_MAX } from '../../domain/conditions.js';
 import { flowPreview } from './workflow-editor.js';
 import { t } from '../terms.js';
 import { requestLimits } from '../../core/quota.js';
@@ -243,7 +246,17 @@ export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, 
   const has = value !== undefined && value !== null && value !== '';
   const req = f.required ? ' <span class="text-red-700">*</span>' : '';
   let input;
-  if (f.type === 'itemlist') {
+  if (f.type === 'calc') {
+    // 🧮 自動計算：不用填，前面的數字一改就跟著算（送出時伺服器再算一次）
+    return `<div>
+      <p class="block font-bold mb-1">${esc(f.label)} <span class="font-normal text-sm text-slate-600">（自動計算）</span></p>
+      <output id="${id}" data-calc="${esc(JSON.stringify(f.formula || []))}" data-prefix="${esc(prefix)}" data-dec="${f.decimals ?? 0}" data-suffix="${esc(f.suffix || '')}" data-value="${has ? esc(value) : ''}" aria-live="polite"
+        class="flex items-center min-h-[52px] rounded-xl border-2 border-indigo-300 bg-indigo-50 px-3 text-2xl font-extrabold text-indigo-900">${esc(has ? calcText(f, value) : '—')}</output>
+    </div>`;
+  }
+  if (f.type === 'file') {
+    input = fileInputHtml(id, value, f.maxFiles);
+  } else if (f.type === 'itemlist') {
     input = itemListHtml(f, id, value, catalog, stockLink, warehouseId, pickView(view), group, canTypes);
   } else if (f.type === 'select' && catalog) {
     input = pickerHtml(f, id, value, warehouseId, catalog, stockLink, pickView(view), group, canTypes);
@@ -303,7 +316,7 @@ export function unitApproverHtml(unitInfo) {
   if (!unitInfo.names.length) {
     return `<p class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900">⚠ 「${esc(unitInfo.unitName)}」目前沒有其他可審核的主管，送出後會由管理員代理審核。</p>`;
   }
-  return `<p class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-900">👤 單位主管審核：<b>${esc(unitInfo.names.join('、'))}</b>（${esc(unitInfo.unitName)}）</p>`;
+  return `<p class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-900">👤 ${unitInfo.upName ? '上級主管' : '單位主管'}審核：<b>${esc(unitInfo.names.join('、'))}</b>（${esc(unitInfo.upName || unitInfo.unitName)}）</p>`;
 }
 
 /** 申請單位：依申請人帳號自動帶入，不用填 */
@@ -318,7 +331,23 @@ function applicantUnitHtml(unitName) {
  *   stockLink：能管理這個倉庫時，沒品項可以直接前往新增；applicant：申請人（顯示自動帶入的單位）
  */
 /** @param {{ values?: object, warehouseId?: string }} opts values：預先帶入的內容（「再申請一次」用）；warehouseId：原本從哪個倉庫領 */
-export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', unitNames = [] } = {}) {
+/**
+ * 🤝 代誰申請（有「幫別人填單」權限才有）：選單打開表單後再補人（App.loadOnBehalf）
+ * @param {{ value?: string, name?: string, me: string }} ob
+ */
+function onBehalfHtml(ob) {
+  return `
+    <div class="rounded-xl border-2 border-violet-300 bg-violet-50 p-3">
+      <p class="block font-bold text-violet-950 mb-1">🤝 代誰申請</p>
+      <div id="wf-onbehalf-box">
+        <input type="hidden" id="wf-onbehalf" value="${esc(ob.value || '')}">
+        <p class="min-h-[48px] flex items-center rounded-xl border-2 border-violet-400 bg-white px-3 text-lg text-slate-600">${ob.value ? esc(ob.name || '（載入中…）') : ob.selfOk === false ? '（載入中…）' : `我自己（${esc(ob.me)}）`}</p>
+      </div>
+      <p class="mt-1 text-sm text-violet-950">幫同事填單：單據記「由 ${esc(ob.me)} 代 某某 申請」；審核主管、領用上限、進度通知都照他的。</p>
+    </div>`;
+}
+
+export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', unitNames = [], draft = null, onBehalf = null } = {}) {
   const reasonField = wf.quota?.enabled ? wf.quota.reason_field || '' : '';
   // 有庫存或數量管控的流程：品項欄位改成看圖選（有庫存連動時只看連到的倉庫的品項，依設定的倉庫順序，同名品項才不會拿錯圖）
   const pictureField = wf.inventory?.enabled ? wf.inventory.item_field : (wf.quota?.enabled ? wf.quota.item_field : null);
@@ -344,8 +373,16 @@ export function formModal(wf, { unitInfo = null, catalog = null, stockLink = nul
           <div class="text-sm font-bold text-slate-700 mb-2">流程預覽</div>
           <div class="flex flex-wrap items-center gap-1.5">${flowPreview(wf)}</div>
         </div>
-        ${applicant ? applicantUnitHtml(applicant.unitName) : ''}
-        ${usesUnitSupervisor(wf) ? unitApproverHtml(unitInfo) : ''}
+        ${draft ? `
+        <div class="rounded-xl border-2 border-sky-400 bg-sky-50 p-3 flex flex-wrap items-center gap-2" role="status">
+          <p class="flex-1 min-w-[12rem] font-semibold text-sky-950">📝 接著上次填的（${esc(draft.when)} 自動存的草稿）</p>
+          <button type="button" onclick="App.draftDiscard(${esc(JSON.stringify(wf.id))})" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-50">🗑 清掉重填</button>
+        </div>` : ''}
+        ${onBehalf ? onBehalfHtml({ ...onBehalf, me }) : ''}
+        <div id="wf-who" class="space-y-3">
+          ${applicant ? applicantUnitHtml(applicant.unitName) : ''}
+          ${usesUnitSupervisor(wf) ? unitApproverHtml(unitInfo) : ''}
+        </div>
         ${wf.fields.filter((f) => !f.fill_at).map((f) => fieldHtml(f, values[f.key], 'f', { catalog: catalog && f.key === pictureField ? catalog : null, stockLink, overRequired: f.key === reasonField, warehouseId, view, group, canTypes, me, myUnit: applicant?.unitName || '', unitNames })).join('')}
         ${laterFieldsNote(wf)}
         ${wf.quota?.enabled || wf.inventory?.enabled ? `
@@ -356,8 +393,9 @@ export function formModal(wf, { unitInfo = null, catalog = null, stockLink = nul
             <p id="quota-reason-err" class="hidden mt-1 text-red-700 font-semibold"></p>
           </div>`}` : ''}
       </div>
-      <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex gap-3">
-        <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>
+      <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex flex-wrap gap-3">
+        ${resubmit ? '' : '<p id="wf-draft-status" class="basis-full -mb-1 text-sm text-slate-600" aria-live="polite">📝 填到一半關掉也沒關係，會自動存成草稿</p>'}
+        <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">${resubmit ? '取消' : '先關掉'}</button>
         <button type="submit" id="wf-submit" class="flex-[2] min-h-[52px] rounded-xl ${resubmit ? 'bg-orange-600 hover:bg-orange-700' : 'bg-blue-700 hover:bg-blue-800'} text-white text-lg font-bold">${resubmit ? '↩ 重新送出' : '送出申請'}</button>
       </div>
     </form>`;
@@ -509,6 +547,7 @@ export function readFormWarehouse(wf, prefix = 'f') {
  */
 export function stepFillModal(rec, step, { fields, verb, needNote = false, noteLabel = '備註（選填）', notice = '', me = '', myUnit = '', unitNames = [] }) {
   const done = fields.map((f) => ({ f, v: rec.data?.[f.key] }));
+  const dls = deadlineTargets(rec.snapshot, step.id);
   return `
     <form id="st-form" class="flex flex-col max-h-[90vh]" novalidate>
       <div class="sticky top-0 bg-white border-b-2 border-slate-200 px-5 py-4 flex items-center gap-3 z-10">
@@ -516,9 +555,10 @@ export function stepFillModal(rec, step, { fields, verb, needNote = false, noteL
         <button type="button" onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl">✕</button>
       </div>
       <div class="px-5 py-4 space-y-4 overflow-y-auto">
-        <p class="text-slate-700">這一步要填下面的資料，填好按「${esc(verb)}」。</p>
+        <p class="text-slate-700">${fields.length ? '這一步要填下面的資料' : '這一步要定後面的期限'}，填好按「${esc(verb)}」。</p>
         ${notice ? `<div class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-950">${notice}</div>` : ''}
         ${done.map(({ f, v }) => fieldHtml(f, v === '' ? undefined : v, 'st', { me, myUnit, unitNames })).join('')}
+        ${dls.map((t) => deadlineInput(rec, t)).join('')}
         <div>
           <label for="st-note" class="block font-bold mb-1">${esc(noteLabel)}${needNote ? ' <span class="text-red-700">*</span>' : ''}</label>
           <textarea id="st-note" rows="2" maxlength="500" class="${INPUT} py-2"></textarea>
@@ -530,6 +570,48 @@ export function stepFillModal(rec, step, { fields, verb, needNote = false, noteL
         <button type="submit" class="flex-[2] min-h-[52px] rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold">${esc(verb)}</button>
       </div>
     </form>`;
+}
+
+/**
+ * ⏰ 定後面某一步的期限（流程設定：期限由這一步的人定）：先帶流程的預設值，也可以選「不設期限」
+ *   id：dl-<步驟>-after／-unit／-off；讀的時候用 readDeadlines
+ */
+function deadlineInput(rec, t) {
+  const cur = rec.deadlines?.[t.id];
+  const to = t.timeout;
+  const after = cur && !cur.off ? cur.after : to.after;
+  const unit = cur && !cur.off ? cur.unit : to.unit;
+  const id = `dl-${t.id}`;
+  const IN = 'min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
+  return `
+    <fieldset class="rounded-xl border-2 border-orange-400 bg-orange-50 p-3 space-y-2" data-deadline="${esc(t.id)}">
+      <legend class="px-1 font-extrabold text-orange-900">⏰「${esc(t.label)}」的期限</legend>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="sr-only" for="${id}-after">多久</label>
+        <input id="${id}-after" type="number" inputmode="numeric" min="1" max="${TIMEOUT_MAX[unit] || 90}" value="${esc(after)}" ${cur?.off ? 'disabled' : ''} class="${IN} w-28 text-lg font-bold">
+        <label class="sr-only" for="${id}-unit">單位</label>
+        <select id="${id}-unit" ${cur?.off ? 'disabled' : ''} class="${IN}">${Object.entries(TIMEOUT_UNITS).map(([k, n]) => `<option value="${k}" ${unit === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <span class="font-semibold">內要處理</span>
+        <label class="inline-flex items-center gap-2 min-h-[48px] px-2 cursor-pointer"><input id="${id}-off" type="checkbox" ${cur?.off ? 'checked' : ''} class="w-6 h-6 accent-orange-700"
+          onchange="document.getElementById('${id}-after').disabled=this.checked;document.getElementById('${id}-unit').disabled=this.checked">不設期限</label>
+      </div>
+      ${timeoutLevels(to).length > 1
+        ? `<p class="text-sm text-orange-950">從輪到「${esc(t.label)}」開始算。預設：${esc(describeTimeouts(to, t.type, { labelOf: (s) => slotLabel(s, namesOnRecord(rec), rec) }))}。你定的是第 1 段，後面幾段跟著挪一樣多。</p>`
+        : `<p class="text-sm text-orange-950">從輪到「${esc(t.label)}」開始算；到了沒處理 → ${esc(describeTimeout(to, t.type, '', { labelOf: (s) => slotLabel(s, namesOnRecord(rec), rec) }).split('→').slice(1).join('→').trim())}。預設 ${esc(to.after)} ${esc(TIMEOUT_UNITS[to.unit])}。</p>`}
+      <p id="${id}-err" class="hidden text-red-700 font-semibold"></p>
+    </fieldset>`;
+}
+
+/** 讀「⏰ 期限」：{ 步驟: { after, unit } | { off: true } } */
+export function readDeadlines(rec, taskId) {
+  const out = {};
+  deadlineTargets(rec.snapshot, taskId).forEach((t) => {
+    const id = `dl-${t.id}`;
+    if (!document.getElementById(`${id}-after`)) return;
+    out[t.id] = document.getElementById(`${id}-off`)?.checked ? { off: true }
+      : { after: Number(document.getElementById(`${id}-after`).value), unit: document.getElementById(`${id}-unit`).value };
+  });
+  return out;
 }
 
 /** 申請表下面：哪些欄位之後由誰填（申請人不用填） */
@@ -549,6 +631,8 @@ export function readFormInput(wf, prefix = 'f') {
   return Object.fromEntries(wf.fields.map((f) => {
     const el = document.getElementById(`${prefix}-${f.key}`);
     if (f.type === 'check') return [f.key, !!el?.checked];
+    if (f.type === 'file') return [f.key, readFiles(`${prefix}-${f.key}`)];
+    if (f.type === 'calc') return [f.key, '']; // 系統算
     const v = el?.value ?? '';
     return [f.key, f.type === 'itemlist' ? normalizeLines(v) : v]; // 品項清單：隱藏欄位裡是 JSON
   }));
@@ -569,4 +653,34 @@ export function showFieldErrors(wf, errors = {}, prefix = 'f') {
     if (msg && !first) first = el;
   }
   first?.focus();
+}
+
+/**
+ * 🧮 畫面上的計算欄位重算一次（打字、按 ＋／−、選品項之後）
+ *   欄位不在畫面上（例如途中才填）＝算不出來，顯示「—」
+ */
+export function recalcOutputs(root = document) {
+  root.querySelectorAll('output[data-calc]').forEach((out) => {
+    let formula = [];
+    try { formula = JSON.parse(out.dataset.calc || '[]'); } catch { /* 壞掉就不算 */ }
+    const prefix = out.dataset.prefix || 'f';
+    const valueOf = (k) => {
+      const el = document.getElementById(`${prefix}-${k}`);
+      if (!el) return null;
+      if (el.dataset.calc !== undefined) return el.dataset.value === '' ? null : Number(el.dataset.value);
+      const v = String(el.value ?? '').trim().replace(/,/g, '');
+      if (v.startsWith('[')) { try { const lines = JSON.parse(v); return lines.length ? lines.reduce((s, l) => s + (Number(l?.qty) || 0), 0) : null; } catch { return null; } }
+      if (v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    if (!formula.some(refKey)) return;
+    const r = evalFormula(formula, valueOf);
+    const dec = Number(out.dataset.dec) || 0;
+    const f = { decimals: dec, suffix: out.dataset.suffix || '' };
+    const value = r.ok && !r.missing && Number.isFinite(r.value) ? Math.round(r.value * 10 ** dec) / 10 ** dec : '';
+    const text = value === '' ? '—' : calcText(f, value);
+    if (out.dataset.value !== String(value)) out.dataset.value = String(value);
+    if (out.textContent !== text) out.textContent = text; // 沒變就不動（避免一直觸發重算）
+  });
 }

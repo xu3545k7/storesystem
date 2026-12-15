@@ -156,3 +156,17 @@ body[data-as-drag="paper"] [data-as-zone="paper"]:not([data-as-src]) > .as-split
 [data-marquee="arc"] [data-drag-preview] { display: none; }
 /* 分成兩半的時候，拖著的卡片淡一點，看得到底下寫什麼 */
 body[data-as-drag="paper"] [data-touch-ghost] { opacity: .3 !important; }
+
+/* ☑ 首頁一次核准好幾張：選起來的卡片（app.js _batchPaint）；手機長按卡片＝選取，不要跳出系統選單 */
+[data-batch-card] { -webkit-touch-callout: none; }
+[data-batch-card].batch-on { outline: 3px solid rgb(var(--l-green-600)); outline-offset: 2px; }
+@media (hover: none) { [data-batch-card] { -webkit-user-select: none; user-select: none; } }
+
+/* 💬 客服：「…」輸入中；客服開著、或首頁正在多選核准時，右下角的「💬 客服」先藏起來 */
+.help-dots{display:inline-flex;gap:4px;align-items:center;height:1.5rem}
+.help-dots span{width:8px;height:8px;border-radius:9999px;background:currentColor;opacity:.35;animation:help-dot 1s infinite ease-in-out}
+.help-dots span:nth-child(2){animation-delay:.15s}
+.help-dots span:nth-child(3){animation-delay:.3s}
+@keyframes help-dot{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:.9;transform:translateY(-3px)}}
+@media (prefers-reduced-motion: reduce){.help-dots span{animation:none;opacity:.6}}
+body:has(#help-panel:not(.hidden)) #help-fab,body:has(#batch-bar > *) #help-fab{display:none}

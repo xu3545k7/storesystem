@@ -44,6 +44,13 @@ export function paintAccessGroup(group) {
     tag.textContent = by ? (by.dataset.apNode === 't' ? `✓ 符合職稱「${by.dataset.apTitle}」` : `✓ 包含在「${by.dataset.apLabel || '整個單位'}」`) : '';
     tag.classList.toggle('hidden', !by);
   });
+  // 單位標題旁的「已勾 N」
+  const badge = group.querySelector(':scope > summary [data-ap-count]');
+  if (badge) {
+    const n = nodes(group).filter((el) => el.checked).length;
+    badge.textContent = `已勾 ${n}`;
+    badge.classList.toggle('hidden', !n);
+  }
 }
 
 /**
@@ -70,7 +77,7 @@ export function changeAccessNode(el) {
   paintAccessGroup(group);
 }
 
-/** 直接設定（例如「依單位與位階」加了「整個一堂」） */
+/** 直接設定（例如「依單位與層級」加了「整個一堂」） */
 export function setAccessNode(el, v) {
   el.checked = v;
   changeAccessNode(el);

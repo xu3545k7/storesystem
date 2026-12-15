@@ -52,7 +52,7 @@
   "supervisors": ["u2"],                                   // 單位主管：超量時由主管審核
   "quotas": [ { "workflow_id": "warehouse_req", "item": "成人紙尿褲(箱)", "per_request": 5, "monthly": 10 } ] }  // null = 不限
 
-// QuotaCheck：填單時即時檢查（POST /quota/check）
+// QuotaCheck：填單時即時檢查（POST /quota/check，可帶 onBehalfOf＝用對方的單位算）
 { "applies": true, "unitName": "一堂", "item": "成人紙尿褲(箱)", "qty": 8,
   "perRequest": 5, "monthly": 10, "usedBefore": 3, "limited": true, "over": true, "overBy": 3,
   "reasons": ["超過單次上限 5（本次 8）", "超過每月上限 10（本月已領 3，加上本次共 11）"],
@@ -62,7 +62,8 @@
 //   "user:u2"        指定人員
 //   "title:水電師傅"  某職稱的所有人
 //   "applicant"      申請人本人
-//   "unit_supervisor" 申請人的單位主管：依申請人所屬單位的主管設定決定，不含申請人自己
+//   "unit_supervisor" 申請人的單位主管：依申請人所屬單位的主管設定決定，不含申請人自己（自己就是主管時往上級單位找）
+//   "unit_supervisor:2"～":5" 往上第 2～5 層主管（主管的主管…，沿著單位的 parent_id 往上找）
 //   "everyone"       所有人（只用在 start_by）
 
 // Workflow：流程配方（workflows 資料表）
@@ -93,7 +94,8 @@
     ] },
     { "tasks": [                                 // 👍 確認：發出去之後，請領的人確認有沒有領到
       { "id": "wr_pickup", "type": "CONFIRM", "label": "確認已領到", "assignees": ["applicant"], "mode": "any",
-        "action_text": "已領到", "problem_notify": [], "notify_assignee": true }
+        "action_text": "已領到", "problem_notify": [], "notify_assignee": true,
+        "problem_text": "沒拿到", "notify_text": "東西發了，拿到請按已領到" }   // 🔘 按鈕與通知文字（選填，見下方）
     ] }
   ]
 }
@@ -106,8 +108,9 @@
                 "summary_fields": [ … ], "people": { "u2": "陳美玲 堂長", "u5": "張淑芬 主任" } },
   "applicantId": "u1",
   "applicantName": "王小明 照服員",    // 後端帶出，前端不需要成員名單
+  "filedBy": null,                    // 🤝 別人代填時 { id, name }（見「代別人申請」）
   "data": { "item": "成人紙尿褲(箱)", "qty": 3, "purpose": "一堂每週補貨" },
-  "status": "IN_PROGRESS",            // PENDING | IN_PROGRESS | COMPLETED | REJECTED
+  "status": "IN_PROGRESS",            // PENDING | IN_PROGRESS | COMPLETED | REJECTED | WITHDRAWN | RETURNED | VOIDED（作廢）
   "stageIndex": 0,                    // 指向 snapshot.stages
   "tasks": {                          // 已啟動步驟的進度
     "wr_approve": { "status": "active", "slots": ["user:u2", "user:u5"], "pointer": 1,
@@ -116,7 +119,8 @@
   "watchers": ["u2", "u5"],           // 被通知或被指派過的人
   "people": { "u1": "王小明 照服員", "u2": "陳美玲 堂長", "u5": "張淑芬 主任" },
   "unitId": "unit_3a", "unitName": "一堂",   // 申請當下的單位
-  "unitSupervisors": ["u2"],          // 該單位的主管，「申請人的單位主管」關卡用
+  "unitSupervisors": ["u2"],          // 該單位的主管（顯示用）
+  "supervisorChain": [["u2"], ["u5"]], // ⬆ 往上的主管：[第 1 層, 第 2 層, …]，「申請人的單位主管」「往上第 N 層主管」用
   "quota": {                          // 上限檢查結果；超量時含需求說明與主管決定（永久保留）
     "unitId": "unit_3a", "unitName": "一堂", "item": "成人紙尿褲(箱)", "qty": 8, "perRequest": 5, "monthly": 10,
     "usedBefore": 3, "over": true, "overBy": 3, "reasons": [ … ], "reason": "週末兩位住民腹瀉，需加量",
@@ -181,12 +185,14 @@
 | GET | `/auth/me` | — | `200 Session`；未登入回 `401` | 前端每次重繪都會呼叫。`user.mustChangePassword = true` 表示要先設定新密碼 |
 | PATCH | `/auth/me` | `{ currentPassword?, account?, password? }` 或 `{ ext }` | `200 Session` | 改自己的帳號、密碼（見下方）；只送 `{ ext }`＝改自己的分機（最多 20 字，不用密碼） |
 | POST | `/auth/forgot-password` | `{ who, note? }` | `200 { ok: true }` | **不用登入**。忘記密碼：通知系統管理員（見下方） |
+| GET | `/auth/signup-options` | | `200 { units: [{ id, name, titles }] }` | **不用登入**。申請帳號可以選的單位；`titles` 只有最低層級的職稱 |
+| POST | `/auth/signup` | `{ name, unitId, title?, ext?, account, password, note? }` | `200 { ok: true }` | **不用登入**。申請帳號：存成待審核、通知系統管理員（見下方） |
 | GET | `/auth/me/access` | — | `200 MyAccess` | 我的職權（只算自己的） |
 
 **改自己的帳號、密碼（`PATCH /auth/me`）：**
 - 平常一定要帶 `currentPassword`（不對回 422，`details.currentPassword`）。可以只改帳號、只改密碼，或兩個都改。
 - 帳號規則同新增人員（3–20 個英文、數字或 `. _ -`，不分大小寫不能重複，重複回 422 `details.account`）。新密碼不能和目前的一樣。
-- 姓名、單位、職稱不能自己改（影響位階與權限），由 `user.manage` 的人改。分機可以自己改（`{ ext }`，不用 `currentPassword`）。
+- 姓名、單位、職稱不能自己改（影響層級與權限），由 `user.manage` 的人改。分機可以自己改（`{ ext }`，不用 `currentPassword`）。
 
 **忘記密碼：**
 1. 登入頁「忘記密碼？」→ `POST /auth/forgot-password`，`who` 填帳號或姓名（帳號也忘了可以填姓名），`note` 填怎麼聯絡（選填）。
@@ -197,6 +203,11 @@
 4. `PATCH /auth/me { password, account? }`（這時不用 `currentPassword`）：新密碼不能和暫時密碼一樣；帳號想改可以順便改。成功後清掉 `mustChangePassword`。
 - 過期還沒改：登入回 401「暫時密碼已過期…」。
 
+**📝 申請帳號：**
+1. 登入頁「📝 申請帳號」→ `POST /auth/signup`：姓名、單位（必填）、職稱（只能選那個單位最低層級的職稱，可空白）、分機、想用的帳號、密碼（本人自己設，只存雜湊）、說明。帳號不能跟現有的或待審核的重複；同一 IP 每小時 5 次；待審核最多 100 件。
+2. 通知所有有 `user.manage` 的人（系統管理員），通知連到「👥 人員清單」，那裡會出現「📝 帳號申請」。
+3. `GET /signups`（`user.manage`）列出申請（不含密碼）；任何一位 `POST /signups/:id/approve { name?, unitId?, title?, ext?, account?, password?, tempDays? }` → 建立帳號，`role: "staff"`。沒給的照申請時填的（預設層級最低，跟基層人員一樣）；審核的人可以改（本人打錯時補救）。密碼一律是暫時的（同新增人員：`mustChangePassword`，`tempDays` 預設 7 天）：`password` 空白＝用本人申請時設的，填了＝改用這組。本人收到歡迎通知；已經被別人處理過回 409。`POST /signups/:id/reject`＝不同意。處理後密碼雜湊就刪掉。
+
 **管理員給的密碼＝暫時密碼：** `POST /users`、`PATCH /users/:id` 帶 `temporary: true`（畫面一律這樣送：新增帳號、重設密碼、試用帳號）→ 同上 `mustChangePassword`，本人第一次登入要改成自己的；`tempDays`（1–30，預設 7）天內沒登入就失效。不帶 `temporary` 直接設密碼＝正式密碼，原本的暫時密碼作廢。
 
 | 方法 | 路徑 | Body | 回應 | 權限 |
@@ -205,7 +216,9 @@
 | POST | `/password-resets/:id/approve` | `{ userId? }` | `200 { userId, name, account, tempPassword, expiresAt }` | `user.manage`。符合的人不只一位或找不到時要帶 `userId`（422）；已處理過 409；不能替自己發（403） |
 | POST | `/password-resets/:id/reject` | — | `200 { ok: true }` | `user.manage` |
 
-**我的職權（`GET /auth/me/access`）：** `{ isAdmin, permissions, canStart, viewAll, warehouses: [{ id, name, icon, active, manage, view }], supervisorOf, steps: [{ workflowId, workflowName, icon, taskId, label, type }] }`
+**我的職權（`GET /auth/me/access`）：** `{ isAdmin, permissions, assigned, rankOf, temporary, canStart, viewAll, warehouses: [{ id, name, icon, active, manage, view }], supervisorOf, steps: [{ workflowId, workflowName, icon, taskId, label, type }] }`
+- `rankOf`：`{ [權限]: 層級名稱 }`（層級給的權限，畫面顯示「🪜 ○○以上都有」）；`assigned`：指定給他的權限。
+- **別人的職權（`GET /users/:id/access`）：** 同樣的形狀，另附 `cannotStart: [{ id, name, icon, startBy: string[] }]`（不能申請的業務＋現在誰可以申請，回答「為什麼不能」）。需要 `user.manage`／`unit.manage`／`access.manage`／`permission.grant`／`delegation.manage`，否則 403。人員視窗的「🧾 ○○ 能做什麼」用這個。
 - `steps`：啟用中的流程裡，審核／處理步驟的負責人符合自己的（「申請人的單位主管」→ 自己是某單位主管；「倉庫管理人員」→ 自己能管理那個倉庫）。
 - 畫面上每一項雙擊（手機連點兩下）→ 確認 → 前往對應的頁面。
 
@@ -235,7 +248,7 @@
 
 - `Template`：`{ id, name, icon, desc, flow, builtIn?, createdAt, createdBy, createdByName, updatedAt, updatedByName }`。
 - `flow` 只留流程的樣子：`icon, desc, category, fields, stages, summary_fields, start_by, archive, quota, inventory`。`id`、`name`、`prefix`、`viewers`、欄位的 `auto_options` 不存。
-- 模板內容不必完整（例如還沒指定審核人），插入或當基底後在流程裡設定，存流程時才完整檢查。檢查：名稱 1–20 字、不和內建或其他模板同名；說明 ≤ 80 字；至少一個欄位或步驟；步驟類型只能是 NOTIFY / APPROVE / EXECUTE / CONFIRM；JSON ≤ 60000 字元。
+- 模板內容不必完整（例如還沒指定審核人），插入或當基底後在流程裡設定，存流程時才完整檢查。檢查：名稱 1–20 字、不和內建或其他模板同名；說明 ≤ 80 字；至少一個欄位或步驟；步驟類型只能是 NOTIFY / APPROVE / EXECUTE / CONFIRM；JSON ≤ 1000000 字元。
 - 內建模板（`tpl_supply`、`tpl_repair`、`tpl_simple`）寫在程式裡：PUT、DELETE → 422。
 - 插入與以此為基底在前端做（`insertTemplate`、`applyTemplateAsBase`），步驟代碼一律換新。
 
@@ -245,6 +258,8 @@
 |---|---|---|---|---|
 | GET | `/announcements` | `?all=1`（含下架、過期；需 `announcement.manage`） | `200 Announcement[]`（置頂優先、新到舊） | 已登入 |
 | POST | `/announcements` | `{ type, title, body, workflowId, pinned, expiresAt }` | `201 Announcement` | `announcement.manage` |
+| GET | `/settings/announce` | — | `200 { maxDays, options: [7, 14, 30, 60, 90, 180, 365, 0] }` | 已登入（發布視窗要知道最晚能選哪天） |
+| PUT | `/settings/announce` | `{ maxDays }`（`0` = 不限制） | `200` 同 GET | `announcement.policy` |
 | PUT | `/announcements/:id` | 同上 ＋ `active` | `200 Announcement` | `announcement.manage` |
 | DELETE | `/announcements/:id` | — | `204` | `announcement.manage` |
 
@@ -255,10 +270,21 @@
   "createdAt": "…", "updatedAt": "…" }
 ```
 
-驗證規則見 `validateAnnouncement`（`src/core/announcements.js`）。**即時更新**：前端每次即時更新都會重新讀取公告和流程；出現新的公告，或新的可申請業務時，畫面會跳出提示。
+驗證規則見 `validateAnnouncement`（`src/core/announcements.js`）。
+
+**過期時間**：`expiresAt` 是日期 `YYYY-MM-DD`，顯示到那天結束，過了就不出現在首頁（`?all=1` 還看得到，可以延長或刪除）。
+- 最長天數 `maxDays` 由有 `announcement.policy` 的人設定（預設 90 天），從儲存那天起算；超過回 `422`「公告最長 N 天：最晚只能顯示到 …」。
+- 沒填日期：`maxDays > 0` 時自動帶 min(30, maxDays) 天後；`maxDays = 0` 才可以不過期。
+- 新增流程自動發布的公告也一樣帶預設過期時間。舊資料升級一次（`announce-expiry`）：沒有過期時間的公告補成 90 天後。**即時更新**：前端每次即時更新都會重新讀取公告和流程；出現新的公告，或新的可申請業務時，畫面會跳出提示。
 
 POST 和 PUT 的規則：
 - 用 `validateWorkflow`（`src/core/workflow-rules.js`）驗證並正規化。失敗回 422，`details.list` 放所有錯誤訊息。
+- 數量只是防呆用的上限（`LIMITS`）：欄位 100、階段 100、同一階段的步驟 20、指定的人／職稱 100、下拉選項 200、連動倉庫 20；條件每個箭頭 10 條。
+- 🔘 **按鈕與通知文字**（選填，空的＝用預設，不存）：
+  - `approve_text`／`reject_text`／`return_text`（審核，≤ 10 字）＝「核准」「駁回」「退回」按鈕；`action_text`（處理、確認，≤ 10 字）＝完成／確認按鈕；`problem_text`（確認，≤ 10 字）＝「有問題」按鈕；處理也有 `return_text`。
+  - `reject_notify`（審核，≤ 60 字）＝駁回時通知申請人的話：`【流程】單號｜<reject_notify>：駁回原因`（預設「申請已被駁回」）；`return_notify`（審核、處理，≤ 60 字）＝退回補正時：`【流程】單號｜↩ <return_notify>（步驟・經手人）：原因`（預設「被退回補正」，後面再加「。請修改後重新送出」）。
+  - `notify_text`（≤ 60 字）＝輪到時通知的文字：`【流程】單號｜<notify_text>：摘要`（預設是「請審核「步驟」」之類）；📣 通知步驟＝`<notify_text>：摘要`（預設用步驟名稱）。
+  - 只保留該類型用得到的：審核 `approve_text reject_text return_text notify_text reject_notify return_notify`、處理 `action_text return_text notify_text return_notify`、確認 `action_text problem_text notify_text`、通知 `notify_text`。太長 422。
 - 每次儲存 `version + 1`。
 - `prefix` 建立後不可修改。
 - 不提供刪除，請改用 `active: false` 停用。
@@ -435,35 +461,41 @@ POST 和 PUT 的規則：
 - **已出庫的單**：資料修正時不能改品項或數量（409），請改用盤點調整。
 - **填單提示**：`POST /quota/check` 的回應另含 `stock: { found, name, qty, unit, onHand, reserved, available, safety }`，只回傳該品項的數字。
 
-### 權限（綁位階）
+### 權限（綁層級）
 
 | 方法 | 路徑 | Body | 回應 | 權限 |
 |---|---|---|---|---|
-| GET | `/permissions` | — | `200 { [權限]: rankId｜'' }` | `user.manage`／`unit.manage`／`access.manage` |
-| PUT | `/permissions` | `{ [權限]: rankId｜'' }` | `200` 同 GET | `user.manage` |
+| GET | `/permissions` | — | `200 { [權限]: rankId｜'', "@people": { [權限]: slot[] } }` | `user.manage`／`unit.manage`／`access.manage` |
+| PUT | `/permissions` | 同上（整份） | `200` 同 GET | `user.manage` |
 
 畫面（🔑 功能權限）是一張依層級分的圖：一列一層（上面最高，最上面是「只有系統管理員」＝ `''`），每列只放門檻剛好是這一層的權限；拖曳方塊到別列就是 `PUT /permissions` 改這一個權限的值。
 
-- 每個權限＝「從哪個位階以上開始有」；`''` = 只有系統管理員。
-- 人員的權限：`role === 'admin'` → 全部；否則看位階是否達到門檻（`permissionsFor`）。`GET /auth/me` 的 `permissions` 就是這樣算的，另附 `user.rankName`。
-- 舊的 `role_permissions`（staff／manager）在升級時換算：每個權限取原本有這個權限的人裡最低的位階當門檻；`manager` 角色改成一般帳號。
+- 每個權限**兩種只能一種**：
+  - 🪜 依層級：`[權限]: rankId`＝從哪一層以上開始有。
+  - 👤 指定人員：`"@people": { [權限]: slot[] }`，slot 跟流程的「誰可以申請」同一種格式（`user:<id>`、`unit:<id>`、`unit:<id>:<rankId>`、`pos:<unitId>:<職稱>`、`everyone`）。有指定人員時，那個權限的 rankId 一律存成 `''`。最多 200 個。
+  - 都沒有（`''` 而且沒有指定人員）＝還沒設定，只有系統管理員。
+- 存的時候拿掉已經不存在的人、單位、層級；某個權限的指定人員全部不存在了回 `422`。新加進去的 `user:` 會收到通知「【權限】X 指定你可以使用「…」」。
+- 指定人員裡用到的層級（`unit:<id>:<rankId>`）也算「使用中」，組織圖不能刪掉那個層級。
+- 畫面：🪜 依層級（📥 還沒設定、👤 指定人員、各層級三種區）、🗺️ 組織圖（列＝層級、欄＝單位，每個人標出權限；預設只看特殊的，可以打開「顯示層級預設的權限」全部列出）、👤 依人員（表）；最上面可以篩選「有這些權限的人」（全部都有／有任一個）。
+- 人員的權限：`role === 'admin'` → 全部；指定人員的權限看他符不符合其中一個 slot；其他看層級是否達到門檻（`permissionsFor`）。`GET /auth/me/access` 另附 `assigned`（指定給他的權限）。`GET /auth/me` 的 `permissions` 就是這樣算的，另附 `user.rankName`。
+- 舊的 `role_permissions`（staff／manager）在升級時換算：每個權限取原本有這個權限的人裡最低的層級當門檻；`manager` 角色改成一般帳號。
 
 ### 另外開給某個人、或整個單位的權限（`permission_grants`）
 
-位階原本沒有的權限，可以短暫（或永久）開給一個人（組織圖點人名、🔑 功能權限 👤 依人員），或**整個單位**（🔑 功能權限 👤 依人員的「🏢 單位」那一列：現在和以後在這個單位的人都有，離開就沒有）。到期或收回就失效（每次請求都重新算，不用排程），紀錄保留。
+層級原本沒有的權限，可以短暫（或永久）開給一個人（組織圖點人名、🔑 功能權限 👤 依人員），或**整個單位**（🔑 功能權限 👤 依人員的「🏢 單位」那一列：現在和以後在這個單位的人都有，離開就沒有）。到期或收回就失效（每次請求都重新算，不用排程），紀錄保留。
 
 | 方法 | 路徑 | Body | 回應 | 權限 |
 |---|---|---|---|---|
 | GET | `/permission-grants?userId=&unitId=&status=active` | — | `200 PermissionGrant[]`（有效中的在前，再依開啟時間新到舊；附 `userName`（整個單位＝「整個○○」）、`unitName`、`status: active｜expired｜revoked`；`userId`＝給這個人的，含開給他整個單位的） | `permission.grant`／`user.manage`／`unit.manage`／`access.manage` |
-| GET | `/users/:id/permissions` | — | `200 { user: { id, name, role, active }, byRank: string[], grants: PermissionGrant[] }`（人員設定視窗：位階給的＋這個人的紀錄） | 同上 |
+| GET | `/users/:id/permissions` | — | `200 { user: { id, name, role, active }, byRank: string[], byPeople: string[], grants: PermissionGrant[] }`（人員設定視窗：`byRank`＝層級給的（綁層級的權限）、`byPeople`＝指定給他的（👤 指定人員的權限）＋這個人的紀錄） | 同上 |
 | POST | `/permission-grants` | `{ userId 或 unitId, perms: string[], until?: ISO｜'', reason? }` | `201 PermissionGrant` | `permission.grant` |
 | POST | `/permission-grants/:id/revoke` | — | `200 PermissionGrant`（`status: 'revoked'`） | `permission.grant` |
 
 - `until` 空的＝永久（直到收回）；要在現在之後（422）。`reason` 選填，最多 100 字。
 - **只能開自己有的權限**（403，訊息列出沒有的權限）；**不能開給自己**，也不能開給自己所在的單位（403，系統管理員除外）；系統管理員本來就有全部（422）；停用的帳號不行（422）；`userId`、`unitId` 只能給一個（422）；單位不存在 404。
 - 收回：開的人、系統管理員，或自己有這些權限的人（其他 403）；已經到期或收回的 409。
-- 開啟、收回都會通知那個人（整個單位＝單位裡現在的每個人）。`GET /auth/me` 的 `permissions` 會加上有效中的；`GET /auth/me/access` 另附 `temporary: { [權限]: { until, reason, grantedByName, unitName? } }`（位階本來就有的不列；`unitName`＝開給整個單位的）。
-- 被權限門檻用到的位階不能刪。
+- 開啟、收回都會通知那個人（整個單位＝單位裡現在的每個人）。`GET /auth/me` 的 `permissions` 會加上有效中的；`GET /auth/me/access` 另附 `temporary: { [權限]: { until, reason, grantedByName, unitName? } }`（層級本來就有的不列；`unitName`＝開給整個單位的）。
+- 被權限門檻用到的層級不能刪。
 
 ### 職務代理人（`delegations`）
 
@@ -490,29 +522,29 @@ POST 和 PUT 的規則：
 
 **單位＋職稱**：slot `pos:<unitId>:<title>` = 某單位的某職稱（顯示「保健組主任」）。舊的 `title:<職稱>` 是所有單位的同名職稱；升級時若只有一個單位有這個職稱，會自動換成 `pos:`。
 
-### 位階與職稱
+### 層級與職稱
 
 | 方法 | 路徑 | Body | 回應 | 權限 |
 |---|---|---|---|---|
-| GET | `/org` | — | `200 { ranks: [{ id, name }], units: [{ id, name, active, titles: [{ title, rankId }] }] }`（位階由低到高） | 已登入 |
+| GET | `/org` | — | `200 { ranks: [{ id, name }], units: [{ id, name, active, titles: [{ title, rankId }] }] }`（層級由低到高） | 已登入 |
 | PUT | `/org` | `{ ranks: [{ id?, name }], units: [{ id, titles }], unitOrder?: string[] }` | `200` 同 GET | `unit.manage` |
 
-- `PUT /org` 同一個交易內寫入位階表與各單位職稱；驗證見 `validateRanks`、`validateUnit`。
+- `PUT /org` 同一個交易內寫入層級表與各單位職稱；驗證見 `validateRanks`、`validateUnit`。
 - 顯示順序（組織圖拖曳）：`titles` 的順序＝同一格裡由上到下；`unitOrder`＝單位由左到右（選填，沒列到的照原本順序排在後面；有不存在的單位 404）。`GET /units`、各處的單位清單也照這個順序。
-- 還在流程（`start_by`、`viewers`、步驟、歸檔通知）或倉庫（`managers`、`viewers`）裡使用的位階不能刪（422）；有職稱在的階層也不能刪。
-- 人員的位階＝`units[user.unitId].titles` 裡 `title === user.title` 的 `rankId`（`createOrg().rankIdOf`）。
+- 還在流程（`start_by`、`viewers`、步驟、歸檔通知）或倉庫（`managers`、`viewers`）裡使用的層級不能刪（422）；有職稱在的階層也不能刪。
+- 人員的層級＝`units[user.unitId].titles` 裡 `title === user.title` 的 `rankId`（`createOrg().rankIdOf`）。
 
-**依單位與位階的對象（slot）**，可以用在所有指定「誰」的地方：
+**依單位與層級的對象（slot）**，可以用在所有指定「誰」的地方：
 
 | slot | 意思 |
 |---|---|
 | `unit:<unitId>` | 該單位全體 |
-| `unit:<unitId>:<rankId>` | 該單位、這個位階以上 |
-| `rank:<rankId>` | 各單位、這個位階以上 |
+| `unit:<unitId>:<rankId>` | 該單位、這一層以上 |
+| `rank:<rankId>` | 各單位、這一層以上 |
 | `applicant_unit` | 申請人單位的同仁（只用在步驟、通知；不含申請人） |
-| `applicant_unit:<rankId>` | 申請人單位、這個位階以上（同上） |
+| `applicant_unit:<rankId>` | 申請人單位、這一層以上（同上） |
 
-- 比對時要帶組織資料（`slotMatches(slot, user, rec, org)`）；位階以 id 記錄，改名稱或順序後仍指向同一個位階。
+- 比對時要帶組織資料（`slotMatches(slot, user, rec, org)`）；層級以 id 記錄，改名稱或順序後仍指向同一個層級。
 - `GET /workflows` 的 `people` 另含 `unit:<id>`、`rank:<id>` 的名稱；單據快照的 `people` 也會記下當時的名稱。
 
 ### 單位與領用上限
@@ -555,11 +587,14 @@ POST 和 PUT 的規則：
 - 開著但單位沒設任何上限＝不限：`checkQuota` 回 `{ applies: false, why: 'no_rules' }`，不算用量、不檢查、不顯示上限提示。
 - `GET /workflows` 每筆另含 `quotaLimited`：數量管控開著，**而且**我的單位對這個業務有設上限。填單畫面只在 `true` 時顯示上限提示。
 
-**「申請人的單位主管」（`unit_supervisor`）：**
+**「申請人的單位主管」（`unit_supervisor`）、⬆ 往上第 N 層主管（`unit_supervisor:2`～`:5`）：**
 - 可以用在審核、處理的負責人，以及通知對象、歸檔通知。不能用在「誰可以發起」。
-- 送單時把申請人單位的主管寫入 `records.unit_supervisors`；關卡啟動時再以當下的單位設定更新一次。
-- 比對時排除申請人自己。沒有其他主管時，該關卡標記 `unassigned`，需要代理處理。
-- **主管異動：** `PUT /units/:id` 改了 `supervisors` 時，同一交易內把該單位進行中單據的 `unit_supervisors` 一併更新。
+- 單位有 `parent_id`（⬆ 上級單位，選填）。`supervisorChain`（`src/domain/units.js`）：從申請人的單位沿著 `parent_id` 往上，每個單位取「在職、不是申請人、前面層級沒出現過」的主管當一層；這個單位沒有這種主管（例如申請人自己就是主管）就再往上，不算一層。最多 5 層。
+  - 例：一堂 → 保健組 → 秘書室；王小明送單 `[[陳美玲], [張淑芬], [周秀英]]`；堂長陳美玲自己送單 `[[張淑芬], [周秀英]]`。
+- 送單時寫入 `record.supervisorChain`（和 `unitSupervisors`）；關卡啟動時再以當下的單位設定更新一次。舊單沒有 `supervisorChain` 時，第 1 層＝`unitSupervisors` 去掉申請人。
+- 比對時排除申請人自己。那一層沒有人時，該關卡標記 `unassigned`，需要代理處理。
+- **主管或上級單位異動：** `PUT /units/:id` 改了 `supervisors` 或 `parent_id` 時，同一交易內重算所有進行中單據的 `supervisorChain`（和該單位單據的 `unitSupervisors`）。
+- `parent_id` 驗證：要是另一個存在的單位、不能是自己、不能繞成一圈（422）。是別的單位的上級單位時不能刪除（409）。
 - **依序審核遇到同一人：** 下一位的人選都已經在前面核准過時，自動通過並記錄歷程。例如第一關單位主管、第二關指定人員剛好是同一人。
 - 輪流分派的計數鍵含單位：`<workflow>:<task>:<unit>`。
 
@@ -630,12 +665,24 @@ POST 和 PUT 的規則：
 |---|---|---|---|---|
 | GET | `/records/search` | 見下方「搜尋參數」 | `200 Page`（items 為 WorkflowRecord） | 只含 `canView` 為真的單據 |
 | GET | `/records` | `?workflowId=&status=&keyword=` | `200 WorkflowRecord[]`（新到舊） | 只回傳 `canView` 為真的單據 |
+| GET | `/records/on-behalf` | `?workflowId=` | `200 [{ id, name, title, unitId, unitName }]` | `record.on_behalf`（403）。可以代為申請的人：啟用中、能申請這個業務（`canStart`）、不含自己。**路由排在 `/records/:id` 前面** |
 | GET | `/records/:id` | — | `200 WorkflowRecord` | `canView`，否則 403 |
-| POST | `/records` | `{ workflowId, data, quotaReason?, warehouseId? }` | `201 MutationResult` | `canStart`：流程啟用中，且符合 `start_by`（admin 一律可以）。`data` 用 `validateFormData` 驗證 |
-| POST | `/records/:id/actions` | `{ taskId, decision: "approve"｜"reject"｜"execute"｜"confirm"｜"problem"｜"return", note }` | `200 MutationResult` | `canActTask`：此步驟現在的負責人、他的職務代理人，或有 `record.proxy_act` |
+| POST | `/records` | `{ workflowId, data, quotaReason?, warehouseId?, onBehalfOf? }` | `201 MutationResult` | `canStart`：流程啟用中，且符合 `start_by`（admin 一律可以）。`data` 用 `validateFormData` 驗證。帶 `onBehalfOf` 見下方「代別人申請」 |
+| POST | `/records/:id/actions` | `{ taskId, decision: "approve"｜"reject"｜"execute"｜"confirm"｜"problem"｜"return", note, data?, deadlines?, to? }`（`data`＝途中填寫的欄位；`deadlines` 見 ⏰ 逾時 `set_by`；`to`＝退回到前面哪一步，見下方） | `200 MutationResult` | `canActTask`：此步驟現在的負責人、他的職務代理人，或有 `record.proxy_act` |
+| POST | `/records/:id/undo` | — | `200 MutationResult` | 只有剛剛按核准的那個人；見下方「↩ 收回核准」 |
+| POST | `/records/:id/void` | `{ note }`（必填，≤ 200 字） | `200 MutationResult` | `record.void`（403），而且看得到這張單（403）；只限 `PENDING`／`IN_PROGRESS`／`RETURNED`（409）。見下方「🚫 作廢」 |
 | POST | `/records/:id/withdraw` | `{ note? }` | `200 MutationResult` | **只有申請人**（403）；已結束 409（`RETURNED` 也可以撤回）；已出庫 409 |
 | POST | `/records/:id/resubmit` | `{ data, quotaReason?, warehouseId? }` | `200 MutationResult` | **只有申請人**（403）；不是 `RETURNED` 409；流程停用 409；驗證、上限、庫存同 `POST /records` |
+| GET | `/records/:id/signers` | `?taskId=` | `200 [{ id, name, unitName }]` | `canActTask`（403）。臨時加簽／會簽可以選的人：啟用中、不是申請人、不是自己 |
+| POST | `/records/:id/signers` | `{ taskId, userId, kind: "cosign"｜"after", note? }` | `200 MutationResult` | `canActTask`（403）；只限 `APPROVE`（422）；已經核准過、已經請過 409；一步最多 10 位（409） |
+| POST | `/records/:id/signers/remove` | `{ taskId, userId }` | `200 MutationResult` | 加他的人，或 `canActTask`（403）；已經簽了、這一步已經結束 409 |
 | POST | `/records/:id/remind` | `{ taskId, note? }` | `200 MutationResult` | 看得到這張單、但不是這一步負責人的人（負責人自己 403）；只限 `CONFIRM` 步驟（422）；同一步 10 分鐘一次（409） |
+
+**➕ 臨時加簽／會簽（`/records/:id/signers`）：**
+- `tasks[id].extra = [{ userId, name, kind, addedById, addedByName, time, note, done, doneAt?, doneBy?, notified? }]`。`kind: 'cosign'`（會簽）＝現在就一起審；`'after'`（加簽）＝原本排的人都核准之後才輪到他。
+- 原本排的人都核准了 → `tasks[id].baseDone = true`，通知還沒輪到的加簽者；這一步要 `baseDone` 而且 `extra` 都 `done` 才完成（扣庫存也是這時候）。
+- 加的人用一般的 `POST /records/:id/actions` 核准／駁回（`canActTask`：會簽隨時、加簽要 `baseDone` 之後）。`approvals` 那一筆有 `extra: true`；歷程 approve 有 `sign: kind`；加人 `action: 'addsign'`、取消 `action: 'unsign'`（`names`＝對方）。
+- 事件：`{ type: 'addsign', recordId, label, names }`。
 
 **👍 確認（`type: 'CONFIRM'`）：** 和審核很像，但不是決定准不准，而是請某人確認一件事（例如東西有沒有領到）。
 - `decision: 'confirm'`：這一步完成、往下走。歷程 `action: 'confirm'`；之前回報過問題的話加 `resolved: true`，並通知當時被通知的人「沒問題了」。
@@ -646,6 +693,31 @@ POST 和 PUT 的規則：
 - 事件：`{ type: 'problem' | 'remind', recordId, label, names }`。
 - 舊流程升級（一次性）：「申請人本人、和扣庫存同一階段」的處理步驟（原本的「確認已領取」）改成 `CONFIRM`，移到扣庫存的下一個階段；流程版本 +1。進行中的單依原本的快照，照舊用 `execute`。
 
+**↩ 退回到前面某一步（`decision: 'return'` ＋ `to: <步驟代碼>`）：** 審核、處理步驟可以退回到前面做過的步驟，那一步重新處理，後面照流程再走一次（不用退回申請人）。
+- 可以退回到哪裡：`returnTargets(rec, taskId)`（`src/domain/workflows.js`，前後端共用）＝前面階段「實際做過」（`done`、不是被略過）的審核／處理／確認，不含系統補扣帳；已經出庫／入庫的只能退到扣庫存那一步之後。不能退到那裡 409；`note` 必填（422）。
+- 目標那一步重新 `active`（`redo: true`，輪流分派還是給原本那一位）；它後面所有階段的步驟（含按退回的這一步）的 `tasks[id]` 清掉，之後照流程重新啟動（條件重新判斷）；`stageIndex` 回到目標的階段；目標在「駁回時」那條路之前時清掉 `record.rejected`。
+- 歷程加一筆 `action: 'return'`，另含 `to: { taskId, label }`、`reset: [步驟代碼…]`（這些步驟之前的紀錄，畫面收在「🔁 退回重新處理」）。
+- 通知目標那一步的負責人（不管有沒有勾「輪到時通知」）：「↩ X從「這一步」退回，請重新審核「那一步」：摘要｜💬 原因」；同一階段其他還在等的人「先不用處理」。事件 `{ type: 'return', recordId, label, to }`。
+- 沒帶 `to`＝退回申請人補正（原本的行為，見下方）。
+
+**↩ 收回核准（`POST /records/:id/undo`）：** 按錯了，馬上收回自己剛剛的核准（畫面上「✔ 已核准」訊息的「↩ 復原」，一次核准好幾張也一樣）。
+- `POST /records/:id/actions` 的 `decision: 'approve'` 可以收回時，回應多一個 `undo: true`。這些情況不能收回：這一下扣了庫存、編了號、歸檔或寫進登記表，或單已經結束。
+- 條件：同一個人、10 分鐘內、之後沒有人再處理過這張單（`updatedAt`、歷程筆數沒變）。不符合時回 409，訊息會說明原因，例如「後面已經有人處理過了，不能收回；要更正請用「↩ 退回」」。
+- 收回後，單據回到核准前的樣子（輪流分派的順序也還原），歷程加一筆 `action: 'undo'`（`taskId`、`label`、`note`「按錯了，收回核准」）。剛才被通知的人會收到「X 收回了「步驟」的核准，先不用處理」。
+- 收回的資料只存在記憶體，伺服器重新啟動後就不能收回了。
+
+**🚫 作廢（`POST /records/:id/void`）：** 需要 `record.void`（沒有預設層級＝只有 admin，可以在 🔑 權限圖下放）。
+- `status = 'VOIDED'`；進行中的步驟 `cancelled`；`record.voided = { byId, byName, time, note }`；歷程 `action: 'void'`（已出庫／入庫的另含 `stock` 說明：庫存不會自動加回／扣回）。不歸檔、不能恢復。
+- 不佔庫存；單位用量不算，**除非東西已經出庫**（`stockOut`）。
+- 通知申請人（和 `filedBy`）「🚫 這張申請已由 X 作廢：原因」、現在輪到的人（和他們的職務代理人）「已由 X 作廢，不用處理了」。申請人之後可以「再申請一次」。
+
+**🤝 代別人申請（`onBehalfOf`）：** 需要 `record.on_behalf`（沒有預設層級＝只有 admin，要在 🔑 權限圖下放）。
+- `onBehalfOf` 空的或等於自己＝自己申請。否則：沒權限 403；找不到或已停用 422「找不到要代為申請的人（可能已停用）」（`details.on_behalf`）；對方不能申請這個業務 403。代填的人自己不用能申請（流程要啟用中）。
+- 單據的申請人＝對方（單位、單位主管、上限、`canStart` 都照對方算）；`record.filedBy = { id, name }`＝實際填的人，也加進 `people`，之後看得到這張單（`canView`：歷程有他）。
+- 歷程第一筆 `actorId`／`actorName`＝填的人、`onBehalfOf`＝對方姓名、`note`「由 X 代 Y 申請」。附件、庫存數字用填的人的身分處理。
+- 通知申請人「【流程】單號｜🤝 X幫你送出了申請：摘要」。退回補正後由申請人重送，`filedBy` 保留。
+- `POST /quota/check` 也可以帶 `onBehalfOf`（同樣的檢查），用對方的單位算上限。
+
 **撤回（`POST /records/:id/withdraw`）：** `status = 'WITHDRAWN'`；進行中的步驟 `cancelled`；歷程加一筆 `action: 'withdraw'`（含原因）；已申請未領的數量釋出（`reservedByItem` 只算進行中）；單位本月用量不算撤回的單；不歸檔；通知現在輪到的人「不用處理了」。畫面上可以「再申請一次」（前端帶入原本的 `data` 開新申請）。
 
 **↩ 退回補正（`decision: 'return'`）：** 審核（`APPROVE`）、處理（`EXECUTE`）步驟可以退回申請人修改，不用駁回重填。
@@ -654,6 +726,20 @@ POST 和 PUT 的規則：
 - 退回中的單**不算單位本月用量、不佔庫存**（`reservedByItem`、`checkQuota` 都不算），也不歸檔。
 - 通知申請人「↩ 被退回補正…」；同一階段其他還沒處理的人「先不用處理」。事件 `{ type: 'return', recordId, label }`。
 - **重新送出（`/resubmit`）**：同一個單號，用**現在的流程**從第一關重新跑（重新檢查上限、庫存、重新指派）；之前的歷程都保留，加一筆 `action: 'resubmit'`（`note` 列出改了哪些欄位：「數量：5 → 3」）；`rec.returns` 累積每一次的退回；第一關通知加「（補正後重新送出）」。
+
+### 📝 申請單草稿（`drafts`）
+
+填到一半自動存在伺服器，每個人每個業務一份（id `dr_<userId>_<workflowId>`）。只有自己看得到。
+
+| 方法 | 路徑 | Body | 回應 | 說明 |
+|---|---|---|---|---|
+| GET | `/drafts` | — | `200 Draft[]`（最近存的在前面） | `Draft = { id, userId, workflowId, data, onBehalfOf, createdAt, updatedAt, workflowName, icon, canStart, onBehalfName }`；業務被刪掉的 `workflowName`＝「（業務已刪除）」、`canStart: false` |
+| PUT | `/drafts/:workflowId` | `{ data, onBehalfOf? }` | `200 Draft` | 同一個業務蓋掉舊的；只留這個流程有的欄位 key；JSON ≤ 200000 字元（422）；一人最多 50 份（409）；帶別人的 `onBehalfOf` 要有 `record.on_behalf`（403）；流程不存在 404 |
+| DELETE | `/drafts/:workflowId` | — | `204` | 沒有也一樣 204 |
+
+- 不驗證必填（還沒填完）；送出時才驗證。`POST /records` 成功（自己或代別人）會刪掉填的人那個業務的草稿。
+- 前端：開表單自動帶回草稿（退回補正、「再申請一次」不帶），停下來 1 秒存一次、關掉時存；「🗂️ 我的申請」有「📝 草稿」區。
+- 自動存的 `/drafts/…` 成功時**不寫進操作紀錄**（`audit.log`）和主控台，失敗（4xx）照常寫。
 
 ### 財產保管（🏷️，規則見 `src/domain/assets.js`、`src/core/assets.js`）
 
@@ -749,10 +835,11 @@ POST 和 PUT 的規則：
 | `quota` | `over` 超量申請；`pending`、`approved`、`rejected` 依主管決定篩選 |
 | `unitId` | 申請單位 |
 | `fields` | JSON 字串，例如 `{"item":"醫療手套(盒)","purpose":"大廳"}`。文字欄位用「包含」，其他欄位用「相等」 |
+| `mine` | `1`／`true`：只要我申請的（申請人是我，或由我代填 `filedBy`）。紀錄頁的「🙋 我申請的」、申請頁的「🗂️ 我的申請」用這個 |
 | `sort` | `newest`（預設）、`oldest`、`updated`、`archive`（歸檔編號，舊 → 新）、`archived`（歸檔時間，新 → 舊） |
+| `page`、`pageSize` | 從 1 開始；`pageSize=0` 代表全部（匯出 CSV 用） |
 
 歸檔查詢頁左側的檔案櫃件數，由 `buildArchiveIndex`（`src/core/query.js`）依「有權限檢視的單據」計算，後端可以用同一個函式。資料量大時，可以改由後端提供 `GET /records/archive-index`，回傳每個歸檔目標每年的件數與逾期件數。
-| `page`、`pageSize` | 從 1 開始；`pageSize=0` 代表全部（匯出 CSV 用） |
 
 `taskId` 用來指定要處理哪個步驟，因為平行階段可能同時有好幾個步驟。
 
@@ -766,6 +853,12 @@ POST 和 PUT 的規則：
 |---|---|---|---|
 | GET | `/notifications` | — | `200 Notification[]`（新到舊） |
 | POST | `/notifications/read` | `{ ids: string[] }`；`{ ids: null }` 代表全部 | `204` |
+| POST | `/notifications/quick` | `{ targets: slot[], message, important? }` | `200 { count, names }`（`names` 最多 30 個） |
+
+📣 **快速通知**（`POST /notifications/quick`，需要 `notify.quick`，預設只有系統管理員，可以在 🔑 功能權限依層級或指定人員給）：直接發通知給選的人、整個單位、某個職稱或所有人（`targets` 跟流程的「誰可以申請」同一種格式）。
+- `message` 必填，最多 300 字；`important: true` 會加「【重要】」。
+- 不會發給自己；沒有符合的人回 `422`。通知內容「📣 發的人：內容」，`quick: true`、`fromId`。
+- 有 `notify.quick` 的人可以讀 `GET /users`（要選人）。
 
 #### 即時更新
 
@@ -907,7 +1000,10 @@ POST 和 PUT 的規則：
 
 ### 📒 登記表（規則見 `src/domain/registers.js`）
 
-自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|select|check, required, options?, hint? }], add_by, view_by, managers, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|person|unit|phone|select|check|file|calc, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+- 🧮 `type: "calc"`：`formula`／`decimals`／`suffix` 同流程的計算欄位（只能用排在前面的 `number`、`calc` 欄位；不對 → 422），`required` 一律 false。值由後端算：登記、修改、匯入、流程歸檔時存起來；`GET /registers/:id` 的列一律照現在的公式重算（改公式後舊的列也對）。送來的值忽略。
+- 📊 `agg: "sum"｜"avg"｜"none"`（`number`、`calc` 才有；預設 `sum`，存的時候 `sum` 不寫）：表格最下面那一列的統計（`regTotals`）。匯出（`registerSheet`）多一個 `footer` 列：第一個不是數字的欄寫「合計（共 N 筆）」、數字欄是總和（數字）或「平均 X」；`importPlan` 遇到含「合計（共 N 筆）」的列會略過。
+
 `register.manage` 可以新增登記表、管理全部；`managers` 管這一個；`add_by` 可以登記（預設所有人）；`view_by` 看全部的列（自己登記的一定看得到）。
 
 | 方法 | 路徑 | 回應 | 說明 |
@@ -926,6 +1022,43 @@ POST 和 PUT 的規則：
 | DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）；過了保留天數自動永久刪除 |
 
 **流程歸檔時同時登記**：流程的 `archive.register_id`、`archive.register_map: { 登記表欄位key: 來源 }`；來源是流程欄位的 key，或 `@id`（單號）`@workflow` `@applicant` `@unit` `@createdAt` `@archivedAt` `@archiveNo` `@status` `@note`（最後的處理備註）`@handler`（最後處理的人）；沒設定的欄位照名稱自動對應。單據歸檔的同一個交易裡寫入一列（`source.recordId`＝單號），必填沒帶到也照樣登記並標「待補」。
+
+### 📎 附件（規則見 `src/domain/attachments.js`）
+
+| 方法 | 路徑 | 內容 | 說明 |
+|---|---|---|---|
+| POST | `/files` | 檔案本身（`Content-Type: application/octet-stream`；`X-File-Name`＝URL 編碼的檔名、`X-File-Type`＝MIME） | 登入即可；每個最多 10 MB；回傳 `{ id, name, size, type }`（`id`＝`fl_` + 24 個 16 進位字） |
+| GET | `/files/:id` | | 上傳的人、看得到含這個附件的單據或登記表列的人；一般圖片和 PDF `inline`，其他一律 `attachment` + `application/octet-stream` |
+
+附件欄位（流程 `type: "file"`、`maxFiles` 1–5、`fill_at` 空白＝申請時附，或某一步附；畫面上在 🗄️ 歸檔設定；登記表 `type: "file"`；`register_map` 的附件欄位可以填單據的附件欄位 key，或 `@files`＝全部附件，沒設定時自動用 `@files`）的值＝`[{ id, name, size, type }]`。送單、途中填、資料修正、登記／修改一列時，**新加的 id 必須是自己上傳的**（原本就在這筆資料裡的可以留著），檔名、大小以上傳時記錄的為準。匯入登記表不帶附件。檔案存在 `DATA_DIR/files/<id>`，資料（`files` 表：`uploaderId`、檔名、大小）在一般備份裡。
+
+### 🔀 條件分支（寫在箭頭上）、⏰ 逾時、🧮 自動計算
+
+- 箭頭的條件：`stage.when`（進到這個階段的箭頭）、`task.when`（同一階段分岔到這一步的箭頭），格式 `[{ field, op, value }]`，全部符合才走。
+  - `field`＝欄位 key、`_unit`（申請人的單位，`value`＝單位 id）、`@task:<步驟代碼>`（前面階段某一步的結果）。
+  - `op`：數字 `gt gte lt lte eq ne`；下拉／單位 `eq ne`；是／否 `on off`；文字 `has eq filled empty`；附件 `filled empty`；步驟結果：審核 `approved rejected timeout skipped`、確認 `ok problem timeout skipped`、處理 `done timeout skipped`、通知／紀錄歸檔 `done skipped`。
+  - 不符合 → `tasks[id] = { status: 'done', skipped: true }`，歷程 `action: 'skip'`。
+  - 有箭頭寫 `@task:X rejected`：X 駁回時 `tasks[X].result = 'rejected'`、`record.rejected = { taskId, label }`，流程繼續；沒寫 X 駁回的步驟都略過，走完 `status = 'REJECTED'`（`include_rejected` 時歸檔）。
+  - 存檔時擋：只能用前面階段的結果、值不對、單位不在、條件欄位要到同一或之後的階段才填、扣庫存那一步前面的箭頭有條件。
+- ↪ 否則（排外）：有條件的地方都要決定不符合時怎麼走，否則存檔（上線）422「…請設定不符合時怎麼走」；草稿可以存。
+  - 階段：`stage.otherwise: true`＝接在有條件（或也是 otherwise）的階段後面，同一組（`branchStart` 往前找到第一個不是 otherwise 的階段）前面都沒走才走；自己也可以有 `when`（否則如果）。`stage.else: 'skip'`＝不符合就直接往下走（只在有 `when` 時保留）。
+  - 同一階段的分岔：`task.otherwise: true`＝同一階段有條件（`task.when`）的步驟都沒走才做（不能自己再有 `when`）；`stage.branch_else: 'skip'`＝都不符合就都不做。
+  - 「否則」沒走時略過，備註「上面的條件符合，不走「否則」這條，略過這一步」。
+  - 同一組的條件寫了 `@task:X approved|ok|done` 時，X 駁回會走「否則」（和寫 `@task:X rejected` 一樣：`record.rejected`，走完 `REJECTED`）。
+  - 扣庫存的步驟不能在「否則」的階段或步驟上。規則見 `src/domain/conditions.js`（`stageElse`、`taskElse`、`openElses`、`elseRoutesReject`）。
+- 逾時：審核／處理／確認可以有 `timeout: { after, unit: 'hour'|'day', action: 'remind'|'notify'|'reassign'|'pass'|'reject', targets?, deputy? }`（`reject` 只有審核）。從那一步開始等的時間（`tasks[id].since`）算，到期處理一次（`tasks[id].timedOut = true`，歷程 `action: 'timeout'`；自動通過記成 approve／execute／confirm，`actorId: 'system'`）。每個請求順便檢查（最多一分鐘一次），伺服器另外每小時檢查。
+  - `reassign`（轉給別人處理）：`deputy`（預設 `true`）＝先轉給現在負責的人正在代理期間的職務代理人；沒有就轉給 `targets`（同審核人的寫法）；`deputy` 和 `targets` 至少要有一個。結果記在 `tasks[id].override = [userId…]`：之後只有這些人（和他們的代理人、`record.proxy_act`）能處理，原本的人 403；歷程 `names`＝轉給誰；新的人收到通知，原本的人收到「已轉給某某」。都找不到人就改成提醒。有人核准後 `override` 清掉（依序審核輪到下一位時照原本排的）。
+  - **好幾段**：`timeout.then = [{ after, unit, action, targets?, deputy? }, …]`＝第 2 段以後（最多共 5 段），每一段都從 `since` 算、要一段比一段晚（否則 422）。`pass`／`reject` 會結束這一步，只能放最後一段（422）。
+    - 到期依序處理，每一段一次：`tasks[id].timeoutLevel`＝已經處理到第幾段（舊單據沒有這個欄位：`timedOut` 當 1）；`timedOut` 在第一段時就設 `true`（條件「逾時了」照舊）。伺服器停了一陣子、好幾段同時到期，也依序處理（前一段自動通過了，後面的就不做）。
+    - 第 2 段以後的歷程 `level: N`，備註寫「7 天還沒審核 → …」。
+    - `set_by` 定的是第 1 段；後面幾段挪一樣多（3／7／14 天，定 5 天 → 5／9／16 天；`off`＝都沒有）。規則見 `src/domain/conditions.js`（`timeoutPlan`、`timeoutDone`）。
+  - `targets` 可以用 `assignee_supervisor`（只用在逾時）＝**負責這一步的人的主管**：依當時負責的人（含逾時轉過去的人）各自的單位找主管，他自己是主管就往上一個單位；不含負責的人自己。`notify` 一個人都找不到時，改成再提醒負責的人。
+  - `timeout.set_by: <步驟代碼>`＝期限由前面階段那一步（審核／處理／確認）的人定，`after`／`unit` 是預設值；不是前面階段的這種步驟 → 存流程 422。那個人 `POST /records/:id/actions` 時可以帶 `deadlines: { <這一步代碼>: { after, unit } | { off: true } }`（範圍：小時 1–720、天 1–90，超過 422 `details: 'deadline:<代碼>'`）。記在 `record.deadlines[代碼] = { after, unit, byId, byName, time }`（或 `{ off: true, … }`＝不設期限），歷程那一筆有 `deadlines: [{ taskId, label, text }]`。沒帶就用預設值。
+- 🧮 自動計算欄位：`{ key, label, type: 'calc', formula: string[], decimals: 0–4, suffix? }`，`formula` 是一串 token：`'{欄位key}'`、`+ - * / ( )`、數字。只能用排在前面的 `stepper`、`itemlist`（總數量）、`calc` 欄位；公式不完整、用到不存在或後面的欄位 → 存流程 422。沒有 `required`、`fill_at`。
+  - 值由後端算（`applyCalcs`，送單、補正重送、途中填寫之後都重算），送來的值一律忽略；缺值或除以 0＝不存（空白）。四捨五入到 `decimals` 位。
+  - 條件裡當數字用（`gt gte lt lte eq ne`）。條件欄位是計算欄位時，以它用到的欄位裡最晚填的那個判斷「要到同一或之後的階段才填」。
+  - 規則見 `src/domain/calc.js`。
+- 規則見 `src/domain/conditions.js`、`src/core/engine.js`（`checkTimeouts`）。
 
 ### 🔗 資料關聯（規則見 `src/domain/relations.js`）
 

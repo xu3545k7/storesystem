@@ -9,12 +9,14 @@
  * 財產管理人員：登錄、移交（指定任何單位的任何人）、改狀態、報廢、開始盤點、刪除／恢復
  * 保管人：看自己保管的、確認接收、盤點確認、回報問題；單位主管看得到自己單位的
  */
+import { advancedOptions } from './page-help.js';
 import { esc } from '../../shared/html.js';
 import { fmtTime, fmtDate, toDateInput } from '../../shared/time.js';
 import { displayName } from '../../domain/constants.js';
 import { ASSET_STATUS, CHECK_RESULTS, REPORT_KINDS, usedYears, overLife } from '../../domain/assets.js';
 import { pager } from './history.js';
 import { deletedSection } from './trash.js';
+import { groupPicker } from './group-picker.js';
 
 const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
@@ -114,14 +116,26 @@ function listTab(list, f, units, summary, categories = []) {
       <select id="${id}" class="${INPUT}" onchange="App.assetFilter('${key}', this.value)">
         ${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(f[key] || '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}
       </select></div>`;
+  const FLAGS = [['', '全部'], ['problem', '📣 回報／盤點異常'], ['pending', '移交中'], ['over', '逾使用年限']];
+  // 狀態、保管單位、需要注意：不常用，收在「⚙️ 進階選項」（標題寫已經選的）
+  const advSet = [
+    f.status && `狀態：${ASSET_STATUS[f.status]?.label || f.status}`,
+    f.unitId && `保管：${units.find((u) => u.id === f.unitId)?.name || f.unitId}`,
+    f.flag && FLAGS.find(([v]) => v === f.flag)?.[1],
+  ].filter(Boolean);
   const filtersHtml = all ? `
-    <section class="${BOX} grid gap-3 sm:grid-cols-2 lg:grid-cols-5 mb-3" aria-label="篩選">
-      <div class="sm:col-span-2 lg:col-span-1"><label for="as-kw" class="block font-bold mb-1">搜尋</label>
-        <input id="as-kw" type="search" value="${esc(f.keyword || '')}" placeholder="編號、名稱、地點、保管人" class="${INPUT}" oninput="App.assetFilter('keyword', this.value, true)"></div>
-      ${sel('as-cat', 'category', '類別', [['', '全部類別'], ...categories.map((c) => [c.code, `${c.icon} ${c.name}${c.active === false ? '（停用）' : ''}`])])}
-      ${sel('as-st', 'status', '狀態', [['', '全部狀態'], ...Object.entries(ASSET_STATUS).map(([k, s]) => [k, s.label])])}
-      ${sel('as-unit', 'unitId', '保管單位', [['', '全部單位'], ...units.map((u) => [u.id, u.name])])}
-      ${sel('as-flag', 'flag', '需要注意', [['', '全部'], ['problem', '📣 回報／盤點異常'], ['pending', '移交中'], ['over', '逾使用年限']])}
+    <section class="${BOX} mb-3" aria-label="篩選">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div><label for="as-kw" class="block font-bold mb-1">搜尋</label>
+          <input id="as-kw" type="search" value="${esc(f.keyword || '')}" placeholder="編號、名稱、地點、保管人" class="${INPUT}" oninput="App.assetFilter('keyword', this.value, true)"></div>
+        ${sel('as-cat', 'category', '類別', [['', '全部類別'], ...categories.map((c) => [c.code, `${c.icon} ${c.name}${c.active === false ? '（停用）' : ''}`])])}
+      </div>
+      ${advancedOptions('assets-filter', advSet, `
+        <div class="grid gap-3 sm:grid-cols-3">
+          ${sel('as-st', 'status', '狀態', [['', '全部狀態'], ...Object.entries(ASSET_STATUS).map(([k, s]) => [k, s.label])])}
+          ${sel('as-unit', 'unitId', '保管單位', [['', '全部單位'], ...units.map((u) => [u.id, u.name])])}
+          ${sel('as-flag', 'flag', '需要注意', FLAGS)}
+        </div>`, { hint: '狀態、保管單位、需要注意（回報、移交中、逾年限）' })}
     </section>` : `
     <div class="mb-3"><label for="as-kw" class="sr-only">搜尋</label>
       <input id="as-kw" type="search" value="${esc(f.keyword || '')}" placeholder="搜尋編號、名稱、地點" class="${INPUT}" oninput="App.assetFilter('keyword', this.value, true)"></div>`;
@@ -384,10 +398,8 @@ const modalFoot = (label, cls = 'bg-blue-700 hover:bg-blue-800') => `
 export function personSelect(id, users = [], units = [], { selected = '', exclude = '' } = {}) {
   const groups = [...units.map((u) => ({ label: u.name, list: users.filter((x) => x.unitId === u.id) })), { label: '沒有單位', list: users.filter((x) => !units.some((u) => u.id === x.unitId)) }]
     .map((g) => ({ ...g, list: g.list.filter((x) => x.active && x.id !== exclude) })).filter((g) => g.list.length);
-  return `<select id="${id}" class="${INPUT}">
-    <option value="">請選擇…</option>
-    ${groups.map((g) => `<optgroup label="${esc(g.label)}">${g.list.map((x) => `<option value="${esc(x.id)}" ${x.id === selected ? 'selected' : ''}>${esc(displayName(x))}</option>`).join('')}</optgroup>`).join('')}
-  </select>`;
+  // 📂 依單位收起來，點開才列
+  return groupPicker({ id: `ps-${id}`, full: true, groups: groups.map((g) => ({ icon: '👥', label: g.label, items: g.list.map((x) => ({ value: x.id, label: displayName(x) })) })), input: { id, value: selected } });
 }
 
 /** 登錄／修改財產（canAddCategory：有「管理財產類別」權限 → 表單裡就能新增類別，不用離開） */

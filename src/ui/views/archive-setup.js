@@ -10,9 +10,11 @@
  *       - 點一下＝選取（可以選好幾個）；滑鼠在空白處拖出框框＝框選；手機按住再拖，或選好之後點「移到這裡」
  * 搜尋、地點篩選兩種看法共用。
  */
+import { pageHelp } from './page-help.js';
 import { esc, jsArg } from '../../shared/html.js';
 import { retentionLabel, DEFAULT_ARCHIVE_TARGET_ID, placesOf } from '../../domain/archives.js';
 import { ARCHIVE_LOCATION_MAX } from '../../core/locations.js';
+import { groupPicker } from './group-picker.js';
 
 const INPUT = 'min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
 const SMALL = 'min-h-[40px] px-2.5 rounded-lg border-2 font-semibold whitespace-nowrap';
@@ -59,9 +61,9 @@ export function archiveSetupView(p) {
         <button type="button" onclick="App.navTo('archive')" class="min-h-[44px] px-3 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50 whitespace-nowrap">🗂️ 歸檔查詢 <span aria-hidden="true">↗</span></button>
         ${p.canStorage ? `<button type="button" onclick="App.jumpTo('storage')" class="min-h-[44px] px-3 rounded-xl border-2 border-blue-300 bg-white text-blue-800 font-semibold hover:bg-blue-50 whitespace-nowrap">💽 電子檔存放位置 <span aria-hidden="true">↗</span></button>` : ''}
       </div>
-      <p class="text-slate-700">${mode === 'list'
-        ? '每個申請業務辦完後歸到哪裡、要不要印紙本。改「辦完歸到」馬上生效（之後辦完的單）。<button type="button" onclick="App.asMode(\'board\')" class="ml-1 font-bold text-blue-800 underline">要用拖的：切到「🧩 拖曳」</button>'
-        : '<b>把業務拖到別的歸檔目標</b>（或直接拖到某一格）；<b>把歸檔目標拖到別的格子</b>＝改成只做電子，或紙本放到那裡（<b>每一格都有電子檔</b>，紙本是另外多印一份，拖來拖去都可以）。<b>紙本要同時放兩個地方</b>：拖到另一個存放地點時，那一格會分成兩半，放在下半「📄 複製一份」就兩邊都放。點一下可以選好幾個，手機按住再拖；拖錯了按提示上的「↩ 復原」。'}</p>
+      ${mode === 'list'
+        ? `<p class="text-slate-700">每個申請業務辦完後歸到哪裡、要不要印紙本。改「辦完歸到」馬上生效（之後辦完的單）。<button type="button" onclick="App.asMode('board')" class="ml-1 font-bold text-blue-800 underline">要用拖的：切到「🧩 拖曳」</button></p>`
+        : pageHelp('archive-setup', '把業務或歸檔目標拖到別的格子就改好了；拖錯了按「↩ 復原」。', '<p><b>把業務拖到別的歸檔目標</b>（或直接拖到某一格）；<b>把歸檔目標拖到別的格子</b>＝改成只做電子，或紙本放到那裡（<b>每一格都有電子檔</b>，紙本是另外多印一份，拖來拖去都可以）。</p><p><b>紙本要同時放兩個地方</b>：拖到另一個存放地點時，那一格會分成兩半，放在下半「📄 複製一份」就兩邊都放。</p><p>點一下可以選好幾個，手機按住再拖；拖錯了按提示上的「↩ 復原」。</p>')}
       <div class="flex flex-wrap gap-2">
         <label for="as-q" class="sr-only">搜尋</label>
         <input id="as-q" type="search" value="${esc(q)}" oninput="App.asSearch(this.value)" placeholder="🔍 找業務、歸檔目標、地點" class="${INPUT} flex-1 min-w-[12rem]">
@@ -95,21 +97,18 @@ function listBody({ board, q = '', place = '' }) {
     return !hit || hit(w.name, w.category, t?.name, t?.code, placesOf(t).join(' '));
   });
   const live = targets.filter((t) => t.active);
-  // 下拉：依地點分組，看選項就知道要不要紙本、放哪
-  const options = (w) => {
+  // 📂 依地點分組、先收起來：看分類就知道要不要紙本、放哪
+  const item = (t) => ({ value: t.id, label: `${t.name}（${t.code}）`, sub: t.active ? '' : '已停用' });
+  const groups = [
+    { icon: '💾', label: '只做電子（不用印紙本）', items: live.filter((t) => !isPaper(t)).map(item) },
+    ...names.map((n) => ({ icon: '🗄️', label: `紙本放「${n}」`, items: live.filter((t) => placesOf(t)[0] === n).map(item) })), // 放好幾個地點的列在第一個
+  ];
+  const pick = (w) => {
+    if (!canWorkflows) return `<span class="font-semibold">${esc(tById.get(w.targetId)?.name || '未設定')}</span>`;
     const cur = tById.get(w.targetId);
-    const opt = (t) => `<option value="${esc(t.id)}" ${t.id === w.targetId ? 'selected' : ''}>${esc(t.name)}（${esc(t.code)}）${t.active ? '' : '〔已停用〕'}</option>`;
-    const groups = [
-      { label: '💾 只做電子（不用印紙本）', list: live.filter((t) => !isPaper(t)) },
-      ...names.map((n) => ({ label: `🗄️ 紙本放「${n}」`, list: live.filter((t) => placesOf(t)[0] === n) })), // 放好幾個地點的列在第一個
-    ].filter((g) => g.list.length);
-    return `${cur ? '' : '<option value="" selected>⚠ 還沒設定，請選擇…</option>'}
-      ${cur && !cur.active ? opt(cur) : ''}
-      ${groups.map((g) => `<optgroup label="${esc(g.label)}">${g.list.map(opt).join('')}</optgroup>`).join('')}`;
+    return groupPicker({ id: `as-${w.id}`, full: true, label: '⚠ 還沒設定，請選擇…', top: cur && !cur.active ? [item(cur)] : [], groups,
+      input: { id: `as-v-${w.id}`, value: w.targetId || '', onchange: `App.asAssignOne(${JSON.stringify(w.id)}, this.value)` } });
   };
-  const pick = (w, extra = '') => (canWorkflows
-    ? `<select aria-label="「${esc(w.name)}」辦完歸到" onchange="App.asAssignOne('${esc(w.id)}', this.value)" class="${INPUT} w-full ${extra}">${options(w)}</select>`
-    : `<span class="font-semibold">${esc(tById.get(w.targetId)?.name || '未設定')}</span>`);
   const edit = (t) => (canTargets && t
     ? `<button type="button" onclick="App.asEditTarget('${esc(t.id)}')" title="修改歸檔目標「${esc(t.name)}」（紙本放哪、保存幾年）" aria-label="修改歸檔目標「${esc(t.name)}」" class="${ICON_BTN}">✎</button>` : '');
   const shared = (t) => { const n = t ? workflows.filter((w) => w.targetId === t.id).length : 0; return n > 1 ? `<span class="block text-xs text-slate-500">${n} 個業務共用</span>` : ''; };

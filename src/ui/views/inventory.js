@@ -7,10 +7,12 @@ import { markWords } from '../../shared/search.js';
 import { pager } from './history.js';
 import { t } from '../terms.js';
 import { accessPicker } from './access-picker.js';
+import { advancedOptions, pageHelp } from './page-help.js';
 import { deletedSection } from './trash.js';
 import { typeIcon } from './item-types.js';
 import { groupByLocation } from '../../core/locations.js';
-import { guessCategory, itemCategory, groupItems, groupedOptions, shouldGroup, groupBy, unitGroupOf, OTHER_GROUP } from '../../domain/item-groups.js';
+import { groupPicker } from './group-picker.js';
+import { guessCategory, itemCategory, groupItems, shouldGroup, OTHER_GROUP } from '../../domain/item-groups.js';
 
 const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
@@ -72,7 +74,7 @@ export function inventoryView({ tab, summary, warehouses = [], current = null, c
     ${head}
     ${warehouseCard(current, summary, { canManage, canSettings: canEditWarehouse || canEditAccess, canEditAccess, canEditWorkflows, canLocations })}
     ${noServiceNotice(current, summary, canCreateWorkflow, joinable)}
-    <p class="hidden sm:block text-slate-700 mb-4"><b>${esc(t('stock.available'))}</b>＝還能讓人申請的數量（${esc(t('stock.onHand'))}扣掉${esc(t('stock.reserved'))}）。申請單在「發放並扣帳」步驟完成時自動出庫；每一筆進貨、出庫、盤點都留有紀錄。</p>
+    <div class="hidden sm:block">${pageHelp('inventory', `<b>${esc(t('stock.available'))}</b>＝還能讓人申請的數量（${esc(t('stock.onHand'))}扣掉${esc(t('stock.reserved'))}）。`, '<p>申請單在「發放並扣帳」步驟完成時自動出庫；每一筆進貨、出庫、盤點都留有紀錄。</p>')}</div>
     <div role="tablist" class="flex flex-wrap gap-2 mb-4">
       ${tabBtn('stock', '📊 目前庫存')}
       ${tabBtn('ledger', '📜 進出紀錄')}
@@ -135,12 +137,15 @@ function warehouseCard(wh, summary, { canManage, canSettings, canEditAccess = fa
       <div class="flex flex-wrap gap-2">
         ${canManage ? `
           <button onclick="App.openReceive()" class="min-h-[48px] px-4 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold">＋ 進貨單</button>
-          <button onclick="App.openAdjust()" class="${BTN} border-purple-600 text-purple-800 hover:bg-purple-50">盤點調整</button>
+          <button onclick="App.openAdjust()" class="${BTN} border-purple-600 text-purple-800 hover:bg-purple-50">盤點調整</button>` : ''}
+        <button onclick="App.openStocktake()" class="${BTN} border-teal-600 text-teal-900 hover:bg-teal-50" title="${canManage ? '匯出、匯入盤存表（.ods／.xlsx／.csv）' : '匯出盤存表（.ods／.csv）'}">📋 盤存表${canManage ? '匯出／匯入' : ''}</button>
+      </div>
+      ${canManage || canSettings ? advancedOptions('wh-actions', [], `<div class="flex flex-wrap gap-2">
+        ${canManage ? `
           <button onclick="App.openTransfer()" class="${BTN} border-amber-600 text-amber-900 hover:bg-amber-50">🔁 移轉到其他倉庫</button>
           <button onclick="App.openItemTypes()" class="${BTN} border-blue-600 text-blue-900 hover:bg-blue-50" title="品項分哪些類型、自動歸類的關鍵字">🗂️ 類型設定</button>` : ''}
-        <button onclick="App.openStocktake()" class="${BTN} border-teal-600 text-teal-900 hover:bg-teal-50" title="${canManage ? '匯出、匯入盤存表（.ods／.xlsx／.csv）' : '匯出盤存表（.ods／.csv）'}">📋 盤存表${canManage ? '匯出／匯入' : ''}</button>
         ${canSettings ? `<button onclick="App.openWarehouseForm('${esc(wh.id)}')" class="${BTN} border-slate-400 hover:bg-slate-100">⚙️ 倉庫設定</button>` : ''}
-      </div>
+      </div>`, { cls: 'mt-2', hint: [canManage && '移轉到其他倉庫、類型設定', canSettings && '倉庫設定（名稱、管理人員、停用、刪除）'].filter(Boolean).join('、') }) : ''}
     </section>`;
 }
 
@@ -361,11 +366,8 @@ export function ledgerView({ query, result, items }) {
   return `
     <section class="${BOX} grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="篩選條件">
       <div>
-        <label for="lg-item" class="block font-bold mb-1">品項</label>
-        <select id="lg-item" class="${sel}" onchange="App.invFilter('itemId', this.value)">
-          <option value="">全部品項</option>
-          ${itemOptgroups(items, (i) => `<option value="${esc(i.id)}" ${query.itemId === i.id ? 'selected' : ''}>${esc(i.name)}</option>`)}
-        </select>
+        <p class="block font-bold mb-1">品項</p>
+        ${itemPicker('lg-item', items, { value: query.itemId || '', top: [{ value: '', label: '全部品項' }], onchange: "App.invFilter('itemId', this.value)" })}
       </div>
       <div>
         <label for="lg-type" class="block font-bold mb-1">類型</label>
@@ -491,16 +493,22 @@ const modalFoot = (label, cls) => `
     <button type="submit" class="flex-[2] min-h-[52px] rounded-xl text-white text-lg font-bold ${cls}">${label}</button>
   </div>`;
 /**
- * 品項下拉的選項：多的時候依分類用 <optgroup> 分組；少的時候平平列（有 label 就包一層）
- * @param {object[]} list
- * @param {(i: object) => string} opt 一個 <option>
- * @param {string} [label] 不分組時外面那層 optgroup 的名稱
+ * 📂 品項選擇器：依品項分類收起來（少的時候直接列），可以打字找
+ * @param {string} id 讀值用的 hidden input id（原本選單的 id，讀法不變）
+ * @param {object[]} list 品項
+ * @param {(i: object) => string} sub 每一樣下面的小字（例：現有 3 盒）
  */
-export const itemOptgroups = (list, opt, label = '') => (shouldGroup(list)
-  ? groupedOptions(list, opt, { esc })
-  : label ? `<optgroup label="${esc(label)}">${list.map(opt).join('')}</optgroup>` : list.map(opt).join(''));
-const itemOptions = (items, selected) => itemOptgroups(items.filter((i) => i.active),
-  (i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.onHand'))} ${i.stock} ${esc(i.unit)}）</option>`);
+export function itemPicker(id, list, { value = '', sub = () => '', top = [], bottom = [], label = '請選擇…', onchange = '', attrs = '' } = {}) {
+  const item = (i) => ({ value: i.id, label: i.name, sub: sub(i) });
+  const grouped = shouldGroup(list);
+  return groupPicker({
+    id: `ip-${id}`, full: true, label, bottom,
+    top: [...top, ...(grouped ? [] : list.map(item))],
+    groups: grouped ? groupItems(list).map((g) => ({ icon: '🗂', label: g.name, items: g.list.map(item) })) : [],
+    input: { id, value, onchange, attrs },
+    empty: '沒有品項',
+  });
+}
 
 /** 進貨單「品項」下拉的「新品項」選項值 */
 export const NEW_ITEM = '__new';
@@ -520,14 +528,11 @@ export const COMMON_UNITS = ['個', '盒', '包', '箱', '瓶', '罐', '支', '�
 export function unitPicker(id, items = [], current = '', { label = '單位' } = {}) {
   const used = [...new Set([...items.map((i) => String(i.unit || '').trim()).filter(Boolean), ...(current ? [current] : [])])];
   const common = COMMON_UNITS.filter((u) => !used.includes(u));
-  const opt = (u) => `<option value="${esc(u)}" ${u === current ? 'selected' : ''}>${esc(u)}</option>`;
+  // 📂 這個倉庫在用的直接列；其他常用的收起來；最下面「＋ 自己輸入」
+  const opt = (u) => ({ value: u, label: u });
   return `
-    <select id="${id}" data-k="unit" onchange="App.unitPicked('${id}')" aria-label="${esc(label)}" class="${INPUT}">
-      <option value="">請選擇…</option>
-      ${used.length ? `<optgroup label="這個倉庫在用的">${used.map(opt).join('')}</optgroup>` : ''}
-      <optgroup label="常用">${common.map(opt).join('')}</optgroup>
-      <optgroup label="清單裡沒有？"><option value="${OTHER_UNIT}">＋ 自己輸入</option></optgroup>
-    </select>
+    ${groupPicker({ id: `up-${id}`, full: true, top: used.map(opt), groups: [{ icon: '📏', label: used.length ? '其他常用單位' : '常用單位', items: common.map(opt) }],
+      bottom: [{ value: OTHER_UNIT, label: '＋ 清單裡沒有，自己輸入' }], input: { id, value: current, onchange: `App.unitPicked('${id}')`, attrs: `data-k="unit" aria-label="${esc(label)}"` } })}
     <input id="${id}-other" data-k="unit-other" maxlength="4" placeholder="自己輸入，例：盒" aria-label="自己輸入${esc(label)}" class="hidden mt-2 ${INPUT}">`;
 }
 
@@ -548,12 +553,8 @@ export function receiptLineHtml(items, n, selected = '', qty = '') {
     <div class="rounded-xl border-2 border-slate-300 bg-white p-3" data-rc-line="${n}">
       <div class="flex flex-wrap items-end gap-2">
         <span class="w-8 h-12 flex items-center justify-center rounded-lg bg-slate-100 font-extrabold" data-rc-no aria-hidden="true">1</span>
-        <div class="flex-1 min-w-[180px]"><label for="${id}-item" class="block font-bold mb-1">品項</label>
-          <select id="${id}-item" data-k="item" onchange="App.receiptLineChanged(${n})" class="${INPUT}">
-            <option value="">請選擇…</option>
-            ${itemOptgroups(items.filter((i) => i.active), (i) => `<option value="${esc(i.id)}" data-unit="${esc(i.unit)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（現有 ${i.stock} ${esc(i.unit)}）</option>`, '現有品項')}
-            <optgroup label="清單裡沒有？"><option value="${NEW_ITEM}">＋ 新品項（自己輸入名稱）</option></optgroup>
-          </select></div>
+        <div class="flex-1 min-w-[180px]"><p class="block font-bold mb-1">品項</p>
+          ${itemPicker(`${id}-item`, items.filter((i) => i.active), { value: selected, sub: (i) => `現有 ${i.stock} ${i.unit}`, bottom: [{ value: NEW_ITEM, label: '＋ 新品項（清單裡沒有，自己輸入名稱）' }], onchange: `App.receiptLineChanged(${n})`, attrs: 'data-k="item"' })}</div>
         <div class="w-32"><label for="${id}-qty" class="block font-bold mb-1">數量<span id="${id}-unit" class="font-normal text-slate-600">${unit ? `（${esc(unit)}）` : ''}</span></label>
           <input id="${id}-qty" data-k="qty" type="number" inputmode="numeric" min="1" value="${esc(qty)}" class="${INPUT} text-xl font-bold"></div>
         <button type="button" onclick="App.removeReceiptLine(${n})" aria-label="刪除這一行" class="w-12 h-12 rounded-xl border-2 border-slate-300 text-xl hover:bg-red-50 hover:border-red-500">🗑</button>
@@ -600,11 +601,8 @@ export function transferLineHtml(items, n, selected = '') {
     <div class="rounded-xl border-2 border-slate-300 bg-white p-3" data-tf-line="${n}">
       <div class="flex flex-wrap items-end gap-2">
         <span class="w-8 h-12 flex items-center justify-center rounded-lg bg-slate-100 font-extrabold" data-tf-no aria-hidden="true">1</span>
-        <div class="flex-1 min-w-[180px]"><label for="${id}-item" class="block font-bold mb-1">品項</label>
-          <select id="${id}-item" data-k="item" class="${INPUT}">
-            <option value="">請選擇…</option>
-            ${itemOptgroups(list, (i) => `<option value="${esc(i.id)}" ${i.id === selected ? 'selected' : ''}>${esc(i.name)}（${esc(t('stock.available'))} ${i.available} ${esc(i.unit)}）</option>`)}
-          </select></div>
+        <div class="flex-1 min-w-[180px]"><p class="block font-bold mb-1">品項</p>
+          ${itemPicker(`${id}-item`, list, { value: selected, sub: (i) => `${t('stock.available')} ${i.available} ${i.unit}`, attrs: 'data-k="item"' })}</div>
         <div class="w-28"><label for="${id}-qty" class="block font-bold mb-1">數量</label>
           <input id="${id}-qty" data-k="qty" type="number" inputmode="numeric" min="1" class="${INPUT} text-xl font-bold"></div>
         <button type="button" onclick="App.removeTransferLine(${n})" aria-label="刪除這一行" class="w-12 h-12 rounded-xl border-2 border-slate-300 text-xl hover:bg-red-50 hover:border-red-500">🗑</button>
@@ -655,8 +653,8 @@ export function adjustModal(items, selected = '') {
       ${modalHead('盤點調整')}
       <p class="rounded-xl border-2 border-purple-300 bg-purple-50 p-3">輸入倉庫裡實際點到的數量（包含${esc(t('stock.reserved'))}的），系統會算出差額並留下紀錄。
         <button type="button" onclick="App.openStocktake('import')" class="block mt-1 underline font-semibold text-purple-900">整批盤點？用 📋 盤存表匯入（.ods／.xlsx／.csv）</button></p>
-      <div><label for="aj-item" class="block font-bold mb-1">品項</label>
-        <select id="aj-item" class="${INPUT}"><option value="">請選擇…</option>${itemOptions(items, selected)}</select></div>
+      <div><p class="block font-bold mb-1">品項</p>
+        ${itemPicker('aj-item', items.filter((i) => i.active), { value: selected, sub: (i) => `${t('stock.onHand')} ${i.stock} ${i.unit}` })}</div>
       <div><label for="aj-count" class="block font-bold mb-1">實際數量</label><input id="aj-count" type="number" inputmode="numeric" min="0" class="${INPUT} text-xl font-bold"></div>
       <div><label for="aj-reason" class="block font-bold mb-1">調整原因 <span class="text-red-700">*</span></label>
         <input id="aj-reason" maxlength="100" placeholder="例：月底盤點，2 箱受潮報廢" class="${INPUT}"></div>
@@ -756,6 +754,17 @@ export function warehouseModal(wh, { users = [], canBasic = false, canAccess = f
           <div><label for="wh-loc" class="block font-bold mb-1">📍 地點（選填）</label><input id="wh-loc" maxlength="30" list="wh-loc-list" autocomplete="off" value="${esc(wh?.location || presetLocation)}" placeholder="例：行政大樓5樓" class="${INPUT}">
             <datalist id="wh-loc-list">${locations.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist></div>
         </div>
+`
+      : `<p class="rounded-xl bg-slate-50 border border-slate-300 p-3">${esc(wh.icon)} <b>${esc(wh.name)}</b>${wh.location ? `・📍 ${esc(wh.location)}` : ''}</p>`}
+      ${canAccess ? accessPicker('wh-managers', wh?.managers || [], { users, org, legend: '誰可以管理', hint: '進貨、盤點、品項與圖片；流程中的「倉庫管理人員」就是他們，低於最低庫存時也會收到通知。' })
+      : (isNew ? '<p class="text-sm text-slate-600">誰可以查看、管理，請系統管理員到「🔐 資料權限」設定。</p>' : '')}
+      ${canBasic || canAccess ? advancedOptions(`wh-${wh?.id || 'new'}`, [
+    canBasic && `圖示 ${wh?.icon || '📦'}`,
+    canBasic && wh?.note && '有備註',
+    canBasic && wh && !wh.active && '⏸ 已停用',
+    canAccess && (wh?.viewers || []).length && `可以查看：${(wh.viewers || []).length} 個設定`,
+  ].filter(Boolean), `<div class="space-y-4">
+        ${canBasic ? `
         <div>
           <span class="block font-bold mb-1">圖示</span>
           <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="倉庫圖示">
@@ -764,12 +773,15 @@ export function warehouseModal(wh, { users = [], canBasic = false, canAccess = f
           </div>
         </div>
         <div><label for="wh-note" class="block font-bold mb-1">備註（選填）</label><input id="wh-note" maxlength="60" value="${esc(wh?.note || '')}" class="${INPUT}"></div>
-        ${isNew ? '' : `<label class="flex items-center gap-3 min-h-[44px]"><input id="wh-active" type="checkbox" class="w-6 h-6 accent-blue-700" ${wh.active ? 'checked' : ''}>啟用中（停用前要先停用從這裡領的申請業務）</label>`}`
-      : `<p class="rounded-xl bg-slate-50 border border-slate-300 p-3">${esc(wh.icon)} <b>${esc(wh.name)}</b>${wh.location ? `・📍 ${esc(wh.location)}` : ''}</p>`}
-      ${canAccess ? `
-        ${accessPicker('wh-managers', wh?.managers || [], { users, org, legend: '誰可以管理', hint: '進貨、盤點、品項與圖片；流程中的「倉庫管理人員」就是他們，低於最低庫存時也會收到通知。' })}
-        ${accessPicker('wh-viewers', wh?.viewers || [], { users, org, legend: '誰可以查看', hint: '只能看數量與進出紀錄。可以管理的人本來就看得到。', allowEveryone: true })}`
-      : (isNew ? '<p class="text-sm text-slate-600">誰可以查看、管理，請系統管理員到「🔐 資料權限」設定。</p>' : '')}
+        ${isNew ? '' : `<label class="flex items-center gap-3 min-h-[44px]"><input id="wh-active" type="checkbox" class="w-6 h-6 accent-blue-700" ${wh.active ? 'checked' : ''}>啟用中（停用前要先停用從這裡領的申請業務）</label>`}` : ''}
+        ${canAccess ? accessPicker('wh-viewers', wh?.viewers || [], { users, org, legend: '誰可以查看', hint: '只能看數量與進出紀錄。可以管理的人本來就看得到。', allowEveryone: true }) : ''}
+        ${!isNew && canBasic ? `
+        <div class="rounded-xl border-2 border-red-300 bg-red-50 p-3">
+          <p class="font-bold text-red-900">刪除倉庫</p>
+          <p class="text-sm text-red-900">東西要先移轉出去或盤點成 0。從這裡領的申請業務會問你要不要一起刪除；刪除後可以在庫存頁最下面一起恢復。</p>
+          <button type="button" onclick="App.deleteThing('warehouse', '${esc(wh.id)}')" class="mt-2 min-h-[44px] px-3 rounded-xl border-2 border-red-600 bg-white text-red-700 font-bold hover:bg-red-100">🗑 刪除這個倉庫</button>
+        </div>` : ''}
+      </div>`, { cls: '', hint: '圖示、備註、誰可以查看、停用或刪除' }) : ''}
       ${isNew && canCreateWorkflow ? `
         <fieldset class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 space-y-1">
           <legend class="px-1 font-bold">同仁怎麼申請這個倉庫的東西</legend>
@@ -787,11 +799,5 @@ export function warehouseModal(wh, { users = [], canBasic = false, canAccess = f
           </label>
         </fieldset>` : ''}
       ${modalFoot(isNew ? '建立倉庫' : '儲存設定', 'bg-blue-700 hover:bg-blue-800')}
-      ${!isNew && canBasic ? `
-        <div class="rounded-xl border-2 border-red-300 bg-red-50 p-3">
-          <p class="font-bold text-red-900">刪除倉庫</p>
-          <p class="text-sm text-red-900">東西要先移轉出去或盤點成 0。從這裡領的申請業務會問你要不要一起刪除；刪除後可以在庫存頁最下面一起恢復。</p>
-          <button type="button" onclick="App.deleteThing('warehouse', '${esc(wh.id)}')" class="mt-2 min-h-[44px] px-3 rounded-xl border-2 border-red-600 bg-white text-red-700 font-bold hover:bg-red-100">🗑 刪除這個倉庫</button>
-        </div>` : ''}
     </form>`;
 }

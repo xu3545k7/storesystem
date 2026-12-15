@@ -10,9 +10,11 @@
  *     已申請未領、扣帳、領用上限、補貨提醒都用同一套計算。
  *   - 舊的寫法送來（品項是一個品名、數量在 qty_key）也接受，當成一行（coerceLines）。
  */
+import { calcText } from './calc.js';
 import { recordWarehouseId } from './warehouses.js';
 
 /** 一張單最多幾樣 */
+import { isFileField, filesText, FILE_ID_RE } from './attachments.js';
 export const ITEMLIST_MAX_LINES = 30;
 /** 每一樣的數量上限（欄位沒設定 max 時） */
 export const ITEMLIST_DEFAULT_MAX = 99;
@@ -101,6 +103,9 @@ export function linesShort(lines, max = 2) {
 
 /** 任何欄位的值 → 顯示用的文字（品項清單轉成「A × 2、B × 1」；其他照原樣） */
 export function fieldText(f, v) {
+  if (f?.type === 'calc') return calcText(f, v); // 🧮 千分位＋單位
+  // 📎 附件：檔名（「報價單.pdf、照片.jpg」）
+  if (isFileField(f) || (Array.isArray(v) && v.length && v.every((x) => x && FILE_ID_RE.test(String(x.id))))) return filesText(v);
   if (isItemList(f) || Array.isArray(v)) return linesText(v);
   return v === undefined || v === null ? '' : String(v);
 }

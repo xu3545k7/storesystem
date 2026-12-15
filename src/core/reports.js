@@ -118,7 +118,7 @@ export function recordsReport({ records, workflows, from = '', to = '', unitId =
   const map = new Map();
   mine.forEach((r) => {
     const w = wfName.get(r.workflowId) || { name: r.snapshot?.name || r.workflowId, icon: r.snapshot?.icon || '📄' };
-    const row = map.get(r.workflowId) || { workflowId: r.workflowId, name: w.name, icon: w.icon, total: 0, PENDING: 0, IN_PROGRESS: 0, COMPLETED: 0, REJECTED: 0, WITHDRAWN: 0, RETURNED: 0, doneDays: [] };
+    const row = map.get(r.workflowId) || { workflowId: r.workflowId, name: w.name, icon: w.icon, total: 0, PENDING: 0, IN_PROGRESS: 0, COMPLETED: 0, REJECTED: 0, WITHDRAWN: 0, RETURNED: 0, VOIDED: 0, doneDays: [] };
     row.total += 1;
     row[r.status] = (row[r.status] || 0) + 1;
     if (r.status === 'COMPLETED') row.doneDays.push((Date.parse(finishedAt(r)) - Date.parse(r.createdAt)) / DAY);

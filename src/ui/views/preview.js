@@ -1,15 +1,17 @@
 /**
  * 👀 表格預覽：清冊、總表先在畫面上看，確定了再下載 Excel 或列印（不用一按就印）
- *   sheet：{ title, sub?, headers, rows, numeric?: 欄位索引[]（靠右） }
+ *   sheet：{ title, sub?, headers, rows, numeric?: 欄位索引[]（靠右）, footer?: 最下面的合計列 }
  *   左邊可以放設定（例如要匯出哪些欄位），改了右邊的預覽馬上跟著變
  */
 import { esc } from '../../shared/html.js';
 
 export const PREVIEW_MAX_ROWS = 300;
+/** 合計列的數字加千分位 */
+const fmtCell = (v) => (typeof v === 'number' ? v.toLocaleString('en-US', { maximumFractionDigits: 4 }) : v ?? '');
 
 /** 預覽的表格本身（不含按鈕；設定改了只重畫這一塊） */
 export function previewTable(sheet) {
-  const { headers, rows, numeric = [] } = sheet;
+  const { headers, rows, numeric = [], footer = null } = sheet;
   const shown = rows.slice(0, PREVIEW_MAX_ROWS);
   const right = new Set(numeric);
   if (!headers.length) return '<p class="p-6 text-center text-slate-600">還沒有選任何欄位</p>';
@@ -23,6 +25,7 @@ export function previewTable(sheet) {
           ${shown.length ? shown.map((r) => `<tr class="hover:bg-blue-50">${r.map((v, i) => `<td class="px-3 py-2 align-top ${right.has(i) ? 'text-right tabular-nums whitespace-nowrap' : i === 0 ? 'font-semibold whitespace-nowrap' : 'break-words min-w-[6rem]'}">${esc(v ?? '')}</td>`).join('')}</tr>`).join('')
             : `<tr><td colspan="${headers.length}" class="px-3 py-6 text-center text-slate-600">沒有資料</td></tr>`}
         </tbody>
+        ${footer && rows.length ? `<tfoot class="sticky bottom-0 bg-slate-100 font-bold border-t-2 border-slate-400"><tr>${footer.map((v, i) => `<td class="px-3 py-2 whitespace-nowrap ${right.has(i) ? 'text-right tabular-nums' : ''}">${esc(fmtCell(v))}</td>`).join('')}</tr></tfoot>` : ''}
       </table>
     </div>
     <p class="mt-2 text-sm text-slate-600">共 ${rows.length} 列${rows.length > PREVIEW_MAX_ROWS ? `（預覽只列前 ${PREVIEW_MAX_ROWS} 列，下載的 Excel 是完整的）` : ''}</p>`;
@@ -64,5 +67,6 @@ export function printSheet(sheet, printedBy = '') {
     <table style="width:100%;border-collapse:collapse;font-size:12px">
       <thead><tr>${sheet.headers.map((h, i) => cell(h, i, 'th')).join('')}</tr></thead>
       <tbody>${sheet.rows.map((r) => `<tr>${r.map((v, i) => cell(v, i, 'td')).join('')}</tr>`).join('')}</tbody>
+      ${sheet.footer && sheet.rows.length ? `<tfoot style="font-weight:700"><tr>${sheet.footer.map((v, i) => cell(fmtCell(v), i, 'td')).join('')}</tr></tfoot>` : ''}
     </table>`;
 }

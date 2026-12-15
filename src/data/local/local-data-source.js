@@ -5,13 +5,13 @@
  * 寫後端時可直接把這個檔案當作每支 API 的參考實作。
  */
 import { ASSIGNABLE_ROLES, displayName } from '../../domain/constants.js';
-import { monthKey } from '../../domain/units.js';
-import { referencedUserIds, activeTasks } from '../../domain/workflows.js';
+import { monthKey, supervisorChain } from '../../domain/units.js';
+import { referencedUserIds, activeTasks, findTask } from '../../domain/workflows.js';
 import { resolveSlots, parseSlot, slotMatches, WAREHOUSE_MANAGERS, UNIT_SUPERVISOR, APPLICANT_UNIT } from '../../domain/assignees.js';
 import { warehouseIdOf, warehouseIdsOf, recordWarehouseId, requisitionWorkflow, nextWarehousePrefix } from '../../domain/warehouses.js';
 import { recordWarehouseIds, linesOf, multiItem } from '../../domain/item-lines.js';
 import { defaultArchiveTargetId, placesOf, withPlaces, wantsFile, wantsRecordFile } from '../../domain/archives.js';
-import { isVisible, sortAnnouncements, serviceAnnouncement } from '../../domain/announcements.js';
+import { isVisible, sortAnnouncements, serviceAnnouncement, ANNOUNCE_MAX_OPTIONS, ANNOUNCE_DEFAULT_MAX, defaultExpiry } from '../../domain/announcements.js';
 import { validateAnnouncement } from '../../core/announcements.js';
 import { normalizeTerms } from '../../domain/terms.js';
 import { createAccess } from '../../core/access.js';
@@ -24,18 +24,19 @@ import { consumptionReport, stockReport, recordsReport } from '../../core/report
 import { validateItem, validateReceipt, validateAdjustment, validateTransfer, nextTransferNo, reservedOf, validateWarehouse, reservedByItem, stockKey, buildSummary, searchMovements, nextReceiptNo, withInventoryOptions, linkedWorkflowsOf, usesWarehouse, pickWarehouse } from '../../core/inventory.js';
 import { matchRecord, searchRecords, browseRows, paginate } from '../../core/query.js';
 import { amendRecord } from '../../core/amend.js';
+import { FILE_ID_RE, FILE_LIMITS, fileIdsIn, safeName, sizeText } from '../../domain/attachments.js';
 import { Errors } from '../../shared/errors.js';
 import { nowISO, ymd, toDateInput, fmtTime } from '../../shared/time.js';
 import { uid } from '../../shared/id.js';
 import { shortestName, RELATION_NAME_MAX } from '../../domain/relations.js';
-import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, IMPORT_MAX } from '../../domain/registers.js';
+import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, rowsWithCalcs, IMPORT_MAX } from '../../domain/registers.js';
 import { createStorageService } from './storage-service.js';
 import { crossesLow, stockStatus } from '../../domain/inventory.js';
 import { itemCategory, withTypes, warehouseTypes, resolveType, splitWords, OTHER_GROUP, TYPE_NAME_MAX, TYPE_MAX } from '../../domain/item-groups.js';
 import { ASSET_STATUS, CHECK_RESULTS, REPORT_KINDS, nextAssetNo, assetCategory } from '../../domain/assets.js';
 import { validateAsset, validateAssetCategory, searchAssets, searchCheckRows } from '../../core/assets.js';
 import { createOrg, orgNames, atLeast } from '../../domain/org.js';
-import { permissionsFor, PERMISSION_DEFS, PERMISSION_KEYS, grantStatus, grantActive, grantAppliesTo } from '../../domain/permissions.js';
+import { permissionsFor, PERMISSION_DEFS, PERMISSION_KEYS, grantStatus, grantActive, grantAppliesTo, PEOPLE_KEY, permPeople } from '../../domain/permissions.js';
 import { inventoryDeps } from './seed.js';
 import { delegationStatus, activeDeputiesOf, activeDelegatorsOf, DELEGATION_MAX_DAYS } from '../../domain/delegations.js';
 import { plainPasswords } from '../../shared/password.js';
@@ -70,15 +71,27 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     return withTypes(items, (i) => { const w = warehouseIdOf(i); return (memo[w] ??= typesOfWarehouse(w)); });
   };
   const findWorkflow = (id) => workflowsNow().find((w) => w.id === id) || null;
-  /** 組織（位階、各單位職稱）：「某單位 組長以上」這類對象靠它比對 */
+  /** 組織（層級、各單位職稱）：「某單位 組長以上」這類對象靠它比對 */
   const orgNow = () => createOrg({ ranks: db.getRanks(), units: db.getUnits() });
-  /** 驗證依單位／位階指定的對象：單位、位階要存在 */
+  /** 📝 申請帳號可以選的單位＋最低層級的職稱（新帳號層級一律最低） */
+  const signupUnits = () => {
+    const ranks = db.getRanks();
+    const low = ranks[0]?.id || '';
+    return db.getUnits().filter((u) => !u.deleted && u.active !== false)
+      .map((u) => ({ id: u.id, name: u.name, titles: (u.titles || []).filter((t) => !t.rankId || t.rankId === low || !ranks.some((r) => r.id === t.rankId)).map((t) => t.title) }));
+  };
+  /** 驗證依單位／層級指定的對象：單位、層級要存在 */
   const orgIds = () => ({ unitIds: db.getUnits().filter((u) => !u.deleted).map((u) => u.id), rankIds: db.getRanks().map((r) => r.id) });
   /**
-   * 權限綁位階：系統管理員全部；其他人看位階有沒有達到門檻（domain/permissions.js），
+   * 權限綁層級：系統管理員全部；其他人看層級有沒有達到門檻（domain/permissions.js），
    * 再加上在組織圖「臨時開啟」給他、還沒到期也沒收回的權限
    */
   const nowMs = () => Date.parse(nowISO());
+  /** ↩ 剛剛的核准可以收回（只記在記憶體：重開伺服器就沒了，本來就只給按錯的人馬上反悔用） */
+  const undoLog = new Map();
+  const UNDO_MS = 10 * 60 * 1000;
+  /** ⏳ 公告最長顯示幾天（「公告期限規則」；0 = 不限制） */
+  const announceMax = () => { const v = db.getSettings().announceMaxDays; return ANNOUNCE_MAX_OPTIONS.includes(v) ? v : ANNOUNCE_DEFAULT_MAX; };
   const permsOf = (u, rp = db.getRankPermissions(), org = orgNow()) => permissionsFor(u, rp, org, db.getPermissionGrants(), nowMs());
   /** 職務代理：現在 B 代理哪些人、A 由誰代理（啟用中的帳號） */
   const delegationLookup = (now = nowMs()) => {
@@ -106,6 +119,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     const u = currentUser();
     if (!u) throw Errors.unauthorized();
     sweepTrash(); // 過了保留天數的已刪除資料：順便永久刪除（最多一分鐘一次）
+    sweepTimeouts(); // ⏰ 放太久沒人處理的步驟：照流程設定處理（最多一分鐘一次）
     if (u.mustChangePassword) throw Errors.passwordChangeRequired(); // 用暫時密碼登入：先改密碼
     return u;
   };
@@ -282,6 +296,28 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     return done;
   };
 
+  /**
+   * ⏰ 逾時：進行中的單據，有步驟設了逾時而且到期 → 照流程設定處理（engine.checkTimeouts）
+   *   平常每個請求順便檢查（最多一分鐘一次）；伺服器另外每小時叫一次
+   * @returns {number} 處理了幾張
+   */
+  let lastTimeoutSweep = 0;
+  const sweepTimeouts = ({ force = false } = {}) => {
+    const now = nowMs();
+    if (!force && Math.abs(now - lastTimeoutSweep) < 60000) return 0;
+    lastTimeoutSweep = now;
+    let n = 0;
+    const list = db.getRecords().filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status) && (r.snapshot?.stages || []).some((st) => st.tasks.some((t) => t.timeout)));
+    if (!list.length) return 0;
+    list.forEach((r) => {
+      try {
+        const res = engine().checkTimeouts(r); // 每張重新建：前一張可能改了輪流分派、流水號
+        if (res) { commit(res); n++; }
+      } catch { /* 這張先跳過（例如扣庫存失敗），下次再試 */ }
+    });
+    return n;
+  };
+
   /** 暫時密碼是否已過期 */
   const tempExpired = (u) => !!u.mustChangePassword && !!u.tempPasswordExpiresAt && Date.now() > Date.parse(u.tempPasswordExpiresAt);
   const requireAnyPermission = (...perms) => {
@@ -381,6 +417,51 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     return { record, events };
   };
 
+  /** 📒 登記表：這個人能管理／看全部／登記嗎 */
+  const registerCan = (u, reg, which) => {
+    const access = serverAccess();
+    if (access.can(u, 'register.manage')) return true;
+    const org = orgNow();
+    const m = (slots) => (slots || []).some((s) => slotMatches(s, u, null, org));
+    if (m(reg.managers)) return true;
+    if (which === 'view') return m(reg.view_by);
+    if (which === 'add') return m(reg.add_by);
+    return false;
+  };
+  const registerRights = (u, reg) => {
+    const manage = registerCan(u, reg, 'manage');
+    return { canManage: manage, canViewAll: manage || registerCan(u, reg, 'view'), canAdd: reg.active !== false && (manage || registerCan(u, reg, 'add')) };
+  };
+  /**
+   * 📎 附件掛上去之前的檢查：新加的檔案要是這個人自己上傳的（舊的＝本來就在這筆資料裡，可以留著）
+   *   順便把檔名、大小換成上傳時記下的（不信任送來的）
+   * @param {object} u @param {object} data 要存的資料（會直接改） @param {Set<string>} [keep] 原本就有的附件 id
+   */
+  const claimFiles = (u, data, keep = new Set()) => {
+    Object.values(data || {}).forEach((v) => {
+      if (!Array.isArray(v)) return;
+      v.forEach((x, i) => {
+        if (!x || !FILE_ID_RE.test(String(x.id))) return;
+        const meta = db.findFile(x.id);
+        if (!meta || (!keep.has(x.id) && meta.uploaderId !== u.id)) throw Errors.invalid(`附件「${x.name || x.id}」找不到了，請重新上傳`);
+        v[i] = { id: meta.id, name: meta.name, size: meta.size, type: meta.type };
+      });
+    });
+  };
+  /** 這個人能不能看這個附件：自己上傳的、看得到的單據裡有、看得到的登記表列裡有 */
+  const canSeeFile = (u, meta) => {
+    if (meta.uploaderId === u.id) return true;
+    const has = (data) => fileIdsIn(data).has(meta.id);
+    const access = serverAccess();
+    if (db.getRecords().some((r) => has(r.data) && access.canView(u, r))) return true;
+    const regs = db.getRegisters();
+    return db.getRegisterRows().some((row) => {
+      if (row.deleted || !has(row.data)) return false;
+      const reg = regs.find((x) => x.id === row.registerId);
+      return !!reg && (row.createdBy === u.id || registerRights(u, reg).canViewAll);
+    });
+  };
+
   /**
    * 📒 歸檔時同時登記到登記表（流程設定 → 🗄️ 歸檔）：從單據帶入一列；必填沒帶到的照樣收下，標「待補」
    * 登記表被停用或刪除了：不登記，歷程上寫一行說明
@@ -471,9 +552,30 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
    * @param {object} u 申請人 @param {object} wf 流程 @param {object} input 表單內容
    * @param {{ quotaReason?: string }} opts @param {object} [previous] 被退回的那張單
    */
-  const submitRecord = (u, wf, input, { quotaReason = '', warehouseId = '' } = {}, previous = null) => {
+  /**
+   * 🤝 幫別人填單：代誰申請（不給或是自己＝自己申請）
+   *   要有「幫別人填單」權限；對方要是在職的人，而且這個業務他可以申請
+   */
+  const onBehalfTarget = (me, wf, onBehalfOf) => {
+    const id = String(onBehalfOf || '').trim();
+    if (!id || id === me.id) return me;
+    if (!serverAccess().can(me, 'record.on_behalf')) throw Errors.forbidden('您沒有「幫別人填單」的權限');
+    const who = db.getUsers().find((x) => x.id === id && x.active && !x.deleted);
+    if (!who) throw Errors.invalid('找不到要代為申請的人（可能已停用）', { on_behalf: '請重新選擇' });
+    if (!serverAccess().canStart(who, wf.id)) throw Errors.forbidden(`${displayName(who)}不能申請這個業務（「誰可以申請」沒有他）`);
+    return who;
+  };
+  /** 📝 送出後，送單的人這個業務的草稿就不用了 */
+  const dropDraft = (userId, workflowId) => {
+    const list = db.getDrafts();
+    const next = list.filter((d) => !(d.userId === userId && d.workflowId === workflowId));
+    if (next.length !== list.length) db.saveDrafts(next);
+  };
+  /** u＝申請人（上限、主管、通知都照他）；by＝實際送出的人（幫別人填單時是自己；附件是 by 上傳的） */
+  const submitRecord = (u, wf, input, { quotaReason = '', warehouseId = '' } = {}, previous = null, by = u) => {
     const { ok, data, errors } = validateFormData(wf, input);
     if (!ok) throw Errors.invalid('表單資料有誤，請檢查標示的欄位', errors);
+    claimFiles(by, data, fileIdsIn(previous?.data));
     const { q, unit } = quotaFor(wf, u, data);
     let quota = q.applies ? q : null;
     if (q.over) {
@@ -494,27 +596,101 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     let result;
     try { result = previous
       ? engine().resubmit(previous, { workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || '') })
-      : engine().create({ id, workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || '') }); }
+      : engine().create({ id, workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || ''), filedBy: by.id !== u.id ? by : null }); }
     catch (err) {
       // 庫存不夠：看不到該倉庫的人不給數字
-      if (err.details?.stock && !stockViewer(u)(err.details.stock.warehouseId)) {
+      if (err.details?.stock && !stockViewer(by)(err.details.stock.warehouseId)) {
         const { available, ...rest } = err.details.stock;
         err.details = { ...err.details, stock: { ...rest, hidden: true } };
       }
       throw err;
     }
-    return redactResult(commit(result), u);
+    const out = redactResult(commit(result), by);
+    if (!previous) dropDraft(by.id, wf.id);
+    return out;
   };
 
   /** 單位主管異動：此單位進行中的單據改由新主管審核（「申請人的單位主管」關卡、超量審核） */
+  /**
+   * 某個人能做什麼（「🎖️ 我的職權」和人員視窗的「🧾 他能做什麼」共用）：
+   * 權限（附原因：層級／指定／臨時）、看得到／管得到的倉庫與單據、可以／不能申請的業務、單位主管、流程裡負責的步驟
+   */
+  const accessSummary = (me, { forManager = false } = {}) => {
+    const access = serverAccess();
+    const org = orgNow();
+    const units = db.getUnits().filter((x) => !x.deleted);
+    const supervisorOf = units.filter((x) => (x.supervisors || []).includes(me.id)).map((x) => ({ id: x.id, name: x.name }));
+    const warehouses = db.getWarehouses()
+      .map((w) => ({ id: w.id, name: w.name, icon: w.icon, active: w.active !== false, manage: access.canManageWarehouse(me, w), view: access.canViewWarehouse(me, w) }))
+      .filter((w) => w.view);
+    const wfs = workflowsNow().filter((w) => w.active && !w.incomplete);
+    const brief = (w) => ({ id: w.id, name: w.name, icon: w.icon });
+    const allWh = db.getWarehouses();
+    // 這個步驟會不會輪到我（依單據才知道的對象，用「可能會輪到」判斷）
+    const mine = (slot, wf) => {
+      const p = parseSlot(slot);
+      if (p.kind === UNIT_SUPERVISOR) return supervisorOf.length > 0;
+      if (p.kind === WAREHOUSE_MANAGERS) {
+        const ids = wf.inventory?.enabled ? warehouseIdsOf(wf.inventory) : [];
+        return allWh.some((x) => ids.includes(x.id) && access.canManageWarehouse(me, x));
+      }
+      if (p.kind === APPLICANT_UNIT) return !!me.unitId && (!p.rankId || atLeast(org, me, p.rankId));
+      if (['applicant', 'everyone'].includes(p.kind)) return false;
+      return slotMatches(slot, me, null, org);
+    };
+    const steps = wfs.flatMap((w) => (w.stages || []).flatMap((st) => st.tasks
+      .filter((t) => t.type !== 'NOTIFY' && t.type !== 'REGISTER' && (t.assignees || []).some((s) => mine(s, w)))
+      .map((t) => ({ workflowId: w.id, workflowName: w.name, icon: w.icon, taskId: t.id, label: t.label, type: t.type }))));
+    // 臨時開給我的（層級本來就有的不算）：權限 → 到什麼時候、誰開的、原因
+    const rpMe = db.getRankPermissions();
+    const byRank = permissionsFor(me, rpMe, org);
+    const assigned = byRank.filter((k) => permPeople(rpMe, k).length); // 👤 指定給我的（不是看層級）
+    // 🪜 層級給的：權限 → 從哪一層開始有（顯示「主管以上都有」）
+    const rankOf = Object.fromEntries(byRank.filter((k) => !assigned.includes(k) && rpMe[k]).map((k) => [k, org.rankName(rpMe[k])]));
+    const temporary = {};
+    const unitNameOf = (id) => db.getUnits().find((x) => x.id === id)?.name || '';
+    db.getPermissionGrants().filter((g) => grantAppliesTo(g, me) && grantActive(g, nowMs())).forEach((g) => {
+      (g.perms || []).filter((k) => !byRank.includes(k)).forEach((k) => {
+        const cur = temporary[k];
+        const later = !cur || (cur.until && (!g.until || Date.parse(g.until) > Date.parse(cur.until)));
+        if (later) temporary[k] = { until: g.until || '', reason: g.reason || '', grantedByName: g.grantedByName || '', ...(g.unitId ? { unitName: unitNameOf(g.unitId) } : {}) };
+      });
+    });
+    return {
+      isAdmin: me.role === 'admin',
+      permissions: permsOf(me),
+      assigned,
+      rankOf,
+      temporary,
+      canStart: wfs.filter((w) => access.canStart(me, w.id)).map(brief),
+      // 不能申請的業務＋「誰可以申請」（只給人員視窗：回答「為什麼他不能申請？」；自己的職權不列，免得透露名單）
+      ...(forManager ? { cannotStart: wfs.filter((w) => !access.canStart(me, w.id)).map((w) => ({ ...brief(w), startBy: w.start_by || [] })) } : {}),
+      viewAll: wfs.filter((w) => access.canViewAllOf(me, w.id)).map(brief),
+      warehouses,
+      supervisorOf,
+      steps,
+    };
+  };
+
+  /**
+   * 主管或上級單位異動：進行中的單改由新主管審核（「申請人的單位主管」、超量審核、「往上第 N 層主管」）
+   *   上級單位串起來的，往上找的主管也一起重算（所以看全部進行中的單，不只這個單位的）
+   */
   const syncUnitSupervisors = (unit) => {
     const users = db.getUsers();
-    const active = unit.supervisors.filter((id) => users.some((u) => u.id === id && u.active));
-    db.getRecords().filter((r) => r.unitId === unit.id && ['PENDING', 'IN_PROGRESS'].includes(r.status)).forEach((r) => {
-      r.unitSupervisors = active;
+    const units = db.getUnits().filter((x) => x.active && !x.deleted);
+    const isActiveUser = (id) => users.some((u) => u.id === id && u.active);
+    const active = unit.supervisors.filter(isActiveUser);
+    db.getRecords().filter((r) => r.unitId && ['PENDING', 'IN_PROGRESS'].includes(r.status)).forEach((r) => {
+      const chain = supervisorChain((id) => units.find((x) => x.id === id) || null, isActiveUser, r.unitId, r.applicantId);
+      const sups = r.unitId === unit.id ? active : (r.unitSupervisors || []);
+      if (JSON.stringify(chain) === JSON.stringify(r.supervisorChain || null) && JSON.stringify(sups) === JSON.stringify(r.unitSupervisors || [])) return;
+      r.unitSupervisors = sups;
+      r.supervisorChain = chain;
+      const ids = [...new Set([...sups, ...chain.flat()])];
       r.people ||= {};
-      active.forEach((id) => { r.people[id] = displayName(users.find((u) => u.id === id)); });
-      r.watchers = [...new Set([...(r.watchers || []), ...active])].filter((id) => id !== r.applicantId);
+      ids.forEach((id) => { r.people[id] = displayName(users.find((u) => u.id === id)); });
+      r.watchers = [...new Set([...(r.watchers || []), ...ids])].filter((id) => id !== r.applicantId);
       db.saveRecord(r);
     });
   };
@@ -540,6 +716,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
   return {
     /** 伺服器每小時、啟動時叫一次：過了保留天數的已刪除資料永久刪除（不是 API，畫面不會用到） */
     _sweepTrash: () => sweepTrash({ force: true }),
+    _sweepTimeouts: () => sweepTimeouts({ force: true }),
     /**
      * 正式開始：清掉假資料，只建一個系統管理員（admin），給暫時密碼（不會過期），第一次登入要改
      * 只有伺服器在「全新的資料夾、沒加 --demo」第一次啟動時呼叫（server/engine.mjs）
@@ -656,57 +833,126 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       },
 
       /**
+       * 📝 申請帳號（不用登入）：可以選的單位，以及每個單位最低層的職稱
+       *   新帳號的層級一律最低（跟基層人員一樣），所以只列最低層級的職稱
+       */
+      async signupOptions() {
+        return { units: signupUnits().map((u) => ({ id: u.id, name: u.name, titles: u.titles })) };
+      },
+      /**
+       * 📝 申請帳號（不用登入）：存成待審核，通知有「管理人員帳號」權限的人（系統管理員）
+       *   密碼本人自己設（只存雜湊），同意後就能直接登入；角色一般人員、層級最低
+       * @param {{ name, unitId, title?, ext?, account, password, note? }} input
+       */
+      async requestAccount(input = {}) {
+        const s = (v) => String(v ?? '').trim();
+        const data = { name: s(input.name), unitId: s(input.unitId), title: s(input.title), ext: s(input.ext), account: s(input.account), note: s(input.note) };
+        const password = String(input.password ?? '');
+        const errors = {};
+        if (!data.name) errors.name = '請輸入姓名';
+        else if (data.name.length > 20) errors.name = '姓名最多 20 字';
+        const unit = signupUnits().find((u) => u.id === data.unitId);
+        if (!unit) errors.unitId = '請選擇單位';
+        else if (data.title && !unit.titles.includes(data.title)) errors.title = '請從清單選職稱';
+        const extErr = validateExt(data.ext);
+        if (extErr) errors.ext = extErr;
+        const accErr = validateAccount(data.account);
+        if (accErr) errors.account = accErr;
+        const pwErr = validatePassword(password);
+        if (pwErr) errors.password = pwErr;
+        if (data.note.length > 100) errors.note = '最多 100 字';
+        const list = db.getSignups();
+        const key = data.account.toLowerCase();
+        if (!errors.account && (db.getUsers().some((u) => u.account.toLowerCase() === key) || list.some((r) => r.status === 'PENDING' && r.account.toLowerCase() === key))) errors.account = '這個帳號已經有人用了，請換一個';
+        if (Object.keys(errors).length) throw Errors.invalid(Object.values(errors)[0], errors);
+        if (list.filter((r) => r.status === 'PENDING').length >= 100) throw Errors.conflict('待審核的申請太多了，請直接聯絡系統管理員');
+        const req = { id: `sg_${uid().slice(0, 10)}`, ...data, passwordHash: passwords.hash(password), status: 'PENDING', createdAt: nowISO() };
+        db.saveSignups([req, ...list].slice(0, 300));
+        const users = db.getUsers().filter((u) => !u.deleted && u.active);
+        const rp = db.getRankPermissions();
+        const org = orgNow();
+        const handlers = users.filter((u) => permsOf(sanitize(u), rp, org).includes('user.manage'));
+        db.addNotifications(handlers.map((u) => ({
+          userId: u.id, recordId: '', link: { view: 'access' },
+          text: `【申請帳號】${data.name}（${unit.name}${data.title ? `・${data.title}` : ''}）申請帳號「${data.account}」${data.note ? `：${data.note}` : ''}。請先確認是本人，再到「👥 人員清單」同意或不同意`,
+        })));
+        return { ok: true };
+      },
+
+      /**
        * 我的職權：權限、看得到／管得到的倉庫與單據、可以申請的業務、單位主管、流程裡負責的步驟
        * （只算自己的，不會透露別人的資料）
        */
       async myAccess() {
-        const me = requireUser();
-        const access = serverAccess();
-        const org = orgNow();
-        const units = db.getUnits().filter((x) => !x.deleted);
-        const supervisorOf = units.filter((x) => (x.supervisors || []).includes(me.id)).map((x) => ({ id: x.id, name: x.name }));
-        const warehouses = db.getWarehouses()
-          .map((w) => ({ id: w.id, name: w.name, icon: w.icon, active: w.active !== false, manage: access.canManageWarehouse(me, w), view: access.canViewWarehouse(me, w) }))
-          .filter((w) => w.view);
-        const wfs = workflowsNow().filter((w) => w.active && !w.incomplete);
-        const brief = (w) => ({ id: w.id, name: w.name, icon: w.icon });
-        const allWh = db.getWarehouses();
-        // 這個步驟會不會輪到我（依單據才知道的對象，用「可能會輪到」判斷）
-        const mine = (slot, wf) => {
-          const p = parseSlot(slot);
-          if (p.kind === UNIT_SUPERVISOR) return supervisorOf.length > 0;
-          if (p.kind === WAREHOUSE_MANAGERS) {
-            const ids = wf.inventory?.enabled ? warehouseIdsOf(wf.inventory) : [];
-            return allWh.some((x) => ids.includes(x.id) && access.canManageWarehouse(me, x));
-          }
-          if (p.kind === APPLICANT_UNIT) return !!me.unitId && (!p.rankId || atLeast(org, me, p.rankId));
-          if (['applicant', 'everyone'].includes(p.kind)) return false;
-          return slotMatches(slot, me, null, org);
+        return accessSummary(requireUser());
+      },
+    },
+
+    /* ---------- signups：登入頁「申請帳號」（需 user.manage；任何一位同意就建立帳號） ---------- */
+    signups: {
+      async list() {
+        requireAnyPermission('user.manage');
+        const users = db.getUsers();
+        const units = db.getUnits();
+        return db.getSignups()
+          .map(({ passwordHash, ...r }) => ({ ...r, unitName: units.find((x) => x.id === r.unitId && !x.deleted)?.name || '', handledByName: r.handledBy ? displayName(users.find((x) => x.id === r.handledBy)) : '' }))
+          .sort((a, b) => (a.status === 'PENDING' ? 0 : 1) - (b.status === 'PENDING' ? 0 : 1) || String(b.createdAt).localeCompare(String(a.createdAt)));
+      },
+      /**
+       * 同意：建立帳號（一般人員）。審核的人可以先改姓名、單位、職稱、分機、帳號（本人打錯也能補救）
+       *   密碼一律是暫時的（跟新增人員一樣）：本人第一次登入要改成自己的，tempDays 天內沒登入就失效
+       *   password 空白＝用本人申請時設的；填了＝改用這組（本人忘了或打錯時）
+       * @param {string} id
+       * @param {{ name?, unitId?, title?, ext?, account?, password?, tempDays? }} [edits] 沒給的照申請時填的
+       */
+      async approve(id, edits = {}) {
+        const me = requireAnyPermission('user.manage');
+        const list = db.getSignups();
+        const req = list.find((r) => r.id === id);
+        if (!req) throw Errors.notFound('找不到這個申請');
+        if (req.status !== 'PENDING') throw Errors.conflict(`這個申請已經處理過了${req.handledBy ? `（${db.getUsers().find((x) => x.id === req.handledBy)?.name || ''}）` : ''}`);
+        const s = (v, d) => (v === undefined || v === null ? d : String(v).trim());
+        const data = { name: s(edits.name, req.name), unitId: s(edits.unitId, req.unitId), title: s(edits.title, req.title), ext: s(edits.ext, req.ext || ''), account: s(edits.account, req.account) };
+        const password = String(edits.password ?? '');
+        const errors = {};
+        if (!data.name) errors.name = '請輸入姓名';
+        else if (data.name.length > 20) errors.name = '姓名最多 20 字';
+        const titleErr = validateTitle(data.title);
+        if (titleErr) errors.title = titleErr;
+        const extErr = validateExt(data.ext);
+        if (extErr) errors.ext = extErr;
+        const accErr = validateAccount(data.account);
+        if (accErr) errors.account = accErr;
+        if (password) { const pwErr = validatePassword(password); if (pwErr) errors.password = pwErr; }
+        if (data.unitId && !db.getUnits().some((x) => x.id === data.unitId && !x.deleted)) errors.unitId = '找不到這個單位（可能已被刪除），請重新選';
+        if (Object.keys(errors).length) throw Errors.invalid(Object.values(errors)[0], errors);
+        const users = db.getUsers();
+        if (users.some((u) => u.account.toLowerCase() === data.account.toLowerCase())) throw Errors.conflict(`帳號「${data.account}」已經有人用了，請換一個`, { account: '已經有人用了' });
+        const u = {
+          id: `u${Date.now().toString(36)}`, ...data, password: password ? passwords.hash(password) : req.passwordHash,
+          role: 'staff', avatar: data.name.slice(0, 1), active: true,
+          // 跟新增人員一樣是暫時密碼：第一次登入要改成自己的
+          mustChangePassword: true, tempPasswordExpiresAt: new Date(Date.now() + tempDaysOf(edits.tempDays) * 86400000).toISOString(),
         };
-        const steps = wfs.flatMap((w) => (w.stages || []).flatMap((st) => st.tasks
-          .filter((t) => t.type !== 'NOTIFY' && t.type !== 'REGISTER' && (t.assignees || []).some((s) => mine(s, w)))
-          .map((t) => ({ workflowId: w.id, workflowName: w.name, icon: w.icon, taskId: t.id, label: t.label, type: t.type }))));
-        // 臨時開給我的（位階本來就有的不算）：權限 → 到什麼時候、誰開的、原因
-        const byRank = permissionsFor(me, db.getRankPermissions(), org);
-        const temporary = {};
-        const unitNameOf = (id) => db.getUnits().find((x) => x.id === id)?.name || '';
-        db.getPermissionGrants().filter((g) => grantAppliesTo(g, me) && grantActive(g, nowMs())).forEach((g) => {
-          (g.perms || []).filter((k) => !byRank.includes(k)).forEach((k) => {
-            const cur = temporary[k];
-            const later = !cur || (cur.until && (!g.until || Date.parse(g.until) > Date.parse(cur.until)));
-            if (later) temporary[k] = { until: g.until || '', reason: g.reason || '', grantedByName: g.grantedByName || '', ...(g.unitId ? { unitName: unitNameOf(g.unitId) } : {}) };
-          });
-        });
-        return {
-          isAdmin: me.role === 'admin',
-          permissions: permsOf(me),
-          temporary,
-          canStart: wfs.filter((w) => access.canStart(me, w.id)).map(brief),
-          viewAll: wfs.filter((w) => access.canViewAllOf(me, w.id)).map(brief),
-          warehouses,
-          supervisorOf,
-          steps,
-        };
+        users.push(u);
+        db.saveUsers(users);
+        Object.assign(req, { status: 'APPROVED', userId: u.id, handledBy: me.id, handledAt: nowISO() });
+        delete req.passwordHash;
+        db.saveSignups(list);
+        db.addNotifications([{ userId: u.id, recordId: '', link: { view: 'account' }, text: `🎉 歡迎！${displayName(me)} 已經同意你的帳號申請，可以開始使用了` }]);
+        return { ...sanitize(u), changed: Object.keys(data).filter((k) => data[k] !== (req[k] || '')), newPassword: !!password };
+      },
+      /** 不同意（例如不認識、資料不對） */
+      async reject(id) {
+        const me = requireAnyPermission('user.manage');
+        const list = db.getSignups();
+        const req = list.find((r) => r.id === id);
+        if (!req) throw Errors.notFound('找不到這個申請');
+        if (req.status !== 'PENDING') throw Errors.conflict('這個申請已經處理過了');
+        Object.assign(req, { status: 'REJECTED', handledBy: me.id, handledAt: nowISO() });
+        delete req.passwordHash;
+        db.saveSignups(list);
+        return { ok: true };
       },
     },
 
@@ -835,7 +1081,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if (announce?.enabled && saved.active) {
           const t = nowISO();
           db.saveAnnouncement({
-            id: `an_${uid().slice(0, 8)}`, pinned: false, expiresAt: '', active: true,
+            id: `an_${uid().slice(0, 8)}`, pinned: false, expiresAt: announceMax() > 0 ? defaultExpiry(announceMax(), nowMs()) : '', active: true,
             ...serviceAnnouncement(saved, { isNewService: !existing, message: announce.message }),
             publishAt: t, createdAt: t, authorId: me.id, authorName: displayName(me),
           });
@@ -1212,9 +1458,9 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       },
     },
 
-    /* ---------- org：位階與各單位職稱 ---------- */
+    /* ---------- org：層級與各單位職稱 ---------- */
     org: {
-      /** 所有人：位階表與各單位的職稱（只有名稱，沒有成員名單）；設定「某單位 組長以上」與顯示用 */
+      /** 所有人：層級表與各單位的職稱（只有名稱，沒有成員名單）；設定「某單位 組長以上」與顯示用 */
       async get() {
         requireUser();
         return {
@@ -1223,9 +1469,9 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         };
       },
       /**
-       * 一次儲存位階表（由低到高）與各單位的職稱（拖曳方塊畫面用；需 unit.manage）
+       * 一次儲存層級表（由低到高）與各單位的職稱（拖曳方塊畫面用；需 unit.manage）
        * @param {{ ranks: {id?, name}[], units: {id, titles: {title, rankId}[]}[], unitOrder?: string[] }} input
-       *   還在流程、倉庫設定中使用的位階不能刪；職稱的位階要在新的位階表裡。全部檢查通過才寫入。
+       *   還在流程、倉庫設定中使用的層級不能刪；職稱的層級要在新的層級表裡。全部檢查通過才寫入。
        *   titles 的順序＝方塊在格子裡由上到下的順序；unitOrder＝單位由左到右的順序（選填，各處的單位清單也照這個順序）
        */
       async save(input = {}) {
@@ -1235,7 +1481,9 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           ...(wf.stages || []).flatMap((st) => st.tasks.flatMap((t) => [...(t.assignees || []), ...(t.targets || [])]))];
         [...db.getWorkflows().flatMap(slotsIn), ...db.getWarehouses().flatMap((w) => [...w.managers, ...w.viewers])]
           .forEach((slot) => { const { rankId } = parseSlot(slot); if (rankId) used.add(rankId); });
-        Object.values(db.getRankPermissions()).forEach((id) => { if (id) used.add(id); }); // 權限門檻用到的位階
+        const rpNow = db.getRankPermissions();
+        Object.values(rpNow).forEach((id) => { if (id && typeof id === 'string') used.add(id); }); // 權限門檻用到的層級
+        Object.values(rpNow[PEOPLE_KEY] || {}).flat().forEach((slot) => { const { rankId } = parseSlot(slot); if (rankId) used.add(rankId); }); // 👤 指定人員裡的「某單位某層級以上」
         const r = validateRanks(input.ranks, { usedRankIds: [...used], newId: () => `rk_${uid().slice(0, 6)}` });
         if (!r.ok) throw Errors.invalid(r.errors[0], { list: r.errors });
         const rankIds = r.value.map((x) => x.id);
@@ -1258,9 +1506,9 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (titleErrors.length) throw Errors.invalid(`「${existing.name}」：${titleErrors[0]}`, { list: titleErrors });
           changes.push({ ...existing, titles: check.value.titles });
         }
-        // 沒被任何職稱用到、也沒被設定用到的位階才能刪：再確認一次新職稱都指向存在的位階
+        // 沒被任何職稱用到、也沒被設定用到的層級才能刪：再確認一次新職稱都指向存在的層級
         const allTitles = units.map((x) => changes.find((c) => c.id === x.id) || x).flatMap((x) => x.titles || []);
-        if (allTitles.some((t) => !rankIds.includes(t.rankId))) throw Errors.invalid('有職稱的位階已被刪除，請先把那些職稱移到其他階層');
+        if (allTitles.some((t) => !rankIds.includes(t.rankId))) throw Errors.invalid('有職稱的層級已被刪除，請先把那些職稱移到其他階層');
         db.saveRanks(r.value);
         changes.forEach((u) => db.saveUnit(u));
         if (unitOrder) db.reorderUnits(unitOrder);
@@ -1357,6 +1605,18 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         db.saveSettings(rest);
         return { pending: false };
       },
+      /** ⏳ 公告期限規則：公告最長顯示幾天（大家都讀得到：發布的人要知道能選到哪一天） */
+      async announce() {
+        requireUser();
+        return { maxDays: announceMax(), options: ANNOUNCE_MAX_OPTIONS };
+      },
+      async saveAnnounce({ maxDays } = {}) {
+        requireAnyPermission('announcement.policy');
+        const d = Number(maxDays);
+        if (!ANNOUNCE_MAX_OPTIONS.includes(d)) throw Errors.invalid(`最長天數只能選：${ANNOUNCE_MAX_OPTIONS.map((x) => x || '不限制').join('、')}`);
+        db.saveSettings({ ...db.getSettings(), announceMaxDays: d });
+        return { maxDays: d, options: ANNOUNCE_MAX_OPTIONS };
+      },
       async saveTrash({ days } = {}) {
         requireAnyPermission('trash.manage');
         const d = Number(days);
@@ -1381,7 +1641,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const list = db.getAnnouncements();
         const existing = input.id ? list.find((a) => a.id === input.id) : null;
         if (input.id && !existing) throw Errors.notFound('找不到此公告');
-        const { ok, value, errors } = validateAnnouncement(input, { workflowIds: db.getWorkflows().map((w) => w.id) });
+        const { ok, value, errors } = validateAnnouncement(input, { workflowIds: db.getWorkflows().map((w) => w.id), maxDays: announceMax(), now: nowMs() });
         if (!ok) throw Errors.invalid(errors[0], { list: errors });
         const t = nowISO();
         return db.saveAnnouncement({
@@ -1609,7 +1869,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const u = requireUser();
         const access = serverAccess();
         const canSee = stockViewer(u);
-        const page = searchRecords(db.getRecords().filter((r) => access.canView(u, r)), query);
+        const mine = query.mine === true || query.mine === '1' || query.mine === 'true'; // 🙋 只看我申請的（含我幫別人填的）
+        const page = searchRecords(db.getRecords().filter((r) => access.canView(u, r) && (!mine || r.applicantId === u.id || r.filedBy?.id === u.id)), query);
         return { ...page, items: page.items.map((r) => redactStock(r, canSee)) };
       },
       async list(query = {}) {
@@ -1625,12 +1886,27 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if (!serverAccess().canView(u, r)) throw Errors.forbidden('您沒有檢視此單據的權限');
         return redactStock(r, stockViewer(u));
       },
+      /** @param {{ quotaReason?: string, warehouseId?: string, onBehalfOf?: string }} [opts] onBehalfOf：🤝 代誰申請 */
       async create(workflowId, input, opts = {}) {
         const u = requireUser();
         const wf = findWorkflow(workflowId);
         if (!wf) throw Errors.notFound('找不到此流程');
-        if (!serverAccess().canStart(u, wf.id)) throw Errors.forbidden('您沒有申請這個業務的權限，或業務已停用（請洽系統管理員）');
-        return submitRecord(u, wf, input, opts);
+        const who = onBehalfTarget(u, wf, opts.onBehalfOf);
+        if (who === u && !serverAccess().canStart(u, wf.id)) throw Errors.forbidden('您沒有申請這個業務的權限，或業務已停用（請洽系統管理員）');
+        if (!wf.active) throw Errors.forbidden('這個業務已停用');
+        return submitRecord(who, wf, input, opts, null, u);
+      },
+      /** 🤝 幫別人填單：這個業務可以代誰申請（要有「幫別人填單」權限；不含自己） */
+      async onBehalfOptions(workflowId) {
+        const u = requireUser();
+        if (!serverAccess().can(u, 'record.on_behalf')) throw Errors.forbidden('您沒有「幫別人填單」的權限');
+        const wf = findWorkflow(workflowId);
+        if (!wf) throw Errors.notFound('找不到此流程');
+        const access = serverAccess();
+        const units = db.getUnits();
+        return db.getUsers()
+          .filter((x) => x.active && !x.deleted && x.id !== u.id && access.canStart(x, wf.id))
+          .map((x) => ({ id: x.id, name: x.name, title: x.title || '', unitId: x.unitId || '', unitName: units.find((un) => un.id === x.unitId)?.name || '' }));
       },
       /**
        * 退回補正後重新送出：申請人改好內容，同一個單號從第一關重新跑（上限、庫存重新檢查）
@@ -1650,7 +1926,78 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const u = requireUser();
         const r = db.getRecord(id);
         if (!r) throw Errors.notFound('找不到此單據');
-        return redactResult(commit(engine().act(r, u, action)), u);
+        const keep = fileIdsIn(r.data);
+        const before = JSON.parse(JSON.stringify(r));
+        const rotBefore = db.getRotations();
+        const res = engine().act(r, u, action);
+        claimFiles(u, res.record.data, keep); // 途中填的附件
+        const out = redactResult(commit(res), u);
+        // ↩ 核准按錯了可以收回：沒有扣庫存、沒有登記／歸檔、還沒結束的才可以（見 undo）
+        undoLog.delete(id);
+        const rec = res.record;
+        if (action.decision === 'approve' && !(res.stock || []).length && !Object.keys(res.sequences || {}).length
+          && !(res.events || []).some((e) => e.type === 'archive' || e.type === 'register') && ['PENDING', 'IN_PROGRESS'].includes(rec.status)) {
+          undoLog.set(id, {
+            by: u.id, at: nowMs(), updatedAt: rec.updatedAt, histLen: rec.history.length, before,
+            rotBefore: Object.fromEntries(Object.keys(res.rotations || {}).map((k) => [k, rotBefore[k] ?? null])),
+            notified: [...new Set((res.notifications || []).map((n) => n.userId))].filter((x) => x !== u.id),
+            taskId: action.taskId, label: findTask(rec, action.taskId)?.label || '',
+          });
+          out.undo = true;
+        }
+        return out;
+      },
+      /**
+       * ↩ 收回剛剛的核准（按錯了）：自己核准的、10 分鐘內、之後沒有任何人動過這張單
+       *   單據回到核准前的樣子，時間軸留一筆「收回核准」；剛剛被通知要處理的人會收到「先不用處理」
+       *   有扣庫存、登記、歸檔、或流程已經結束的核准不能收回（act 時就不會記）
+       */
+      async undo(id) {
+        const u = requireUser();
+        const r = db.getRecord(id);
+        if (!r) throw Errors.notFound('找不到此單據');
+        const x = undoLog.get(id);
+        if (!x) throw Errors.conflict('沒有可以收回的核准（只能收回自己 10 分鐘內的核准）');
+        if (x.by !== u.id) throw Errors.conflict('後面已經有人處理過了，不能收回；要更正請用「↩ 退回」');
+        if (nowMs() - x.at > UNDO_MS) { undoLog.delete(id); throw Errors.conflict('已經超過 10 分鐘，不能收回了；要更正請用「↩ 退回」'); }
+        if (r.updatedAt !== x.updatedAt || r.history.length !== x.histLen) { undoLog.delete(id); throw Errors.conflict('後面已經有人處理過了，不能收回；要更正請用「↩ 退回」'); }
+        undoLog.delete(id);
+        const time = nowISO();
+        const rec = x.before;
+        rec.updatedAt = time;
+        rec.history.push({
+          stageIndex: rec.stageIndex, taskId: x.taskId, type: 'UNDO', label: x.label, action: 'undo',
+          actorId: u.id, actorName: displayName(u), note: '按錯了，收回核准', time,
+        });
+        db.saveRecord(rec);
+        if (Object.keys(x.rotBefore).length) db.saveRotations(x.rotBefore);
+        db.addNotifications(x.notified.map((uid) => ({ userId: uid, recordId: rec.id, text: `【${rec.snapshot.name}】${rec.id}：${displayName(u)} 收回了「${x.label}」的核准，先不用處理` })));
+        return redactResult({ record: rec, events: [] }, u);
+      },
+      /**
+       * ➕ 臨時加簽／會簽：可以請誰（啟用中的人，不含申請人）；只有現在能審核這一步的人看得到
+       * @returns {Promise<{ id, name, unitName }[]>}
+       */
+      async signerOptions(id, taskId) {
+        const u = requireUser();
+        const r = db.getRecord(id);
+        if (!r) throw Errors.notFound('找不到此單據');
+        if (!serverAccess().canActTask(u, r, taskId)) throw Errors.forbidden('現在輪到你審核這一步，才能加人');
+        const units = db.getUnits();
+        return db.getUsers().filter((x) => !x.deleted && x.active && x.id !== r.applicantId && x.id !== u.id)
+          .map((x) => ({ id: x.id, name: displayName(x), unitName: units.find((un) => un.id === x.unitId && !un.deleted)?.name || '' }));
+      },
+      async addSigner(id, action = {}) {
+        const u = requireUser();
+        const r = db.getRecord(id);
+        if (!r) throw Errors.notFound('找不到此單據');
+        return redactResult(commit(engine().addSigner(r, u, action)), u);
+      },
+      async removeSigner(id, action = {}) {
+        const u = requireUser();
+        const r = db.getRecord(id);
+        if (!r) throw Errors.notFound('找不到此單據');
+        return redactResult(commit(engine().removeSigner(r, u, action)), u);
       },
       /** 提醒還沒確認的人（「確認」步驟；同一步 10 分鐘最多一次） */
       async remind(id, action = {}) {
@@ -1692,6 +2039,47 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         db.addNotifications(notify.map((x) => ({ userId: x.id, recordId: r.id, text: `【${r.snapshot.name}】${r.id} 已由申請人撤回，不用處理了${text ? `：${text}` : ''}` })));
         return redactResult({ record: r, events: [] }, u);
       },
+      /**
+       * 🚫 作廢（record.void）：還沒結束的單（待處理、進行中、退回補正）
+       *   流程停止、進行中的步驟取消；不歸檔；已申請未領的數量釋出；東西已經出庫的照算用量（庫存不會自動加回）
+       *   通知申請人（和代填的人）、現在輪到的人（和他們的職務代理人）
+       * @param {{ note: string }} opts 作廢原因（必填，申請人會看到）
+       */
+      async void(id, { note = '' } = {}) {
+        const u = requireUser();
+        const access = serverAccess();
+        if (!access.can(u, 'record.void')) throw Errors.forbidden('您沒有「作廢單據」的權限');
+        const r = db.getRecord(id);
+        if (!r) throw Errors.notFound('找不到此單據');
+        if (!access.canView(u, r)) throw Errors.forbidden('您看不到這張單據');
+        if (!['PENDING', 'IN_PROGRESS', 'RETURNED'].includes(r.status)) throw Errors.conflict('這張單已經結束了（完成、駁回、撤回或已作廢），不能作廢');
+        const text = String(note ?? '').trim();
+        if (!text) throw Errors.invalid('請寫作廢原因（申請人會看到）');
+        if (text.length > 200) throw Errors.invalid('作廢原因最多 200 字');
+        const users = db.getUsers().map(sanitize).filter((x) => x.active && x.id !== u.id);
+        const deputies = delegationLookup().deputiesOf;
+        const waiting = activeTasks(r).flatMap(({ def }) => users.filter((x) => access.isAssignee(x, r, def.id)))
+          .flatMap((x) => [x, ...deputies(x.id).filter((d) => d.id !== u.id)]);
+        const time = nowISO();
+        const name = displayName(u);
+        Object.values(r.tasks || {}).forEach((st) => { if (st.status === 'active') st.status = 'cancelled'; });
+        r.status = 'VOIDED';
+        r.voided = { byId: u.id, byName: name, time, note: text };
+        r.updatedAt = time;
+        r.people = { ...(r.people || {}), [u.id]: name };
+        r.history.push({
+          stageIndex: r.stageIndex, taskId: 'void', type: 'VOID', label: '作廢', action: 'void',
+          actorId: u.id, actorName: name, note: text, time,
+          ...(r.stockOut ? { stock: r.stockOut.in ? '已經入庫的不會自動扣回，要更正請到 📦 庫存調整' : '已經出庫的東西不會自動加回庫存，要的話請到 📦 庫存登記' } : {}),
+        });
+        db.saveRecord(r);
+        const tell = [...new Map([
+          ...users.filter((x) => x.id === r.applicantId || x.id === r.filedBy?.id).map((x) => [x.id, `【${r.snapshot.name}】${r.id}｜🚫 這張申請已由 ${name} 作廢：${text}`]),
+          ...waiting.filter((x) => x.id !== r.applicantId).map((x) => [x.id, `【${r.snapshot.name}】${r.id}｜🚫 已由 ${name} 作廢，不用處理了：${text}`]),
+        ]).entries()];
+        db.addNotifications(tell.map(([userId, t]) => ({ userId, recordId: r.id, text: t })));
+        return redactResult({ record: r, events: [{ type: 'void', recordId: r.id, label: '作廢' }] }, u);
+      },
     },
 
     /* ---------- quota：送單前即時檢查單位上限 ---------- */
@@ -1726,6 +2114,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         db.getDelegations().forEach((d) => put(d.id, `${nameOf(d.userId)} 由 ${nameOf(d.delegateId)} 代理`));
         db.getPermissionGrants().forEach((g) => put(g.id, `${g.unitId ? `整個${db.getUnits().find((x) => x.id === g.unitId)?.name || '（已刪除的單位）'}` : nameOf(g.userId)}：${[].concat(g.perms || []).map((k) => PERMISSION_DEFS.find((p) => p.key === k)?.short || k).join('、')}`));
         db.getPasswordResets().forEach((r) => put(r.id, `${(r.candidates || []).map(nameOf).filter(Boolean).join('、') || r.who || ''} 的忘記密碼申請`));
+        db.getSignups().forEach((r) => put(r.id, `${r.name || ''}（${r.account || ''}）的帳號申請`));
         return out;
       },
       async list() {
@@ -1777,11 +2166,11 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
 
     quota: {
       /** @param {{ warehouseId?: string }} [opts] 業務連好幾個倉庫時：填單時選的品項是哪個倉庫的 */
-      async check(workflowId, input = {}, { warehouseId = '' } = {}) {
+      async check(workflowId, input = {}, { warehouseId = '', onBehalfOf = '' } = {}) {
         const u = requireUser();
         const wf = findWorkflow(workflowId);
         if (!wf) throw Errors.notFound('找不到此流程');
-        const { q } = quotaFor(wf, u, input);
+        const { q } = quotaFor(wf, onBehalfTarget(u, wf, onBehalfOf), input); // 🤝 代別人申請：上限看他的單位
         const { supervisors, ...publicInfo } = q; // 不回傳主管 id
         // 庫存提示：只回傳這個（這些）品項的數量，不回傳其他人的單據
         const inv = wf.inventory;
@@ -2579,7 +2968,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         }
         const saved = db.saveUnit({ ...value, id: existing?.id ?? `unit_${uid().slice(0, 8)}` });
         // 主管異動：此單位進行中的單據改由新主管審核（「申請人的單位主管」關卡、超量審核）
-        if (existing && JSON.stringify(existing.supervisors) !== JSON.stringify(saved.supervisors)) syncUnitSupervisors(saved);
+        if (existing && (JSON.stringify(existing.supervisors) !== JSON.stringify(saved.supervisors) || (existing.parent_id || '') !== (saved.parent_id || ''))) syncUnitSupervisors(saved);
         return saved;
       },
       /**
@@ -2603,6 +2992,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           ...db.getWarehouses().filter((w) => [...w.managers, ...w.viewers].some(uses)).map((w) => `倉庫「${w.name}」`),
         ];
         if (where.length) throw Errors.conflict(`還有設定用到「${unit.name}」：${where.join('、')}，請先改掉再刪除`);
+        const children = list.filter((x) => !x.deleted && x.parent_id === id);
+        if (children.length) throw Errors.conflict(`「${unit.name}」是 ${children.map((x) => `「${x.name}」`).join('、')}的上級單位，請先改掉它們的上級單位再刪除`);
         const assetsHere = db.getAssets().filter((a) => a.unitId === id && a.status !== 'SCRAPPED').length;
         if (assetsHere) throw Errors.conflict(`「${unit.name}」還有 ${assetsHere} 件財產，請先移交給其他單位的人`);
         db.saveUnit({ ...unit, ...deletedStamp(requireUser()), active: false });
@@ -2683,6 +3074,28 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     notifications: {
       async list() { return db.getNotifications(requireUser().id); },
       async markRead(ids = null) { db.markNotificationsRead(requireUser().id, ids); },
+      /**
+       * 📣 快速通知（需 notify.quick）：直接發通知給選的對象（人、整個單位、單位的職稱、所有人…）
+       * @param {{ targets: string[], message: string, important?: boolean }} input
+       * @returns {Promise<{ count: number, names: string[] }>} names：前 30 位
+       */
+      async quick(input = {}) {
+        const me = requireAnyPermission('notify.quick');
+        const message = String(input.message ?? '').trim();
+        if (!message) throw Errors.invalid('請輸入要通知的內容', { message: '請輸入要通知的內容' });
+        if (message.length > 300) throw Errors.invalid('內容最多 300 字', { message: '內容最多 300 字' });
+        const users = db.getUsers().filter((u) => u.active && !u.deleted).map(sanitize);
+        const org = orgNow();
+        const slots = cleanSlots(Array.isArray(input.targets) ? input.targets : [], {
+          userIds: users.map((u) => u.id), unitIds: db.getUnits().filter((x) => !x.deleted).map((x) => x.id), rankIds: db.getRanks().map((r) => r.id), allowEveryone: true,
+        });
+        if (!slots.length) throw Errors.invalid('請選擇要通知誰', { targets: '請選擇要通知誰' });
+        const to = users.filter((u) => u.id !== me.id && slots.some((s) => slotMatches(s, u, null, org)));
+        if (!to.length) throw Errors.invalid('選的對象裡沒有其他人可以通知', { targets: '選的對象裡沒有其他人可以通知' });
+        const text = `📣 ${input.important ? '【重要】' : ''}${displayName(me)}：${message}`;
+        db.addNotifications(to.map((u) => ({ userId: u.id, recordId: '', text, quick: true, fromId: me.id })));
+        return { count: to.length, names: to.slice(0, 30).map(displayName) };
+      },
     },
 
     /* ---------- realtime：其他分頁 / 其他人改了資料時通知 UI ---------- */
@@ -2694,8 +3107,18 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     users: {
       async list() {
         // 設定流程時要挑選「通知人」，所以 workflow.manage 也可讀取
-        requireAnyPermission('user.manage', 'workflow.manage', 'unit.manage', 'access.manage', 'warehouse.manage', 'asset.manage', 'permission.grant', 'delegation.manage', 'register.manage');
+        requireAnyPermission('user.manage', 'workflow.manage', 'unit.manage', 'access.manage', 'warehouse.manage', 'asset.manage', 'permission.grant', 'delegation.manage', 'register.manage', 'notify.quick');
         return db.getUsers().filter((u) => !u.deleted).map(sanitize);
+      },
+      /**
+       * 🧾 這個人能做什麼（人員視窗用；跟「🎖️ 我的職權」同一份內容）
+       *   看得到成員名單、管人員或權限的人才能看（管理人員帳號、單位、資料權限、臨時開權限、職務代理）
+       */
+      async access(userId) {
+        requireAnyPermission('user.manage', 'unit.manage', 'access.manage', 'permission.grant', 'delegation.manage');
+        const u = db.getUsers().find((x) => x.id === userId && !x.deleted);
+        if (!u) throw Errors.notFound('找不到這個人（可能已被刪除）');
+        return accessSummary(sanitize(u), { forManager: true });
       },
       /**
        * 改人員的顯示順序（組織圖上拖曳；同一個職稱方塊裡由上到下＝這個順序，人員清單也照這個順序）
@@ -2993,24 +3416,50 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       },
     },
 
-    /* ---------- permissions：權限綁位階（每個權限從哪個位階以上開始有） ---------- */
+    /* ---------- permissions：權限綁層級（每個權限從哪一層以上開始有） ---------- */
     permissions: {
       async get() {
         requireAnyPermission('user.manage', 'access.manage', 'unit.manage');
         return db.getRankPermissions();
       },
-      /** map：{ 權限: 位階 id }（'' = 只有系統管理員）；需 user.manage */
+      /**
+       * map：{ 權限: 層級 id }（'' = 還沒設定，只有系統管理員）＋ map['@people']：{ 權限: 對象清單 }（👤 指定人員）；需 user.manage
+       *   兩種只能選一種：有指定人員的權限，層級一律清成 ''
+       *   新指定到的人（直接選人的）收到通知
+       */
       async save(map = {}) {
-        requireAnyPermission('user.manage');
+        const me = requireAnyPermission('user.manage');
         const rankIds = db.getRanks().map((r) => r.id);
-        const bad = Object.values(map).filter((v) => v && !rankIds.includes(v));
-        if (bad.length) throw Errors.invalid('有權限指定的位階不存在，請重新選擇');
-        db.saveRankPermissions(map);
-        return db.getRankPermissions();
+        const bad = Object.entries(map).filter(([k, v]) => k !== PEOPLE_KEY && v && !rankIds.includes(v));
+        if (bad.length) throw Errors.invalid('有權限指定的層級不存在，請重新選擇');
+        const raw = map[PEOPLE_KEY] && typeof map[PEOPLE_KEY] === 'object' ? map[PEOPLE_KEY] : {};
+        const users = db.getUsers().filter((u) => !u.deleted);
+        const opts = { userIds: users.map((u) => u.id), unitIds: db.getUnits().filter((x) => !x.deleted).map((x) => x.id), rankIds, allowEveryone: true };
+        const people = {};
+        for (const [k, list] of Object.entries(raw)) {
+          if (!PERMISSION_KEYS.includes(k) || !Array.isArray(list) || !list.length) continue;
+          const clean = cleanSlots(list, opts);
+          const label = PERMISSION_DEFS.find((p) => p.key === k)?.short || k;
+          if (!clean.length) throw Errors.invalid(`「${label}」指定的人都不在了，請重新選`);
+          people[k] = clean;
+        }
+        const before = db.getRankPermissions();
+        db.saveRankPermissions({ ...map, [PEOPLE_KEY]: people });
+        const after = db.getRankPermissions();
+        // 新指定的人（直接選人的）：通知他可以用了
+        const notes = [];
+        Object.entries(after[PEOPLE_KEY] || {}).forEach(([k, list]) => {
+          const old = new Set(permPeople(before, k));
+          const label = PERMISSION_DEFS.find((p) => p.key === k)?.short || k;
+          list.filter((s) => !old.has(s) && String(s).startsWith('user:')).map((s) => s.slice(5)).filter((id) => id !== me.id)
+            .forEach((userId) => notes.push({ userId, recordId: '', link: { view: 'account' }, text: `【權限】${displayName(me)} 指定你可以使用「${label}」` }));
+        });
+        if (notes.length) db.addNotifications(notes);
+        return after;
       },
     },
 
-    /* ---------- grants：另外開給某個人、或整個單位的權限（位階原本沒有的；可以設定開多久、隨時收回） ---------- */
+    /* ---------- grants：另外開給某個人、或整個單位的權限（層級原本沒有的；可以設定開多久、隨時收回） ---------- */
     grants: (() => {
       const userName = (id) => { const x = db.getUsers().find((y) => y.id === id); return x ? displayName(x) : ''; };
       const unitName = (id) => db.getUnits().find((x) => x.id === id)?.name || '（已刪除的單位）';
@@ -3038,17 +3487,20 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
             .sort((a, b) => (order[a.status] - order[b.status]) || String(b.grantedAt).localeCompare(String(a.grantedAt)));
         },
         /**
-         * 某個人的權限：位階給的＋臨時開啟的紀錄（人員設定視窗用）
+         * 某個人的權限：層級給的＋臨時開啟的紀錄（人員設定視窗用）
          * @returns {Promise<{ user: {id, name, role, active}, byRank: string[], grants: object[] }>}
          */
         async forUser(userId) {
           requireAnyPermission('permission.grant', 'user.manage', 'unit.manage', 'access.manage');
           const u = db.getUsers().find((x) => x.id === userId && !x.deleted);
           if (!u) throw Errors.notFound('找不到這個人（可能已被刪除）');
-          const byRank = permissionsFor(sanitize(u), db.getRankPermissions(), orgNow());
+          const rp = db.getRankPermissions();
+          const all = permissionsFor(sanitize(u), rp, orgNow());
+          const byPeople = all.filter((k) => permPeople(rp, k).length); // 👤 指定給他的
           return {
             user: { id: u.id, name: u.name, role: u.role, active: u.active },
-            byRank,
+            byRank: all.filter((k) => !byPeople.includes(k)),
+            byPeople,
             grants: await self.list({ userId }),
           };
         },
@@ -3130,6 +3582,56 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     })(),
 
     /* ---------- delegations：職務代理人（請假時，輪到他審核、處理的單由誰代理） ---------- */
+    /* ---------- 📝 申請單草稿：填到一半自動存（一個人每個業務一張；送出後自動刪） ---------- */
+    drafts: (() => {
+      const MAX_PER_USER = 50;
+      const MAX_BYTES = 200000;
+      const mine = (me) => db.getDrafts().filter((d) => d.userId === me.id);
+      const view = (d) => {
+        const wf = findWorkflow(d.workflowId);
+        const who = d.onBehalfOf ? db.getUsers().find((x) => x.id === d.onBehalfOf) : null;
+        return { ...d, workflowName: wf?.name || '（業務已刪除）', icon: wf?.icon || '📝', canStart: !!wf && wf.active !== false, onBehalfName: who ? displayName(who) : '' };
+      };
+      return {
+        /** 我的草稿（新的在前面） */
+        async list() {
+          const me = requireUser();
+          return mine(me).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map(view);
+        },
+        /**
+         * 存草稿（同一個業務蓋掉舊的）
+         * @param {string} workflowId @param {{ data: object, onBehalfOf?: string }} input data 只留這個業務有的欄位
+         */
+        async save(workflowId, input = {}) {
+          const me = requireUser();
+          const wf = findWorkflow(workflowId);
+          if (!wf) throw Errors.notFound('找不到此流程');
+          const raw = input.data && typeof input.data === 'object' ? input.data : {};
+          const keys = new Set((wf.fields || []).map((f) => f.key));
+          const data = Object.fromEntries(Object.entries(raw).filter(([k]) => keys.has(k)));
+          if (JSON.stringify(data).length > MAX_BYTES) throw Errors.invalid('草稿太大了，存不下');
+          const onBehalfOf = String(input.onBehalfOf || '').trim();
+          if (onBehalfOf && onBehalfOf !== me.id && !serverAccess().can(me, 'record.on_behalf')) throw Errors.forbidden('您沒有「幫別人填單」的權限');
+          const t = nowISO();
+          const list = db.getDrafts();
+          const i = list.findIndex((d) => d.userId === me.id && d.workflowId === wf.id);
+          const d = { id: i >= 0 ? list[i].id : `dr_${me.id}_${wf.id}`, userId: me.id, workflowId: wf.id, data, onBehalfOf: onBehalfOf && onBehalfOf !== me.id ? onBehalfOf : '', createdAt: i >= 0 ? list[i].createdAt : t, updatedAt: t };
+          if (i >= 0) list[i] = d;
+          else {
+            if (mine(me).length >= MAX_PER_USER) throw Errors.conflict(`草稿最多 ${MAX_PER_USER} 張，先刪掉一些不要的`);
+            list.push(d);
+          }
+          db.saveDrafts(list);
+          return view(d);
+        },
+        /** 刪掉草稿（不填了） */
+        async remove(workflowId) {
+          const me = requireUser();
+          dropDraft(me.id, String(workflowId || ''));
+        },
+      };
+    })(),
+
     delegations: (() => {
       const DAY = 86400000;
       const userById = (id) => db.getUsers().find((y) => y.id === id) || null;
@@ -3275,9 +3777,11 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (!archiveTarget) throw Errors.invalid('歸檔目標不存在或已停用');
         }
         const seqs = db.getSequences();
+        const keep = fileIdsIn(rec.data);
         const { record, sequences } = amendRecord(rec, {
           data, archiveTarget, reason, user: me, lastSeq: (key) => seqs[key] ?? 0,
         });
+        claimFiles(me, record.data, keep);
         db.saveRecord(record);
         db.saveSequences(sequences);
         return record;
@@ -3316,23 +3820,58 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
 
     /* ---------- system ---------- */
     /* ---------- registers：📒 登記表（見 domain/registers.js） ---------- */
+    /* ---------- 📎 附件 ---------- */
+    files: {
+      /**
+       * （後端）伺服器收到檔案、存好之後登記：誰上傳、檔名、大小（檔案本身在 server/data/files/<id>）
+       * @param {{ id: string, name: string, size: number, type: string }} meta
+       */
+      async register(meta = {}) {
+        const u = requireUser();
+        if (!SERVER) throw Errors.invalid('只有伺服器可以登記檔案');
+        const id = String(meta.id || '');
+        if (!FILE_ID_RE.test(id) || db.findFile(id)) throw Errors.invalid('檔案代碼無效');
+        const size = Number(meta.size) || 0;
+        if (size <= 0 || size > FILE_LIMITS.bytes) throw Errors.invalid(`檔案太大了（每個最多 ${sizeText(FILE_LIMITS.bytes)}）`);
+        const out = { id, name: safeName(meta.name), size, type: String(meta.type || 'application/octet-stream').slice(0, 100), uploaderId: u.id, uploaderName: displayName(u), createdAt: nowISO() };
+        db.saveFile(out);
+        return { id: out.id, name: out.name, size: out.size, type: out.type };
+      },
+      /** （瀏覽器試用版）檔案內容直接存在瀏覽器裡：只收小檔案 */
+      async upload(file = {}) {
+        const u = requireUser();
+        let { name = '', type = '', size = 0, dataUrl = '' } = file;
+        if (typeof Blob !== 'undefined' && file instanceof Blob) { // 畫面上選的檔案：讀成 data: 網址
+          if (file.size > FILE_LIMITS.browserBytes) throw Errors.invalid(`瀏覽器試用版每個檔案最多 ${sizeText(FILE_LIMITS.browserBytes)}（正式版（後端）最多 ${sizeText(FILE_LIMITS.bytes)}）`);
+          dataUrl = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => bad(Errors.invalid('檔案讀不出來，請再試一次')); r.readAsDataURL(file); });
+          ({ name, type, size } = file);
+        }
+        if (SERVER) throw Errors.invalid('請用 /api/files 上傳');
+        const n = Number(size) || 0;
+        if (!String(dataUrl).startsWith('data:') || n <= 0) throw Errors.invalid('檔案讀不出來，請再試一次');
+        if (n > FILE_LIMITS.browserBytes) throw Errors.invalid(`瀏覽器試用版每個檔案最多 ${sizeText(FILE_LIMITS.browserBytes)}（正式版（後端）最多 ${sizeText(FILE_LIMITS.bytes)}）`);
+        const id = `fl_${uid()}${uid()}`.slice(0, 27).toLowerCase().replace(/[^a-z0-9_]/g, '0');
+        const out = { id, name: safeName(name), size: n, type: String(type || 'application/octet-stream').slice(0, 100), uploaderId: u.id, uploaderName: displayName(u), createdAt: nowISO(), data: String(dataUrl) };
+        db.saveFile(out);
+        return { id, name: out.name, size: out.size, type: out.type };
+      },
+      /** 下載／顯示用的網址（試用版：檔案在瀏覽器裡） */
+      src: (id) => db.findFile(String(id))?.data || '',
+      thumbs: true,
+      /** 能不能下載：上傳的人、看得到那張單據或那一列登記的人 */
+      async access(id) {
+        const u = requireUser();
+        const meta = FILE_ID_RE.test(String(id)) ? db.findFile(String(id)) : null;
+        if (!meta) throw Errors.notFound('找不到這個附件');
+        if (!canSeeFile(u, meta)) throw Errors.forbidden('您沒有查看這個附件的權限');
+        return { id: meta.id, name: meta.name, size: meta.size, type: meta.type, ...(SERVER ? {} : { data: meta.data || '' }) };
+      },
+    },
+
     registers: (() => {
       /** 這個流程會登記到這個登記表嗎（歸檔時，或流程中途的 📒 紀錄歸檔步驟） */
       const usesRegister = (w, id) => w.archive?.register_id === id || (w.stages || []).some((st) => st.tasks.some((t) => t.type === 'REGISTER' && t.register_id === id));
-      const can = (u, reg, which) => {
-        const access = serverAccess();
-        if (access.can(u, 'register.manage')) return true;
-        const org = orgNow();
-        const m = (slots) => (slots || []).some((s) => slotMatches(s, u, null, org));
-        if (m(reg.managers)) return true;
-        if (which === 'view') return m(reg.view_by);
-        if (which === 'add') return m(reg.add_by);
-        return false;
-      };
-      const rights = (u, reg) => {
-        const manage = can(u, reg, 'manage');
-        return { canManage: manage, canViewAll: manage || can(u, reg, 'view'), canAdd: reg.active !== false && (manage || can(u, reg, 'add')) };
-      };
+      const rights = registerRights;
       const find = (id) => {
         const reg = db.getRegisters().find((r) => r.id === id);
         if (!reg) throw Errors.notFound('找不到這個登記表（可能被刪掉了）');
@@ -3385,7 +3924,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           const rows = rowsOf(reg, u, r).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
           return {
             register: { ...brief(reg, u, r), ...(r.canManage ? { add_by: reg.add_by || [], view_by: reg.view_by || [], managers: reg.managers || [] } : {}) },
-            rows: rows.map((x) => ({ ...x, mine: x.createdBy === u.id, missing: rowMissing(reg, x) })),
+            rows: rowsWithCalcs(reg, rows).map((x) => ({ ...x, mine: x.createdBy === u.id, missing: rowMissing(reg, x) })), // 🧮 照現在的公式算
             usedBy: r.canManage ? db.getWorkflows().filter((w) => usesRegister(w, reg.id)).map((w) => ({ id: w.id, name: w.name, icon: w.icon })) : [],
           };
         },
@@ -3441,6 +3980,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (!rights(u, reg).canAdd) throw Errors.forbidden(reg.active === false ? '這個登記表已停用' : '您沒有在這個登記表登記的權限');
           const { ok, value, errors } = validateRow(reg, data);
           if (!ok) throw Errors.invalid(`請檢查：${reg.fields.filter((f) => errors[f.key]).map((f) => `${f.label}（${errors[f.key]}）`).join('、')}`, { fields: errors });
+          claimFiles(u, value);
           const row = { id: `rr_${uid()}`, registerId: reg.id, data: value, createdBy: u.id, createdByName: displayName(u), createdAt: nowISO() };
           db.saveRegisterRow(row);
           return { ...row, mine: true, missing: [] };
@@ -3464,6 +4004,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           rows.forEach((data) => {
             const { ok, value } = validateRow(reg, data && typeof data === 'object' ? data : {});
             if (!ok) { bad++; return; }
+            reg.fields.filter((f) => f.type === 'file').forEach((f) => { delete value[f.key]; }); // 匯入不能帶附件
             const sig = rowSignature(reg, value);
             if (seen.has(sig)) { dup++; return; }
             seen.add(sig);
@@ -3494,6 +4035,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (row.deleted) throw Errors.notFound('這一列已經刪除了');
           const { ok, value, errors } = validateRow(reg, data);
           if (!ok) throw Errors.invalid(`請檢查：${reg.fields.filter((f) => errors[f.key]).map((f) => `${f.label}（${errors[f.key]}）`).join('、')}`, { fields: errors });
+          claimFiles(u, value, fileIdsIn(row.data));
           const next = { ...row, data: value, updatedAt: nowISO(), updatedBy: u.id, updatedByName: displayName(u) };
           db.saveRegisterRow(next);
           return { ...next, mine: next.createdBy === u.id, missing: [] };

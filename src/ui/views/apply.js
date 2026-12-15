@@ -1,11 +1,10 @@
 /** 📝 申請頁（前台）：申請業務目錄 + 我的申請 */
 import { esc, jsArg } from '../../shared/html.js';
-import { fmtDate } from '../../shared/time.js';
+import { fmtDate, fmtTime } from '../../shared/time.js';
 import { STEP_TYPES, isActive } from '../../domain/constants.js';
 import { allTasks } from '../../domain/workflows.js';
 import { isNew } from '../../domain/announcements.js';
 import { categoryOf } from '../../core/announcements.js';
-import { recordCard } from './records.js';
 import { taskSummary, flowPreview } from './workflow-editor.js';
 import { usesUnitSupervisor, unitApproverHtml } from './form.js';
 
@@ -32,6 +31,7 @@ function serviceCard(wf) {
           <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-xl font-extrabold">${esc(wf.name)}</h3>
             ${isNew(wf.createdAt) ? '<span class="rounded-md bg-red-600 px-2 py-0.5 text-sm font-bold text-white">NEW</span>' : ''}
+            ${wf.onlyBehalf ? '<span class="rounded-md bg-violet-100 px-2 py-0.5 text-sm font-semibold text-violet-900" title="你自己不能申請這個業務，但可以幫別人填">🤝 只能代別人申請</span>' : ''}
           </div>
           <span class="inline-block mt-0.5 rounded-md bg-slate-100 px-2 py-0.5 text-sm text-slate-700">${esc(categoryOf(wf))}</span>
         </div>
@@ -87,23 +87,54 @@ export function serviceList(services, filters, registers = []) {
   return `<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">${list.map(serviceCard).join('')}${regs.map(registerCard).join('')}</div>`;
 }
 
-const MINE_TABS = { active: '進行中', done: '已結案', rejected: '被駁回／撤回', all: '全部' };
-
-function mineFilter(records, userId, tab) {
-  const mine = records.filter((r) => r.applicantId === userId);
-  if (tab === 'active') return mine.filter((r) => isActive(r) || r.status === 'RETURNED'); // 退回補正：等自己修改，也算進行中
-  if (tab === 'done') return mine.filter((r) => r.status === 'COMPLETED');
-  if (tab === 'rejected') return mine.filter((r) => ['REJECTED', 'WITHDRAWN'].includes(r.status));
-  return mine;
+/** 我的申請（含我幫別人填的）：進行中（含退回補正）、已結案 */
+function mineCounts(records, userId) {
+  const mine = records.filter((r) => r.applicantId === userId || r.filedBy?.id === userId);
+  return { active: mine.filter((r) => isActive(r) || r.status === 'RETURNED').length, done: mine.filter((r) => !isActive(r) && r.status !== 'RETURNED').length };
 }
 
-export function applyView({ services, registers = [], filters, records, ctx }) {
+/** 草稿填了什麼（前幾個有填的欄位） */
+function draftSummary(d, wf) {
+  if (!wf) return '';
+  const text = (f, v) => {
+    if (v === null || v === undefined || v === '' || v === false) return '';
+    if (Array.isArray(v)) return f.type === 'file' ? `📎 ${v.length} 個附件` : v.length ? `${v.length} 樣` : '';
+    if (typeof v === 'object') return '';
+    return f.type === 'check' ? (v ? f.label : '') : String(v);
+  };
+  return wf.fields.map((f) => text(f, d.data?.[f.key])).filter(Boolean).slice(0, 3).join('・');
+}
+
+/** 📝 草稿：填到一半自動存的（每個業務一張） */
+function draftsHtml(drafts, workflows) {
+  if (!drafts.length) return '';
+  return `
+    <div class="mb-4 rounded-2xl border-2 border-sky-300 bg-sky-50 p-3" aria-labelledby="h-drafts">
+      <h3 id="h-drafts" class="text-lg font-extrabold mb-2">📝 草稿（${drafts.length}）<span class="text-sm font-normal text-slate-600">填到一半自動存的，送出後就不見</span></h3>
+      <ul class="grid gap-2 md:grid-cols-2">
+        ${drafts.map((d) => {
+          const wf = workflows.find((w) => w.id === d.workflowId);
+          const sum = draftSummary(d, wf);
+          return `<li class="flex flex-wrap items-center gap-2 rounded-xl border-2 border-slate-200 bg-white p-3">
+            <span class="text-3xl" aria-hidden="true">${esc(d.icon)}</span>
+            <div class="flex-1 min-w-[10rem]">
+              <p class="font-bold">${esc(d.workflowName)}${d.onBehalfName ? `<span class="ml-1 rounded-md bg-violet-100 px-1.5 text-sm font-semibold text-violet-900">🤝 代 ${esc(d.onBehalfName)}</span>` : ''}</p>
+              <p class="text-sm text-slate-600">${sum ? `${esc(sum)}・` : ''}${esc(fmtTime(d.updatedAt))} 存的</p>
+            </div>
+            <button type="button" onclick="App.openDraft(${jsArg(d.workflowId)})" ${d.canStart ? '' : 'disabled'} class="${BTN} border-blue-700 bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50">✏️ 繼續填</button>
+            <button type="button" onclick="App.deleteDraft(${jsArg(d.workflowId)})" aria-label="刪掉「${esc(d.workflowName)}」的草稿" class="${BTN} border-slate-300 bg-white hover:bg-red-50 text-red-700">🗑</button>
+          </li>`;
+        }).join('')}
+      </ul>
+    </div>`;
+}
+
+export function applyView({ services, registers = [], drafts = [], workflows = [], filters, records, ctx }) {
   const categories = [...new Set(services.map(categoryOf))].sort();
   if (registers.length) categories.push(REG_CATEGORY);
   const chip = (value, label) => `<button onclick="App.setApplyCategory(${jsArg(value)})" aria-pressed="${filters.category === value}"
     class="${BTN} ${filters.category === value ? 'border-blue-700 bg-blue-700 text-white' : 'border-slate-300 bg-white hover:bg-slate-100'}">${esc(label)}</button>`;
-  const mine = mineFilter(records, ctx.user.id, filters.mine);
-  const counts = Object.fromEntries(Object.keys(MINE_TABS).map((k) => [k, mineFilter(records, ctx.user.id, k).length]));
+  const counts = mineCounts(records, ctx.user.id);
   return `
     <h2 class="text-xl font-extrabold mb-1">📝 申請業務</h2>
     <p class="text-slate-700 mb-3">選擇要申請的業務，填好表單送出即可，進度會即時通知您。新上線的業務會標示 <span class="rounded-md bg-red-600 px-1.5 text-sm font-bold text-white">NEW</span>。</p>
@@ -116,15 +147,13 @@ export function applyView({ services, registers = [], filters, records, ctx }) {
     <div id="apply-services">${serviceList(services, filters, registers)}</div>
 
     <section class="mt-8" aria-labelledby="h-mine-apply">
-      <h2 id="h-mine-apply" class="text-xl font-extrabold mb-3">🗂️ 我的申請</h2>
-      <div class="flex flex-wrap gap-2 mb-3" role="tablist">
-        ${Object.entries(MINE_TABS).map(([k, label]) => `<button role="tab" aria-selected="${filters.mine === k}" onclick="App.setApplyMine('${k}')"
-          class="${BTN} ${filters.mine === k ? 'border-slate-800 bg-slate-800 text-white' : 'border-slate-300 bg-white hover:bg-slate-100'}">${label}（${counts[k]}）</button>`).join('')}
-      </div>
-      ${mine.length
-        ? `<div class="grid gap-3 md:grid-cols-2">${mine.slice(0, 20).map((r) => recordCard(r, ctx, true)).join('')}</div>
-           ${mine.length > 20 ? `<button onclick="App.goHistory({ person: ${jsArg(ctx.user.name)} })" class="mt-3 min-h-[44px] underline font-semibold text-blue-800">還有 ${mine.length - 20} 張，到歷史紀錄查看 →</button>` : ''}`
-        : `<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-6 text-center text-slate-600">沒有${MINE_TABS[filters.mine]}的申請</p>`}
+      <h2 id="h-mine-apply" class="sr-only">我的申請</h2>
+      ${draftsHtml(drafts, workflows)}
+      <button type="button" onclick="App.goHistory({ mine: '1' })" class="w-full text-left min-h-[56px] rounded-2xl border-2 border-slate-300 bg-white px-4 py-2 flex flex-wrap items-center gap-x-3 hover:border-blue-600">
+        <span class="font-extrabold text-lg">🗂️ 我的申請</span>
+        <span class="text-slate-700">進行中 <b>${counts.active}</b> 張・已結束 <b>${counts.done}</b> 張</span>
+        <span class="ml-auto font-semibold text-blue-800">到紀錄看 →</span>
+      </button>
     </section>`;
 }
 

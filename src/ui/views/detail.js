@@ -1,4 +1,6 @@
 /** 畫面 4：單據詳情與進度時間軸（階段 → 同時進行的步驟 → 多位審核人） */
+import { describeWhen, allStageTasks, describeTimeout, timeoutPlan, timeoutDone } from '../../domain/conditions.js';
+import { filesView } from './attachments-ui.js';
 import { esc } from '../../shared/html.js';
 import { deductTaskOf, stockOutText } from '../../domain/workflows.js';
 import { fmtTime, fmtDate } from '../../shared/time.js';
@@ -18,6 +20,7 @@ const TASK_ICON = {
   active:    '<span class="relative w-7 h-7 shrink-0" aria-label="進行中"><span class="absolute inset-0 rounded-full bg-amber-400 opacity-75 animate-ping"></span><span class="relative w-7 h-7 rounded-full bg-amber-500 text-white flex items-center justify-center">⏳</span></span>',
   waiting:   '<span class="w-7 h-7 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center shrink-0" aria-label="尚未開始">○</span>',
   returned:  '<span class="w-7 h-7 rounded-full bg-orange-500 text-white font-bold flex items-center justify-center shrink-0" aria-label="退回補正">↩</span>',
+  skipped:   '<span class="w-7 h-7 rounded-full bg-slate-200 text-slate-500 font-bold flex items-center justify-center shrink-0" aria-label="條件不符略過">➖</span>',
 };
 
 /**
@@ -31,7 +34,8 @@ export function historyRounds(rec) {
 }
 const VERB = {
   submit: '送出申請', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報有問題', remind: '提醒確認',
-  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回',
+  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回', void: '作廢', undo: '收回核准', skip: '條件不符略過', timeout: '逾時',
+  addsign: '臨時加人', unsign: '取消加簽／會簽',
 };
 
 const metaLine = (h) => `${esc(fmtTime(h.time))}・${esc(h.actorName)}`;
@@ -44,20 +48,29 @@ const noteBox = (note, tone = 'slate') => (note
  * @param {object} [ctx] { user, access }：扣庫存的提醒只給能處理這一步的人
  */
 /** 這一步填了什麼（途中才填的欄位） */
-const filledBox = (h) => (h?.filled?.length
-  ? `<dl class="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-sm grid grid-cols-[auto_1fr] gap-x-2">${h.filled.map((x) => `<dt class="text-slate-600">${esc(x.label)}</dt><dd class="font-semibold break-words">${esc(x.text)}</dd>`).join('')}</dl>` : '');
+const filledBox = (h) => `${h?.filled?.length
+  ? `<dl class="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-sm grid grid-cols-[auto_1fr] gap-x-2">${h.filled.map((x) => `<dt class="text-slate-600">${esc(x.label)}</dt><dd class="font-semibold break-words">${esc(x.text)}</dd>`).join('')}</dl>` : ''}${
+  h?.deadlines?.length ? `<p class="mt-1 text-sm font-semibold text-orange-900">⏰ 定了期限：${h.deadlines.map((x) => `「${esc(x.label)}」${esc(x.text)}`).join('、')}</p>` : ''}`;
 
 function taskHtml(rec, def, ctx = null) {
   const st = rec.tasks?.[def.id];
   const status = st?.status || 'waiting';
   const names = namesOnRecord(rec);
-  const entries = historyRounds(rec).current.filter((h) => h.taskId === def.id);
-  const ret = entries.find((h) => h.action === 'return'); // 這一步退回申請人補正
+  // ↩ 退回到前面某一步：那一步（和後面的）重來，只看重來之後的紀錄；之前的收在「🔁 退回重新處理」
+  const round = historyRounds(rec).current;
+  const cut = round.reduce((k, h, i) => (h.reset?.includes(def.id) ? i : k), -1);
+  const entries = round.filter((h, i) => i > cut && h.taskId === def.id);
+  const redo = cut >= 0 && round[cut].to?.taskId === def.id ? round[cut] : null; // 被退回來重新處理的那一步
+  const ret = entries.find((h) => h.action === 'return' && !h.to); // 這一步退回申請人補正
   const t = STEP_TYPES[def.type];
   const modeLabel = modesOf(def.type)[def.mode]?.label || '';
   let body = '';
+  const skip = st?.skipped ? entries.find((h) => h.action === 'skip') || { note: '條件不符合，略過這一步' } : null;
+  const unitName = (id) => rec.unitId === id ? rec.unitName || id : id;
 
-  if (def.type === 'REGISTER') {
+  if (skip) {
+    body = `<p class="text-slate-600">${esc(skip.note)}</p>`; // 🔀 條件不符合：自動略過
+  } else if (def.type === 'REGISTER') {
     const reg = entries.find((h) => h.action === 'register');
     body = reg ? `<p class="text-slate-700">${esc(fmtTime(reg.time))}・${esc(reg.note)}</p>` : '<p class="text-slate-500">走到這一步時自動登記到登記表</p>';
   } else if (def.type === 'NOTIFY') {
@@ -68,27 +81,28 @@ function taskHtml(rec, def, ctx = null) {
   } else if (def.type === 'APPROVE' && def.mode === 'sequential') {
     // 依序審核：列出每一位
     const slots = st?.slots?.length ? st.slots : def.assignees;
+    const baseApprovals = (st?.approvals || []).filter((a) => !a.extra); // 臨時加簽／會簽的另外列
     body = `<ol class="mt-1 space-y-1">${slots.map((slot, i) => {
-      const a = st?.approvals?.[i];
-      const rej = status === 'rejected' && i === st.pointer ? entries.find((h) => h.action === 'reject') : null;
+      const a = baseApprovals[i];
+      const rej = (status === 'rejected' || st?.result === 'rejected') && i === st.pointer ? entries.find((h) => h.action === 'reject') : null;
       let line;
       if (a) line = `<span class="text-green-800 font-semibold">✓ ${esc(a.name)}</span><span class="text-slate-600">・${esc(fmtTime(a.time))}</span>${noteBox(a.note)}`;
-      else if (rej) line = `<span class="text-red-800 font-semibold">✕ ${esc(rej.actorName)} 駁回</span><span class="text-slate-600">・${esc(fmtTime(rej.time))}</span>${noteBox(rej.note, 'red')}`;
-      else if (status === 'active' && i === st.pointer) line = `<span class="font-semibold text-amber-800 animate-pulse">⏳ ${esc(slotLabel(slot, names, rec))} 審核中…</span>`;
+      else if (rej) line = `<span class="text-red-800 font-semibold">✕ ${esc(rej.actorName)} ${esc(def.reject_text || '駁回')}</span><span class="text-slate-600">・${esc(fmtTime(rej.time))}</span>${noteBox(rej.note, 'red')}`;
+      else if (status === 'active' && i === st.pointer && !st.baseDone) line = `<span class="font-semibold text-amber-800 animate-pulse">⏳ ${esc(st.override?.length ? `${st.override.map((id) => names[id] || id).join('、')}（⏰ 逾時轉給）` : slotLabel(slot, names, rec))} 審核中…</span>`;
       else line = `<span class="text-slate-500">${esc(slotLabel(slot, names, rec))}</span>`;
       return `<li class="flex gap-2"><span class="w-6 text-slate-500 shrink-0">${i + 1}.</span><div class="flex-1 min-w-0">${line}</div></li>`;
     }).join('')}</ol>${stockBox(entries.find((h) => h.stock || h.stockFail))}`;
   } else {
     // 任一人 / 輪流分派 / 處理 / 確認
     const assign = entries.find((h) => h.action === 'assign');
-    const doneEntry = entries.find((h) => ['approve', 'execute', 'confirm'].includes(h.action));
+    const doneEntry = entries.find((h) => ['approve', 'execute', 'confirm'].includes(h.action) && !h.sign); // 臨時加簽／會簽的另外列
     const rej = entries.find((h) => h.action === 'reject');
     if (doneEntry) {
       const verb = doneEntry.action === 'confirm' ? `確認${doneEntry.resolved ? '沒問題了' : ''}` : '';
       body = `<p class="text-slate-700">✓ ${metaLine(doneEntry)}${verb ? ` ${esc(verb)}` : ''}</p>${filledBox(doneEntry)}${noteBox(doneEntry.note)}${stockBox(doneEntry)}`;
-    } else if (rej) body = `<p class="text-red-800 font-semibold">✕ ${metaLine(rej)} 駁回</p>${noteBox(rej.note, 'red')}`;
-    else if (status === 'active') body = `<p class="font-semibold text-amber-800 animate-pulse">⏳ 等待 ${esc(waitingFor(rec, def, st))}${def.type === 'CONFIRM' ? ' 確認' : ''}</p>`;
-    else if (status === 'cancelled') body = `<p class="text-slate-500">已取消（${rec.status === 'WITHDRAWN' ? '申請人撤回' : rec.status === 'RETURNED' ? '退回申請人補正' : '流程被駁回'}）</p>`;
+    } else if (rej) body = `<p class="text-red-800 font-semibold">✕ ${metaLine(rej)} ${esc(def.reject_text || '駁回')}</p>${noteBox(rej.note, 'red')}`;
+    else if (status === 'active' && !st.baseDone) body = `<p class="font-semibold text-amber-800 animate-pulse">⏳ 等待 ${esc(waitingFor(rec, def, st))}${def.type === 'CONFIRM' ? ' 確認' : ''}</p>`;
+    else if (status === 'cancelled') body = `<p class="text-slate-500">已取消（${rec.status === 'WITHDRAWN' ? '申請人撤回' : rec.status === 'VOIDED' ? '單據已作廢' : rec.status === 'RETURNED' ? '退回申請人補正' : '流程被駁回'}）</p>`;
     else body = `<p class="text-slate-500">負責：${esc(def.assignees.map((s) => slotLabel(s, names, rec)).join('、'))}</p>`;
     // 這一步要填的欄位（還沒填時提醒）
     const fill = (rec.snapshot?.fields || []).filter((f) => f.fill_at === def.id);
@@ -108,9 +122,49 @@ function taskHtml(rec, def, ctx = null) {
     if (assign) body = `<p class="text-sm text-slate-600">🔄 ${esc(assign.note)}</p>${body}`;
   }
 
+  if (redo) body = `<p class="text-orange-800 font-semibold">↩ ${metaLine(redo)} 從「${esc(redo.label)}」退回，重新處理</p>${noteBox(redo.note)}${body}`;
   if (ret) body += `<p class="text-orange-800 font-semibold">↩ ${metaLine(ret)} 退回補正</p>${noteBox(ret.note)}`;
-  const shown = ret ? 'returned' : status;
-  const muted = shown === 'waiting' || shown === 'cancelled';
+  // ↩ 按錯了收回的核准：留一筆紀錄（核准那一筆已經拿掉了）
+  body += entries.filter((h) => h.action === 'undo').map((h) => `<p class="text-sm text-slate-600">↩ ${metaLine(h)} 收回核准（按錯了）</p>`).join('');
+  // ➕ 臨時加簽／會簽：誰請誰、簽了沒（還沒簽的，加的人或能審核的人可以取消）
+  if (def.type === 'APPROVE' && st?.extra?.length) {
+    const canEdit = (x) => status === 'active' && !x.done && !!ctx?.user && (x.addedById === ctx.user.id || ctx.access?.canActTask(ctx.user, rec, def.id));
+    body += `<ul class="mt-2 space-y-1 rounded-lg border-2 border-indigo-200 bg-indigo-50/60 p-2">${st.extra.map((x) => {
+      const kind = x.kind === 'cosign' ? '會簽' : '加簽';
+      const state = x.done ? `<span class="text-green-800 font-semibold">✓ ${esc(x.doneBy || x.name)} 核准</span><span class="text-slate-600">・${esc(fmtTime(x.doneAt))}</span>`
+        : status !== 'active' ? '<span class="text-slate-500">（沒簽）</span>'
+          : x.kind === 'cosign' || st.baseDone ? `<span class="font-semibold text-amber-800 animate-pulse">⏳ ${esc(x.name)} ${kind}中…</span>` : `<span class="text-slate-600">${esc(x.name)}：等原本的人核准後再審</span>`;
+      return `<li class="flex flex-wrap items-center gap-x-2"><span class="rounded-md bg-indigo-100 px-1.5 text-sm font-bold text-indigo-900">➕ ${kind}</span>${state}
+        <span class="text-sm text-slate-600">（${esc(x.addedByName)}請的）</span>
+        ${canEdit(x) ? `<button type="button" onclick="App.removeSigner('${esc(rec.id)}', '${esc(def.id)}', '${esc(x.userId)}')" aria-label="取消請${esc(x.name)}${kind}" class="ml-auto min-h-[36px] px-2 rounded-lg border border-slate-300 bg-white text-sm hover:bg-slate-100">✕ 取消</button>` : ''}
+        ${x.note ? `<span class="w-full text-sm text-slate-700">💬 ${esc(x.note)}</span>` : ''}</li>`;
+    }).join('')}</ul>`;
+  }
+  // 🔀 有條件的步驟：還沒走到時先說「只在…時」
+  if (def.when?.length && !skip && status === 'waiting') body += `<p class="mt-1 text-sm font-semibold text-fuchsia-800">🔀 只在 ${esc(describeWhen(def.when, rec.snapshot?.fields || [], unitName, allStageTasks(rec.snapshot?.stages)))} 時才做</p>`;
+  // ⏰ 逾時：發生過的、還在等的提醒
+  entries.filter((h) => h.action === 'timeout').forEach((h) => { body += `<p class="mt-1 text-sm font-semibold text-orange-800">${esc(h.note)}・${esc(fmtTime(h.time))}</p>`; });
+  // 還沒到的段（好幾段就每一段都寫；進行中的寫到期時間）
+  const left = def.timeout && ['active', 'waiting'].includes(status) && !skip ? timeoutPlan(rec, def).slice(timeoutDone(st)) : [];
+  if (def.timeout && ['active', 'waiting'].includes(status) && !skip) {
+    // 期限由前面的人定：定了就寫誰定的；還沒定就寫由哪一步定（預設多久）
+    const dl = def.timeout.set_by ? rec.deadlines?.[def.id] : null;
+    const setter = def.timeout.set_by ? allStageTasks(rec.snapshot?.stages).find((t) => t.id === def.timeout.set_by) : null;
+    const who = dl ? `（${esc(dl.byName)} 定的）` : setter ? `（期限由「${esc(setter.label)}」的人定；沒定就用預設）` : '';
+    const since = status === 'active' && st?.since ? Date.parse(st.since) : NaN;
+    const labelOf = (slot) => slotLabel(slot, names, rec);
+    const lines = left.map((lv) => `${describeTimeout(lv, def.type, '', { labelOf, later: lv.level > 0 })}${Number.isFinite(since) ? `（${fmtTime(new Date(since + lv.ms).toISOString())}）` : ''}`);
+    if (dl?.off) body += `<p class="mt-1 text-sm text-slate-600">⏰ 不設期限（${esc(dl.byName)} 定的）</p>`;
+    else if (lines.length && (status === 'active' || setter)) {
+      // 只寫下一段；後面幾段收起來，要看再點
+      const verb = { APPROVE: '審核', CONFIRM: '確認' }[def.type] || '處理';
+      body += `<p class="mt-1 text-sm text-slate-600">⏰ ${esc(lines[0])}${who}</p>`;
+      if (lines.length > 1) body += `<details class="text-sm text-slate-600"><summary class="cursor-pointer list-none min-h-[32px] font-semibold text-blue-800">⋯ 再不${verb}的話 ▾</summary><p>${esc(lines.slice(1).join('；'))}</p></details>`;
+    }
+  }
+  if (st?.result === 'rejected' && rec.rejected?.taskId === def.id) body += `<p class="mt-1 text-sm font-semibold text-red-800">↪ 依流程走「駁回時」的路</p>`;
+  const shown = ret ? 'returned' : skip ? 'skipped' : st?.result === 'rejected' ? 'rejected' : status;
+  const muted = shown === 'waiting' || shown === 'cancelled' || shown === 'skipped';
   return `
     <div class="rounded-xl border-2 ${shown === 'active' ? 'border-amber-400 bg-amber-50' : shown === 'rejected' ? 'border-red-300 bg-red-50' : shown === 'returned' ? 'border-orange-400 bg-orange-50' : 'border-slate-200 bg-white'} p-3">
       <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -126,12 +180,13 @@ export function timelineHtml(rec, ctx = null) {
   const flow = flowOf(rec);
   const rejected = rec.status === 'REJECTED';
   const withdrawn = rec.status === 'WITHDRAWN';
+  const voided = rec.status === 'VOIDED';
   const returned = rec.status === 'RETURNED';
-  const ended = rejected || withdrawn;
+  const ended = rejected || withdrawn || voided;
   const { current, before } = historyRounds(rec);
   const form = rec.history.find((h) => h.type === 'FORM');
   const archive = current.find((h) => h.type === 'ARCHIVE');
-  const returnedAt = (stage) => stage.tasks.some((t) => current.some((h) => h.taskId === t.id && h.action === 'return'));
+  const returnedAt = (stage) => returned && stage.tasks.some((t) => current.some((h) => h.taskId === t.id && h.action === 'return' && !h.to));
 
   const stageState = (stage) => {
     const states = stage.tasks.map((t) => rec.tasks?.[t.id]?.status || 'waiting');
@@ -178,11 +233,27 @@ export function timelineHtml(rec, ctx = null) {
       </details>`;
     items.push(row('done', '', `🔁 退回補正 ${resubmits.length} 次・重新送出`, content));
   }
+  // ↩ 退回到前面某一步：每一次「誰從哪一步退回給哪一步、為什麼」，被重來的步驟之前的紀錄收在下面
+  const redos = current.map((h, i) => ({ h, i })).filter(({ h }) => h.action === 'return' && h.to);
+  if (redos.length) {
+    const old = current.filter((h, i) => h.action !== 'return' && redos.some((r) => r.i > i && r.h.reset?.includes(h.taskId)));
+    const content = `<ol class="mt-1 space-y-2">${redos.map(({ h }) => `
+        <li class="rounded-lg border border-orange-200 bg-orange-50/60 p-2">
+          <p class="text-orange-900"><b>↩ 「${esc(h.label)}」退回給「${esc(h.to.label)}」</b>・${metaLine(h)}</p>${noteBox(h.note)}
+        </li>`).join('')}</ol>
+      ${old.length ? `<details class="mt-2 text-sm">
+        <summary class="cursor-pointer min-h-[40px] flex items-center font-semibold text-slate-700">退回前的紀錄（${old.length} 筆）</summary>
+        <ul class="mt-1 space-y-1">${old.map((h) => `
+          <li class="rounded border border-slate-200 bg-white px-2 py-1 text-slate-700">${esc(fmtTime(h.time))}・${esc(h.label)}・${esc(h.actorName)} ${esc(VERB[h.action] || h.action)}${h.note ? `<span class="block text-slate-600 break-words">💬 ${esc(h.note)}</span>` : ''}</li>`).join('')}</ul>
+      </details>` : ''}`;
+    items.push(row('done', '', `🔁 退回重新處理 ${redos.length} 次`, content));
+  }
   flow.stages.forEach((stage, i) => {
     const state = stageState(stage);
     const parallel = stage.tasks.length > 1;
     const gate = stage.tasks[0]?.gate === 'quota' ? ' <span class="text-base font-semibold text-amber-800">⚠ 超量審核（單位主管）</span>' : '';
-    const title = parallel ? `第 ${i + 1} 階段 <span class="text-base font-semibold text-blue-800">⇉ ${stage.tasks.length} 個步驟同時進行</span>` : `第 ${i + 1} 階段${gate}`;
+    const arrow = stage.when?.length ? `<span class="block text-sm font-semibold text-fuchsia-800">🔀 只在 ${esc(describeWhen(stage.when, rec.snapshot?.fields || [], (id) => (rec.unitId === id ? rec.unitName || id : id), allStageTasks(rec.snapshot?.stages)))} 時走這裡</span>` : '';
+    const title = (parallel ? `第 ${i + 1} 階段 <span class="text-base font-semibold text-blue-800">⇉ ${stage.tasks.length} 個步驟同時進行</span>` : `第 ${i + 1} 階段${gate}`) + arrow;
     const content = `<div class="mt-2 grid gap-2 ${parallel ? 'sm:grid-cols-2' : ''}">${stage.tasks.map((t) => taskHtml(rec, t, ctx)).join('')}</div>
       ${state === 'skipped' ? '<p class="text-slate-500 mt-1">流程已終止</p>' : ''}`;
     items.push(row(state, i + 1, title, content));
@@ -190,11 +261,13 @@ export function timelineHtml(rec, ctx = null) {
   // 申請人撤回：標在時間軸上
   const wd = withdrawn ? rec.history.find((h) => h.action === 'withdraw') : null;
   if (wd) items.push(row('rejected', '', '↩ 申請人撤回', `<p class="text-slate-700">${metaLine(wd)}</p>${noteBox(wd.note)}`));
+  const vd = voided ? rec.history.find((h) => h.action === 'void') : null;
+  if (vd) items.push(row('rejected', '', '🚫 作廢', `<p class="text-slate-700">${metaLine(vd)}</p>${noteBox(vd.note, 'red')}${vd.stock ? `<p class="mt-1 text-sm text-amber-900">⚠ 📦 ${esc(vd.stock)}</p>` : ''}`));
   if (returned) items.push(row('returned', '', '✏️ 等申請人修改後重新送出', `<p class="text-slate-700">${esc(rec.applicantName)} 改好之後重新送出，會從第 1 階段重新跑。</p>`));
   const target = flow.archive?.target_id ? '（流程設定的歸檔目標）' : '';
   items.push(row(archive ? 'done' : ended ? 'skipped' : 'todo', '🗄️', '歷史歸檔',
     archive ? `<p class="text-slate-700">${esc(fmtTime(archive.time))}・${esc(archive.note || '系統自動')}</p>`
-      : ended ? `<p class="text-slate-500">${withdrawn ? '撤回' : '駁回'}的單據不歸檔</p>` : `<p class="text-slate-500">完成後自動歸檔${esc(target)}</p>`, true));
+      : ended ? `<p class="text-slate-500">${withdrawn ? '撤回' : voided ? '作廢' : '駁回'}的單據不歸檔</p>` : `<p class="text-slate-500">完成後自動歸檔${esc(target)}</p>`, true));
   return items.join('');
 }
 
@@ -317,6 +390,7 @@ export function detailDrawer(rec, ctx, animate) {
   const wf = flowOf(rec);
   const own = ctx.access.ownTasks(ctx.user, rec);
   const proxy = ctx.access.proxyTasks(ctx.user, rec);
+  const htmlRow = (k, html) => `<div class="py-2 grid grid-cols-3 gap-2"><dt class="text-slate-600 font-semibold">${esc(k)}</dt><dd class="col-span-2 min-w-0">${html}</dd></div>`;
   const row = (k, v) => `<div class="py-2 grid grid-cols-3 gap-2"><dt class="text-slate-600 font-semibold">${esc(k)}</dt><dd class="col-span-2 font-semibold break-words whitespace-pre-wrap">${esc(v === '' || v == null ? '—' : v)}</dd></div>`;
 
   return `
@@ -353,10 +427,21 @@ export function detailDrawer(rec, ctx, animate) {
               <button onclick="App.withdrawRecord('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl border-2 border-slate-500 font-bold hover:bg-slate-100">↩ 撤回申請</button>
             </section>` : ''}
           ${returnedHtml(rec, ctx)}
-          ${rec.applicantId === ctx.user.id && ['REJECTED', 'WITHDRAWN'].includes(rec.status) && ctx.access.canStart(ctx.user, rec.workflowId) ? `
+          ${rec.status === 'VOIDED' && rec.voided ? `
+            <section class="rounded-2xl border-2 border-stone-500 bg-stone-50 p-4">
+              <h3 class="font-extrabold text-lg text-stone-950">🚫 這張單已作廢</h3>
+              <p class="mt-1 text-slate-800"><b>${esc(rec.voided.byName)}</b>・${esc(fmtTime(rec.voided.time))}</p>
+              <p class="mt-2 rounded-lg border-2 border-stone-300 bg-white px-3 py-2 font-semibold text-stone-950 break-words">💬 ${esc(rec.voided.note)}</p>
+            </section>` : ''}
+          ${rec.applicantId === ctx.user.id && ['REJECTED', 'WITHDRAWN', 'VOIDED'].includes(rec.status) && ctx.access.canStart(ctx.user, rec.workflowId) ? `
             <section class="rounded-2xl border-2 border-blue-300 bg-blue-50 p-3 flex flex-wrap items-center gap-2">
-              <p class="flex-1 min-w-[200px] text-blue-950">這張單${rec.status === 'WITHDRAWN' ? '已撤回' : '被駁回了'}。要的話可以再申請一次，原本填的內容會先帶入。</p>
+              <p class="flex-1 min-w-[200px] text-blue-950">這張單${rec.status === 'WITHDRAWN' ? '已撤回' : rec.status === 'VOIDED' ? '已作廢' : '被駁回了'}。要的話可以再申請一次，原本填的內容會先帶入。</p>
               <button onclick="App.reapply('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">📝 再申請一次</button>
+            </section>` : ''}
+          ${rec.applicantId === ctx.user.id && rec.status === 'COMPLETED' && ctx.access.canStart(ctx.user, rec.workflowId) ? `
+            <section class="rounded-2xl border-2 border-slate-300 bg-white p-3 flex flex-wrap items-center gap-2">
+              <p class="flex-1 min-w-[200px] text-slate-700">要再申請一樣的？這張填的內容會先帶入，改一改就能送出。</p>
+              <button onclick="App.reapply('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-700 bg-white text-blue-800 hover:bg-blue-50 font-bold">📝 照這張再申請</button>
             </section>` : ''}
 
           <section class="bg-white rounded-2xl border-2 border-slate-200 p-4">
@@ -373,8 +458,9 @@ export function detailDrawer(rec, ctx, animate) {
               ${ctx.access.can(ctx.user, 'data.manage') ? `<button onclick="App.openAmend('${esc(rec.id)}')" class="min-h-[44px] px-3 rounded-xl border-2 border-purple-600 text-purple-800 font-semibold hover:bg-purple-50">✏️ 修正資料</button>` : ''}
             </div>
             <dl class="divide-y divide-slate-200">
-              ${wf.fields.map((f) => row(f.label, isItemList(f) || Array.isArray(rec.data[f.key]) ? normalizeLines(rec.data[f.key]).map((l) => `${l.item} × ${l.qty}`).join('\n') : rec.data[f.key])).join('')}
+              ${wf.fields.map((f) => f.type === 'file' ? htmlRow(f.label, filesView(rec.data[f.key])) : row(f.label, isItemList(f) || Array.isArray(rec.data[f.key]) ? normalizeLines(rec.data[f.key]).map((l) => `${l.item} × ${l.qty}`).join('\n') : rec.data[f.key])).join('')}
               ${row('申請人', rec.applicantName)}
+              ${rec.filedBy ? row('🤝 代填', `由 ${rec.filedBy.name} 代 ${rec.applicantName} 申請`) : ''}
               ${rec.unitName ? row('單位', rec.unitName) : ''}
               ${rec.stockOut ? row(rec.stockOut.in ? '到貨入庫' : '庫存出庫', stockOutRows(rec.stockOut)) : ''}
               ${row('申請時間', fmtTime(rec.createdAt))}
@@ -383,6 +469,11 @@ export function detailDrawer(rec, ctx, animate) {
           </section>
 
           ${amendSection(rec)}
+          ${ctx.access.can(ctx.user, 'record.void') && ['PENDING', 'IN_PROGRESS', 'RETURNED'].includes(rec.status) ? `
+            <section class="rounded-2xl border-2 border-stone-300 bg-white p-3 flex flex-wrap items-center gap-2">
+              <p class="flex-1 min-w-[200px] text-slate-700">這張單不用再跑了（重複送出、送錯業務、已經不需要）？作廢後流程停止，單據留著標「已作廢」。</p>
+              <button onclick="App.voidRecord('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl border-2 border-stone-600 text-stone-900 font-bold hover:bg-stone-100">🚫 作廢</button>
+            </section>` : ''}
         </div>
       </aside>
     </div>`;
