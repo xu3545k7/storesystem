@@ -23,7 +23,8 @@ def _usable(ip):
 
 def _run(cmd, timeout=15):
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        out = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                             creationflags=0x08000000 if os.name == 'nt' else 0)  # 背景執行時不要跳出黑色視窗
         return out.stdout.decode('utf-8', 'replace') if out.returncode == 0 else ''
     except Exception:
         return ''
@@ -144,7 +145,7 @@ def show(port, firewall_ready=None, wired_only=False):
         rows = [r for r in rows if r['kind'] == '有線']
         if not rows:
             print('⚠ 這台電腦沒有接網路線：現在只有這台電腦自己能用（為了資安，Wi-Fi 不開放）。')
-            print('   接上網路線後，關掉這個視窗再開一次，就會列出給同事的網址。')
+            print('   接上網路線後：系統管理員在網頁「🛠️ 系統管理 → 🖥️ 系統開關」按「🔄 重新啟動」，就會列出給同事的網址。')
             return rows
     if not rows:
         print('⚠ 這台電腦現在沒有接上網路（Wi-Fi 或網路線），別人連不到。')

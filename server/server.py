@@ -27,6 +27,7 @@
 這是「在這台電腦上試用後端」的版本；正式上線請看 docs/security.md（HTTPS、資料庫、備份…）。
 """
 import hashlib
+import hmac
 import json
 import os
 import queue
@@ -51,6 +52,7 @@ from storage import StorageError, shown as _shown  # noqa: E402
 import folders  # noqa: E402  💽 存放位置：瀏覽資料夾、電子歸檔存成檔案
 import tunnel  # noqa: E402  🌐 公開網址：Cloudflare 臨時通道
 import lan_info  # noqa: E402  網址的寫法（80 不用寫 port）
+import background  # noqa: E402  🖥️ 系統開關：開機自動開啟、在背景重新啟動
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key', '--bind')  # 後面接一個值的參數
@@ -152,7 +154,7 @@ def append(path, line):
 # ---------------------------------------------------------------------------
 def _node_version(path):
     try:
-        out = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=15).stdout
+        out = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=15, creationflags=background.no_window()).stdout
         m = re.match(r'v(\d+)', out.strip())
         return int(m.group(1)) if m else 0
     except Exception:
@@ -265,7 +267,8 @@ class Engine:
         else:
             # Node.js 寫到管道不會卡在緩衝區；Windows 沒有虛擬終端機，用一個執行緒讀
             self.proc = subprocess.Popen([self.path, ENGINE_FILE], cwd=ROOT,
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                         creationflags=background.no_window())  # 背景執行時不要跳出黑色視窗
             self.lines = queue.Queue()
             threading.Thread(target=_pump, args=(self.proc.stdout, self.lines), daemon=True).start()
 
@@ -508,6 +511,11 @@ EXPORTER = None
 TUNNEL = None
 PORT = 8090
 BIND, LAN = [], False  # 開在哪些位址（--bind）／所有網路（--lan）：給同事的網址用
+HTTPD = None  # 🖥️ 系統開關：關閉、重新啟動時用
+STARTED_AT = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+STOP = {'restart': False, 'by': ''}
+CODE = background.code_version()  # 🆕 開起來時的程式版本：git pull 後硬碟上的會不一樣 → 提醒重新啟動
+CONTROL_TOKEN = secrets.token_urlsafe(24)  # 雙擊 start 請這個系統重新啟動用的鑰匙（寫在 server/.control-<port>.json）
 SESSIONS = Sessions()
 LIMITER = Limiter()
 
@@ -531,6 +539,12 @@ class Handler(BaseHTTPRequestHandler):
     def from_tunnel(self):
         """經過公開網址（cloudflared 在這台電腦上轉進來的）"""
         return self.client_address[0] in ('127.0.0.1', '::1') and bool(self.headers.get('CF-Connecting-IP'))
+
+    def local_control(self):
+        """雙擊 start（launch.py）從這台電腦送來、帶著控制檔裡的鑰匙"""
+        token = self.headers.get('X-Control-Token') or ''
+        return bool(token) and not self.from_tunnel() and self.client_address[0] in ('127.0.0.1', '::1') \
+            and hmac.compare_digest(token.encode('utf-8'), CONTROL_TOKEN.encode('utf-8'))
 
     def ip(self):
         # 經過公開網址：每個人都是從 127.0.0.1 進來，真正的 IP 在 Cloudflare 帶的標頭（防暴力破解才分得出人）
@@ -566,6 +580,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Storesystem', '1')  # launch.py 用來認出「這個 port 上跑的是我們的系統」（不是別的程式）
+        self.send_header('X-Storesystem-Version', CODE['fp'])  # 網頁看到換了 → 提醒大家重新整理（系統更新過）
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
@@ -723,6 +738,42 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 out = TUNNEL.snapshot()
             return self.finish_api(started, method, path, user, 200, {**out, 'viaTunnel': self.from_tunnel()}, detail=audit_detail(body) if method == 'PUT' else None)
+        # 🖥️ 系統開關：開機自動開啟、關閉、重新啟動（引擎只確認權限）
+        if path in ('/system/server', '/system/server/shutdown', '/system/server/restart'):
+            if path == '/system/server/restart' and method == 'POST' and self.local_control():  # 🆕 更新後雙擊 start：套用新版
+                log('🖥️ 這台電腦雙擊了 start：程式更新過，重新啟動套用新版')
+                self.finish_api(started, method, path, None, 200, {'ok': True, 'restart': True})
+                schedule_stop(True, 'start')
+                return None
+            ok = ENGINE.call('GET', '/system/server/allowed', {}, {}, user)
+            if ok.get('status') != 200:
+                return self.finish_api(started, method, path, user, ok.get('status', 500), ok.get('body'))
+            if path == '/system/server' and method == 'GET':
+                return self.finish_api(started, method, path, user, 200, server_status(self))
+            if path == '/system/server' and method == 'PUT':
+                on = bool(body.get('autostart')) if isinstance(body, dict) else False
+                try:
+                    background.set_autostart(on, by=(ok.get('body') or {}).get('name') or user or '')
+                except OSError as e:
+                    return self.finish_api(started, method, path, user, *err('VALIDATION_ERROR', f'沒辦法{"打開" if on else "關掉"}開機自動開啟：{e.strerror or e}', 422), detail=audit_detail(body))
+                log(f'🖥️ {user} {"打開" if on else "關掉"}開機自動開啟')
+                return self.finish_api(started, method, path, user, 200, server_status(self), detail=audit_detail(body))
+            if method == 'POST' and path != '/system/server':
+                restart = path.endswith('/restart')
+                log(f'🖥️ {(ok.get("body") or {}).get("name") or user} 從網頁{"重新啟動" if restart else "關閉"}系統')
+                saved, problem = None, ''
+                if not restart:  # 💾 關閉前備份一份（重新啟動的話，開起來時就會備份）；備份不了照樣關（資料檔本身還在）
+                    try:
+                        saved = STORE.backup('before-shutdown')
+                        if saved:
+                            log(f'關閉前已備份：{_shown(saved)}')
+                    except StorageError as e:
+                        problem = str(e).splitlines()[0].replace('⚠ ', '')
+                        log(f'⚠ 關閉前沒辦法備份：{problem}')
+                self.finish_api(started, method, path, user, 200, {'ok': True, 'restart': restart, 'backup': os.path.basename(saved) if saved else '', 'backupProblem': problem})
+                schedule_stop(restart, user or '')
+                return None
+            return self.finish_api(started, method, path, user, *err('NOT_FOUND', '找不到這個 API', 404))
         # 💽 存放位置：瀏覽資料夾、建資料夾、搬資料、改備份位置（引擎只確認權限，檔案的事在這裡做）
         if path in STORAGE_ACTIONS and method == STORAGE_ACTIONS[path]:
             ok = ENGINE.call('GET', '/system/storage/allowed', {}, {}, user)
@@ -998,7 +1049,7 @@ def office_urls():
         return []
 
 
-BACKUP_REASONS = {'startup': '啟動時', 'before-reset': '重置前', 'before-restore': '還原前', 'before-move': '搬資料前', 'backup-folder': '換備份資料夾時', 'before-sqlite': '轉成 SQLite 前'}
+BACKUP_REASONS = {'startup': '啟動時', 'before-shutdown': '關閉前', 'before-reset': '重置前', 'before-restore': '還原前', 'before-move': '搬資料前', 'backup-folder': '換備份資料夾時', 'before-sqlite': '轉成 SQLite 前'}
 
 
 def list_backups():
@@ -1166,6 +1217,49 @@ def enable_tls(httpd):
     return True
 
 
+def server_status(handler):
+    """🖥️ 系統開關的畫面：開機自動開啟、開了多久、是不是在背景、你是不是就在這台電腦上"""
+    st = background.autostart_state()
+    ip = handler.ip()
+    backups = list_backups()
+    disk = background.code_version()
+    return {
+        'autostart': st,
+        'startedAt': STARTED_AT,
+        'host': socket.gethostname(),
+        'port': PORT,
+        'urls': office_urls(),
+        'background': os.environ.get('WF_BACKGROUND') == '1',  # launch.py 開在背景的（關掉視窗也不會停）
+        'here': not handler.from_tunnel() and ip in ('127.0.0.1', '::1', *BIND),  # 按的人就在架系統的這台電腦上
+        'log': background.log_path() if os.environ.get('WF_BACKGROUND') == '1' else '',
+        'backup': {'last': (backups or [None])[0], 'count': len(backups), 'folder': BACKUP_DIR},  # 💾 最近一次自動備份
+        'version': {'running': CODE, 'disk': disk, 'changed': disk['fp'] != CODE['fp']},  # 🆕 更新過（git pull）還沒重新啟動
+        'platform': 'windows' if os.name == 'nt' else 'mac' if sys.platform == 'darwin' else sys.platform,
+    }
+
+
+def schedule_stop(restart, by):
+    """回應送出去之後再關（不然按的人看不到結果）；重新啟動＝關好以後用同樣的參數在背景再開一次"""
+    STOP['restart'], STOP['by'] = restart, by
+
+    def go():
+        time.sleep(1.0)
+        if HTTPD:
+            HTTPD.shutdown()  # main 的 serve_forever 結束 → 收尾（引擎、紀錄、鎖）
+    threading.Thread(target=go, daemon=True).start()
+
+
+def restart_command():
+    """雙擊 start 開的（經過 launch.py）→ 再經過 launch.py：重新找有線網路的位址（IP 換過也開得起來）、同一個 port；
+    直接執行 server.py 的 → 用同樣的參數"""
+    if os.environ.get('WF_VIA_LAUNCH') == '1':
+        extra = ['--demo'] if '--demo' in sys.argv else []
+        if '--data' in sys.argv[:-1]:
+            extra += ['--data', os.path.abspath(sys.argv[sys.argv.index('--data') + 1])]
+        return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'launch.py'), '--restart', *extra]
+    return [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
+
+
 def keep_awake():
     """開著的時候電腦不要自己睡著（伺服器關掉就恢復；筆電闔上還是會睡）"""
     try:
@@ -1202,7 +1296,7 @@ def show_first_admin(admin):
 
 
 def main():
-    global STORE, ENGINE, EXPORTER, PORT, TUNNEL, BIND, LAN
+    global STORE, ENGINE, EXPORTER, PORT, TUNNEL, BIND, LAN, HTTPD
     args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and sys.argv[i - 1] not in VALUE_FLAGS]
     port = int(args[0]) if args else 8090
     PORT = port
@@ -1227,7 +1321,7 @@ def main():
             s.server_close()
         sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗），或位址 {h} 現在不能用（網路線拔掉了？）。\n'
                  f'  直接打開 {lan_info.url("127.0.0.1", port)} 試試；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
-    httpd = servers[0]
+    httpd = HTTPD = servers[0]
     try:
         tls = all([enable_tls(s) for s in servers])
     except SystemExit:
@@ -1293,6 +1387,10 @@ def main():
     threading.Thread(target=_ticker, daemon=True).start()
     for s in servers[1:]:  # 有線網路的位址：各自一個執行緒
         threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:  # 雙擊 start 認得出「正在跑的是舊版」、請它重新啟動（launch.py）
+        background.write_control(port, {'pid': os.getpid(), 'port': port, 'token': CONTROL_TOKEN, 'version': CODE['fp'], 'startedAt': STARTED_AT})
+    except OSError as e:
+        log(f'⚠ 寫不了控制檔（更新後雙擊 start 不會自動套用新版，要從網頁「🖥️ 系統開關」重新啟動）：{e}')
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -1307,7 +1405,14 @@ def main():
             s.shutdown()
         for s in servers:
             s.server_close()
+        background.remove_control(port, os.getpid())
         log('已停止')
+        if STOP['restart']:  # 🔄 從網頁重新啟動：port、鎖都放掉了，在背景再開一次
+            try:
+                background.spawn(restart_command(), background.log_path(), env={**os.environ, 'WF_PORT': str(port)}, cwd=os.getcwd())
+                log('🔄 重新啟動中…')
+            except OSError as e:
+                log(f'⚠ 重新啟動失敗：{e}；請到這台電腦雙擊 start 再開')
 
 
 if __name__ == '__main__':

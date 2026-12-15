@@ -10,6 +10,13 @@
 import { AppError } from '../../shared/errors.js';
 
 export function createHttp(baseUrl) {
+  let version = ''; // 🆕 伺服器的程式版本：換了（更新後重新啟動）→ 通知畫面提醒重新整理
+  const seeVersion = (res) => {
+    const v = res.headers?.get?.('X-Storesystem-Version') || '';
+    if (!v) return;
+    if (version && v !== version) window.dispatchEvent(new CustomEvent('storesystem:updated', { detail: { from: version, to: v } }));
+    version = v;
+  };
   async function request(method, path, body) {
     let res;
     try {
@@ -22,6 +29,7 @@ export function createHttp(baseUrl) {
     } catch {
       throw new AppError('無法連線到伺服器，請檢查網路後再試', 0, 'NETWORK_ERROR');
     }
+    seeVersion(res);
     if (res.status === 204) return null;
     const payload = await res.json().catch(() => null);
     if (!res.ok) {

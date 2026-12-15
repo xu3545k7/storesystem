@@ -387,6 +387,9 @@
  * @property {() => Promise<void>}                                     system.reset  POST /api/system/reset（需 system.reset；僅測試環境）
  * @property {() => Promise<{on, status, url, error, installed}>}      system.publicLink    GET /api/system/public（🌐 公開網址，需 public.manage）
  * @property {(on: boolean) => Promise<{on, status, url, error}>}     system.setPublicLink PUT /api/system/public（開／關 Cloudflare 臨時通道）
+ * @property {() => Promise<{autostart, startedAt, host, port, urls, background, here, log, platform, local?}>} system.serverInfo GET /api/system/server（🖥️ 系統開關，需 server.manage；backup＝最近一次自動備份）
+ * @property {(on: boolean) => Promise<object>}                         system.setAutostart  PUT /api/system/server（開機自動開啟）
+ * @property {(action: 'shutdown'|'restart') => Promise<{ok, restart, backup, backupProblem}>} system.serverPower   POST /api/system/server/shutdown｜restart（回應後才關）
  */
 
 /**

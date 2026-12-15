@@ -116,7 +116,7 @@ export function storageView(s) {
       })}
       ${card({
         n: 2, icon: '💾', title: '自動備份',
-        desc: '啟動時、重置／還原前自動備份（各留最近 30 份）；放在另一顆磁碟或 NAS 更安全',
+        desc: '啟動時、從網頁關閉前、重置／還原前自動備份（各留最近 30 份）；放在另一顆磁碟或 NAS 更安全',
         action: move('backups', '換備份資料夾…'),
         body: `<div class="flex flex-wrap items-center gap-2">${place(v.backupKind)} ${okBadge(v.backupReachable, v.backupProblem)}
             <span class="text-sm text-slate-600">${v.customBackups ? '另外指定的資料夾' : '放在資料夾裡的 backups'}</span></div>

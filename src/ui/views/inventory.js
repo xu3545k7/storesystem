@@ -64,6 +64,7 @@ export function inventoryView({ tab, summary, warehouses = [], current = null, c
     ${warehouseSwitcher(warehouses, current, locations)}`;
   const trashWh = deletedSection({ kind: 'warehouse', title: '倉庫', rows: deletedWarehouses, note: (r) => `（${r.itemCount} 個品項跟著一起恢復）` });
   if (!current || !summary) {
+    if (!warehouses.length && canEditWarehouse) return `${head}${emptyInventory()}${trashWh}`;
     return `${head}<p class="rounded-2xl border-2 border-slate-300 bg-white p-6 text-center text-slate-700">${warehouses.length ? '請選擇倉庫' : '目前沒有您可以查看的倉庫。需要的話，請系統管理員在「🔐 資料權限」開放。'}</p>${trashWh}`;
   }
   let body = '';
@@ -275,12 +276,38 @@ const sortTh = (key, label, list, { right = false, cls = '' } = {}) => {
       class="w-full min-h-[48px] px-3 font-bold flex items-center gap-1 hover:underline ${right ? 'justify-end text-right' : ''}">${esc(label)}<span aria-hidden="true" class="${on ? '' : 'text-slate-400 font-normal'}">${on ? (dir === 'desc' ? '▼' : '▲') : '↕'}</span></button></th>`;
 };
 
+/** 📥 從 Excel 匯入（盤存表、自己的清單都可以）＋ ⬇ 空白範本 */
+const importButtons = (label = '📥 從 Excel 匯入') => `
+  <button type="button" onclick="App.openStocktake('import')" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">${label}</button>
+  <button type="button" onclick="App.stTemplate()" class="min-h-[48px] px-4 rounded-xl border-2 border-green-700 bg-white text-green-800 font-bold hover:bg-green-50">⬇ 下載空白範本</button>`;
+const IMPORT_HINT = '原本的盤存表、自己的 Excel 清單都可以（.xlsx、.ods、.csv）：要有「名稱」（或品名）和「數量」欄。先看比對結果，按「確定匯入」才寫入。';
+
+/** 還沒有任何倉庫（剛架好）：從 Excel 匯入最快，一張工作表＝一個倉庫 */
+function emptyInventory() {
+  return `
+    <div class="rounded-2xl border-2 border-blue-600 bg-white p-6 space-y-3">
+      <p class="text-xl font-extrabold">📦 還沒有庫存資料</p>
+      <p class="text-slate-700">有 Excel 的庫存清單就直接匯入：<b>一張工作表＝一個倉庫</b>（工作表名稱就是倉庫名稱），倉庫、品項、數量一次建好。</p>
+      <div class="flex flex-wrap gap-2">
+        ${importButtons()}
+        <button type="button" onclick="App.openWarehouseForm()" class="min-h-[48px] px-4 rounded-xl border-2 border-dashed border-blue-600 bg-white text-blue-800 font-bold hover:bg-blue-50">＋ 一個一個建：新增倉庫</button>
+      </div>
+      <p class="text-sm text-slate-600">${IMPORT_HINT}</p>
+    </div>`;
+}
+
+/** 倉庫裡還沒有品項 */
+const emptyItems = (canManage) => (canManage ? `
+    <div class="rounded-2xl border-2 border-slate-300 bg-white p-6 space-y-3 text-center">
+      <p class="text-lg font-bold">這個倉庫還沒有品項</p>
+      <div class="flex flex-wrap justify-center gap-2">${importButtons('📥 從 Excel 匯入品項')}</div>
+      <p class="text-sm text-slate-600">${IMPORT_HINT}也可以用「＋ 進貨單」直接新增品項，或在「⚙️ 品項設定」一個一個建立。</p>
+    </div>` : '<p class="rounded-2xl border-2 border-slate-300 bg-white p-6 text-center text-slate-700">這個倉庫還沒有品項。</p>');
+
 function stockTab(summary, canManage, list) {
   const items = summary.items.filter((i) => i.active);
   const warn = items.filter((i) => stockStatus(i).key !== 'ok').length;
-  if (!items.length) {
-    return `<p class="rounded-2xl border-2 border-slate-300 bg-white p-6 text-center text-slate-700">這個倉庫還沒有品項。${canManage ? '可以用「＋ 進貨單」直接新增品項，或到「⚙️ 品項設定」建立。' : ''}</p>`;
-  }
+  if (!items.length) return emptyItems(canManage);
   return `
     ${warn ? `<div class="rounded-xl border-2 border-red-400 bg-red-50 p-3 mb-3 flex flex-wrap items-center gap-2">
       <p class="flex-1 min-w-[200px] font-semibold text-red-900">🔔 有 ${warn} 個品項${esc(t('stock.available'))}偏低或已經沒有，請安排進貨</p>
@@ -451,7 +478,7 @@ function itemsTab(summary, canManage, deleted = [], list = emptyInvList()) {
       <p class="text-slate-700 flex-1 min-w-[240px]">啟用中的品項會自動成為申請業務的選項。「停用」＝暫時不能申請；「刪除」＝這個倉庫不再有這個品項（要先移轉或盤點成 0），之後可以在下面恢復。</p>
       ${canManage ? '<button onclick="App.openItemForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增品項</button>' : ''}
     </div>
-    ${summary.items.length ? `${searchBox(list, summary.items.length)}<div id="inv-results">${itemsResults(summary, canManage, list)}</div>` : '<p class="rounded-2xl border-2 border-slate-300 bg-white p-6 text-center text-slate-700">這個倉庫還沒有品項。</p>'}
+    ${summary.items.length ? `${searchBox(list, summary.items.length)}<div id="inv-results">${itemsResults(summary, canManage, list)}</div>` : emptyItems(canManage)}
     ${canManage ? deletedSection({ kind: 'item', title: '品項', rows: deleted, note: (r) => `（${esc(r.unit)}）` }) : ''}`;
 }
 
