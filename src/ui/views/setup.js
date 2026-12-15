@@ -65,11 +65,11 @@ export function setupView(setup, user, { canRestore = false } = {}) {
           title: '📦 匯入領物紀錄（盤存表）',
           body: stock
             ? `已經有 <b>${setup.warehouses}</b> 個倉庫、<b>${setup.items}</b> 個品項。每個月的盤存表也可以在 📦 庫存 →「📋 盤存表」再匯入，數字會對齊。`
-            : `<p>選原本的盤存表檔案（例如「1151202領物.ods」，.xlsx、.csv 也可以）：<b>每張工作表＝一個倉庫</b>（文具用品、清潔用品、垃圾袋…），沒有的倉庫會一起建立。</p>
+            : `<p>選原本的盤存表檔案（例如「1151202領物.ods」，.xlsx、.csv 也可以；自己的 Excel 庫存清單也行，要有「名稱」和「數量」欄）：<b>每張工作表＝一個倉庫</b>（文具用品、清潔用品、垃圾袋…），沒有的倉庫會一起建立。什麼都沒有就先下載空白範本來填。</p>
                <p class="mt-1"><b>本月餘存</b>會當成現在的數量；先看比對結果，按「確定匯入」才寫入。每個倉庫也會建好「○○領用」申請業務，同仁就能線上申請領物。</p>`,
           actions: `
             <button type="button" onclick="App.openStocktake('import')" class="${BTN} ${stock ? 'border-2 border-purple-700 text-purple-900 bg-white hover:bg-purple-50' : 'bg-purple-700 hover:bg-purple-800 text-white'}">📥 匯入盤存表</button>
-            ${stock ? `<button type="button" onclick="App.navTo('inventory')" class="${BTN} border-2 border-dashed border-slate-400 bg-white hover:bg-slate-100">📦 庫存 ↗</button>` : ''}`,
+            ${stock ? `<button type="button" onclick="App.navTo('inventory')" class="${BTN} border-2 border-dashed border-slate-400 bg-white hover:bg-slate-100">📦 庫存 ↗</button>` : `<button type="button" onclick="App.stTemplate()" class="${BTN} border-2 border-green-700 text-green-800 bg-white hover:bg-green-50">⬇ 下載空白範本</button>`}`,
         })}
       </ol>
       <div class="rounded-2xl border-2 ${all ? 'border-green-600' : 'border-slate-300'} bg-white p-4 space-y-3">

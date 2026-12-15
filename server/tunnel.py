@@ -66,7 +66,7 @@ def _verify(path):
         ps = ("$s = Get-AuthenticodeSignature -FilePath '" + path.replace("'", "''") + "'; "
               "if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'Cloudflare') { 'OK' } else { [string]$s.Status }")
         out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
-                             capture_output=True, timeout=120)
+                             capture_output=True, timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         text = out.stdout.decode('utf-8', 'replace').strip()
         if text != 'OK':
             raise RuntimeError(f'下載的 cloudflared 簽章不對（{text or "無法檢查"}），沒有使用')

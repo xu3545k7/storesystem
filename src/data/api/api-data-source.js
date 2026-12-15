@@ -336,6 +336,9 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       setBackupFolder: (folder) => http.put('/system/storage/backups', { folder }),
       publicLink: () => http.get('/system/public'),
       setPublicLink: (on) => http.put('/system/public', { on: !!on }),
+      serverInfo: () => http.get('/system/server'),
+      setAutostart: (on) => http.put('/system/server', { autostart: !!on }),
+      serverPower: (action) => http.post(`/system/server/${action === 'restart' ? 'restart' : 'shutdown'}`, {}),
     },
   };
 }

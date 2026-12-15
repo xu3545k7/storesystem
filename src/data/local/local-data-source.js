@@ -4177,6 +4177,15 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         if (!SERVER) throw Errors.invalid('瀏覽器試用版沒有伺服器，沒有公開網址可以開');
         return { ok: true };
       },
+      /** 🖥️ 系統開關：開機自動開啟、關閉、重新啟動在伺服器（server.py）做，這裡只確認權限 */
+      serverInfo: async () => { requireAnyPermission('server.manage'); return { local: true }; },
+      setAutostart: async () => { requireAnyPermission('server.manage'); throw Errors.invalid('瀏覽器試用版沒有伺服器，沒有開機自動開啟可以設定；請用 start.command／start.bat 啟動'); },
+      serverPower: async () => { requireAnyPermission('server.manage'); throw Errors.invalid('瀏覽器試用版沒有伺服器可以關閉或重新啟動'); },
+      async serverAllowed() {
+        const u = requireAnyPermission('server.manage');
+        if (!SERVER) throw Errors.invalid('瀏覽器試用版沒有伺服器');
+        return { ok: true, name: u.name || u.account || '' }; // 記「誰關掉開機自動開啟」用
+      },
       async storageAllowed() {
         requireAnyPermission('storage.manage');
         if (!SERVER) throw Errors.invalid('瀏覽器試用版的資料存在這個瀏覽器裡，沒有資料夾可以選');

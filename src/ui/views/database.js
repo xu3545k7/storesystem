@@ -150,7 +150,7 @@ export function backupSection(auto = null) {
       ${auto ? `
       <div class="mt-4">
         <h4 class="font-extrabold">♻️ 自動備份（${items.length} 份）</h4>
-        <p class="text-sm text-slate-600 break-all">啟動時、重置／還原前自動存的，在 ${esc(auto.folder)}。按「還原這份」直接回到那時候，不用先下載。</p>
+        <p class="text-sm text-slate-600 break-all">啟動時、從網頁關閉前、重置／還原前自動存的，在 ${esc(auto.folder)}。按「還原這份」直接回到那時候，不用先下載。</p>
         ${items.length ? `<ul class="divide-y divide-slate-200">${items.slice(0, 8).map(row).join('')}</ul>
           ${items.length > 8 ? `<details><summary class="cursor-pointer min-h-[44px] flex items-center font-semibold text-blue-800">更早的 ${items.length - 8} 份</summary><ul class="divide-y divide-slate-200">${items.slice(8).map(row).join('')}</ul></details>` : ''}`
           : '<p class="text-slate-600">還沒有自動備份（下次啟動就會有）。</p>'}

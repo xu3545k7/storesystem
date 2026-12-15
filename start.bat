@@ -1,5 +1,6 @@
 @echo off
-rem storesystem (Windows): double-click to start. Close: Ctrl + C or close this window.
+rem storesystem (Windows): double-click to start. It keeps running in the background after this window is closed.
+rem Stop / restart / start-at-login: admin logs in on the web page -> System -> Server switch. Old way (stops with the window): add --foreground.
 rem First run downloads Python / Node.js automatically into the runtime folder (no install, no admin).
 chcp 65001 >nul
 cd /d "%~dp0"

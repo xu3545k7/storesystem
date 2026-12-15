@@ -62,7 +62,7 @@ import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake
 import { readSpreadsheet } from '../shared/spreadsheet.js';
 import { tempExportPickModal, tempExportResultModal, tempMessage } from './views/temp-export.js';
 import { storeDump } from '../data/local/storage-service.js';
-import { stocktakeModal, stocktakePreview, stocktakeImportBody } from './views/stocktake.js';
+import { stocktakeModal, stocktakePreview, stocktakeImportBody, stocktakeTemplateSheets } from './views/stocktake.js';
 import { locationsModal, locationsBody } from './views/locations.js';
 import { archiveSetupView, archiveSetupBody, archiveWfModal, archivePlaceOptions, archivePickTargetModal } from './views/archive-setup.js';
 import { monthKey } from '../domain/units.js';
@@ -76,6 +76,7 @@ import { groupPicker, peopleGroups } from './views/group-picker.js';
 import { historyView, historyResults, buildCsv, toCsv } from './views/history.js';
 import { storageView, folderPicker } from './views/storage.js';
 import { publicLinkView } from './views/public-link.js';
+import { serverControlView, serverStoppedView } from './views/server-control.js';
 import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIELDS, DEFAULT_FIELDS } from './views/relations.js';
 import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
 import { notifyCategory } from '../domain/notifications.js';
@@ -188,6 +189,14 @@ export function createApp(ds, config) {
       new MutationObserver(recalc).observe(document.body, { childList: true, subtree: true }); // 表單剛打開：先算一次
       // 即時更新：別人（或別的分頁）改了資料 → 重新整理畫面並提醒新通知
       ds.realtime.subscribe(() => this.onLiveChange());
+      // 🆕 系統更新過（重新啟動成新版）：提醒重新整理一次（正在填的東西先送出再按）
+      window.addEventListener('storesystem:updated', () => {
+        this._serverUpdated = true;
+        if (!this.session) return location.reload(); // 在登入頁：沒有填到一半的東西，直接換新版
+        if (this._updateToast || this._serverStopped) return;
+        this._updateToast = true;
+        UI.toast('🆕 系統更新了：重新整理一下就是新版（正在填的先送出或存草稿）', 'notify', { duration: 30 * 60_000, action: { label: '🔄 重新整理', onClick: () => location.reload() } });
+      });
       await this.render();
     },
 
@@ -235,7 +244,7 @@ export function createApp(ds, config) {
 
     /** 即時更新（同時間只跑一次，期間又有變動就結束後再跑一次） */
     async onLiveChange() {
-      if (!this.session) return;
+      if (!this.session || this._serverStopped) return; // 🖥️ 系統關掉了：不要一直去問
       // 拖曳中不要重畫：重畫會把拖著的東西換掉，半透明的影子卡在畫面上、放不下去 → 放開後再更新
       if (this.dragPreview?.active() || this.touchDrag?.active()) {
         this._live.dragWait ||= Date.now();
@@ -264,6 +273,7 @@ export function createApp(ds, config) {
     /* ================= 錯誤處理 ================= */
     handleError(err) {
       console.error(err);
+      if (err?.status === 401 && this._serverUpdated) return location.reload(); // 🆕 系統更新後被登出：直接載入新版的登入頁
       if (err?.status === 401 && this.session) {
         this.session = null;
         UI.toast('⚠ 登入已失效，請重新登入', 'warn');
@@ -313,6 +323,7 @@ export function createApp(ds, config) {
     async _render({ live = false } = {}) {
       this.session = await ds.auth.me();
       const user = this.user();
+      if (!user && this._serverUpdated) return location.reload(); // 🆕 系統更新後被登出：直接載入新版的登入頁
       if (!user) return this.renderLogin();
       if (user.mustChangePassword) return this.renderForcePassword({ live });
 
@@ -363,6 +374,7 @@ export function createApp(ds, config) {
         terms: can('settings.manage'),
         storage: can('storage.manage'),
         public: can('public.manage'),
+        server: can('server.manage'),
         relations: false, // 下面算：看得到倉庫或財產
         // 🏷️ 財產：有權限看全部、自己有保管或等接收的、單位主管
         assets: (() => { const a = this.assetSummary || {}; return !!(a.canViewAll || a.canManage || a.canCategories || a.mine || a.receive || a.supervisor); })(),
@@ -559,6 +571,9 @@ export function createApp(ds, config) {
         case 'public':
           await this.renderPublicLink();
           break;
+        case 'server':
+          if (!this._serverStopped) await this.renderServerControl();
+          break;
         case 'audit':
           if (!(live && document.activeElement?.id === 'au-q')) await this.renderAudit({ live }); // 正在打字搜尋時不重畫
           break;
@@ -690,6 +705,7 @@ export function createApp(ds, config) {
       }
       if (view === 'inventory' && warehouseId) this.state.inv = { ...emptyInv(), warehouseId, tab: tab || 'stock' };
       if (view === 'history' && wf) this.state.filters = { ...emptyFilters(), wf };
+      if (view === 'database' && tab) this.state.db = { ...this.state.db, tab };
       if (view === 'relations' && tab) this.state.rel = { ...(this.state.rel || { mode: localStorage.getItem('wfproto.relMode') === 'list' ? 'list' : 'graph', q: '' }), tab, sel: [] };
       if (UI.isModalOpen()) UI.closeModal();
       if (this.state.openRecordId) this.closeDetail();
@@ -1125,6 +1141,8 @@ export function createApp(ds, config) {
       if (can('workflow.manage')) add({ kind: 'action', label: '＋ 新增流程（申請業務）', sub: '⚙️ 流程設定', keys: '流程 新增 業務 表單 聊天 精靈', suggest: true, run: () => this.openWorkflowWizard() });
       if (can('user.manage')) add({ kind: 'action', label: '👑 設定系統管理員、刪除人員', sub: '👥 人員清單 › 點那個人的「編輯」› ⚙️ 進階選項', keys: '系統管理員 管理員 admin 刪除人員 刪人 離職 移除帳號', run: () => { this.go('access'); UI.toast('👥 點那個人的「編輯」→ 打開「⚙️ 進階選項」：系統管理員、刪除這個人', 'info'); } });
       if (can('user.manage')) add({ kind: 'action', label: '＋ 新增人員', sub: '👥 人員清單', keys: '人員 帳號 新增 員工', suggest: true, run: () => { this.go('access'); setTimeout(() => this.openUserForm(), 300); } });
+      if (can('user.manage')) add({ kind: 'action', label: '📥 從 Excel 匯入人員', sub: '👥 人員清單：下載範本（姓名、單位、職稱、分機）→ 選檔案 → 👀 預覽', keys: '匯入 excel 人員 名單 員工 帳號 大量 試算表 xlsx', run: () => this.openUserImport() });
+      if (this._canImportStock()) add({ kind: 'action', label: '📥 從 Excel 匯入庫存', sub: '📦 庫存：倉庫、品項、數量（原本的盤存表、自己的 Excel 清單都可以）', keys: '匯入 excel 庫存 品項 盤存表 盤點 數量 試算表 倉庫 xlsx ods', run: () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('import'), 300); } });
       if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
       add({ kind: 'action', label: '💬 客服小幫手', sub: '問問題、查我的單到哪了、各單位電話、找真人', keys: '客服 幫忙 問題 問 協助 小幫手 聊天 電話 進度', suggest: true, run: () => this.openHelp() });
       add({ kind: 'action', label: '🌙 深色／淺色模式', sub: '切換畫面顏色', keys: '深色 淺色 夜間 主題 顏色', run: () => this.toggleTheme() });
@@ -1457,8 +1475,16 @@ export function createApp(ds, config) {
         case 'finder': return { label: '🔍 找功能', run: () => this.openFinder() };
         case 'inventory': return allowed.inventory ? this._helpGo('📦 庫存', () => this.go('inventory')) : null;
         case 'ann': return this._helpGo('📢 看公告', scrollHome('#h-ann'));
+        case 'server': return allowed.server ? this._helpGo('🖥️ 系統開關', () => this.navTo('server')) : null;
+        case 'stock-import': return this._canImportStock() ? this._helpGo('📥 從 Excel 匯入庫存', () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('import'), 300); }, true) : null;
+        case 'stock-template': return this._canImportStock() ? { label: '⬇ 下載空白範本', run: () => this.stTemplate() } : null;
+        case 'user-import': return this.access.can(this.user(), 'user.manage') ? this._helpGo('📥 從 Excel 匯入人員', () => this.openUserImport(), true) : null;
         default: return null;
       }
+    },
+    /** 能不能匯入庫存：能管理某個倉庫，或能新增倉庫（剛架好、還沒有倉庫） */
+    _canImportStock() {
+      return (this.warehouses || []).some((w) => w.canManage) || this.access.can(this.user(), 'warehouse.manage');
     },
     /** 🙋 找真人：自己的單位主管（自己是主管就往上找）、請系統管理員協助、各單位電話 */
     _helpHuman() {
@@ -6511,6 +6537,12 @@ export function createApp(ds, config) {
       }
     },
     _stManageable() { return this.warehouses.filter((w) => w.canManage && w.active !== false); },
+    /** ⬇ 庫存匯入的空白範本：工作表名稱用現在的倉庫（沒有倉庫就「文具用品」） */
+    stTemplate() {
+      const cur = (this.warehouses || []).find((w) => w.id === this.state.inv.warehouseId);
+      UI.download('庫存匯入範本.xlsx', new Blob([tablesXlsx(stocktakeTemplateSheets(cur?.name))], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載範本：一張工作表＝一個倉庫，填好名稱、單位、數量後回來「📥 從 Excel 匯入」', 'success', { duration: 7000 });
+    },
     _stImportRender() {
       if (!$('#st-import')) return;
       $('#st-import').innerHTML = stocktakeImportBody(this._st.imp, this._stManageable(), { canAddWarehouse: this.access.can(this.user(), 'warehouse.manage') });
@@ -7955,6 +7987,48 @@ export function createApp(ds, config) {
       try { await ds.system.setPublicLink(on); } catch (ex) { return this.handleError(ex); }
       UI.toast(on ? '🌐 公開網址開啟中…（第一次要下載程式，約 1～2 分鐘）' : '🌐 已關閉公開網址', on ? 'info' : 'success');
       await this.renderPublicLink();
+    },
+
+    /* ---------- 🖥️ 系統開關 ---------- */
+    async renderServerControl() {
+      const s = await ds.system.serverInfo();
+      if (this.state.view !== 'server') return;
+      const allowed = this._allowed || {};
+      $('#app-main').innerHTML = serverControlView(s, { canData: !!allowed.database, canStorage: !!allowed.storage });
+    },
+    async setAutostart(on) {
+      if (!on && !confirm('關掉開機自動開啟？\n\n之後這台電腦重開機，要有人雙擊 start 系統才會開。')) return;
+      try { await ds.system.setAutostart(on); } catch (ex) { return this.handleError(ex); }
+      UI.toast(on ? '🖥️ 已打開開機自動開啟' : '🖥️ 已關掉開機自動開啟', 'success');
+      await this.renderServerControl();
+    },
+    /** ⏻ 關閉／🔄 重新啟動整個系統：回應送回來後伺服器才關；重新啟動就等它回來再重新整理 */
+    async serverPower(action) {
+      const restart = action === 'restart';
+      const s = await ds.system.serverInfo().catch(() => ({}));
+      const far = s.here ? '' : '\n\n⚠ 你不在架系統的電腦上：關掉後要有人到那台電腦雙擊 start（或重新開機）才能再開。';
+      const msg = restart
+        ? '重新啟動系統？\n\n大約 10 秒大家都連不上；資料不會不見（沒勾「保持登入」的人要重新登入）。'
+        : `關閉整個系統？\n\n所有人都會馬上連不上（正在填的東西沒送出會不見）。關閉前會自動備份一份。${far}`;
+      if (!confirm(msg)) return;
+      if (!restart && !confirm('確定要關閉？關掉後網頁上沒辦法再打開。')) return;
+      let out;
+      try { out = await ds.system.serverPower(action); } catch (ex) { return this.handleError(ex); }
+      this._serverStopped = true;
+      $('#app-main').innerHTML = serverStoppedView({ restart, backup: out?.backup || '', backupProblem: out?.backupProblem || '' });
+      if (!restart) return;
+      // 等舊的關掉（約 1 秒）再開始問：首頁打得開就重新整理
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = Date.now() + 90_000;
+      await wait(3000);
+      while (Date.now() < until) {
+        try {
+          const r = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) });
+          if (r.ok) return location.reload();
+        } catch { /* 還沒好 */ }
+        await wait(1500);
+      }
+      $('#app-main').innerHTML = serverStoppedView({ restart, failed: true });
     },
 
     copyText(text) {

@@ -3,6 +3,8 @@ server/data/
 server/trial-data/
 server/storage.json
 server/.data-locations.json
+server/autostart.json
+server/.control-*.json
 *.ods
 *.xlsx
 *.xls

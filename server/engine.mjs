@@ -296,6 +296,7 @@ const ROUTES = [
   ['GET', '/system/storage', () => ds.system.storage()],
   ['GET', '/system/storage/allowed', () => ds.system.storageAllowed()],
   ['GET', '/system/public/allowed', () => ds.system.publicAllowed()],
+  ['GET', '/system/server/allowed', () => ds.system.serverAllowed()], // 🖥️ 系統開關：開關、關閉、重新啟動由 server.py 做
   ['PUT', '/system/archive-files', (p, qs, b) => ds.system.setArchiveFiles(b)],
 ].map(([method, pattern, fn]) => {
   const names = [];

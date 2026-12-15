@@ -132,7 +132,8 @@ def _encoded(script):
 
 def _ps(script, timeout=120):
     return subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                           '-EncodedCommand', _encoded(script)], capture_output=True, timeout=timeout)
+                           '-EncodedCommand', _encoded(script)], capture_output=True, timeout=timeout,
+                          creationflags=0x08000000 if os.name == 'nt' else 0)  # 背景執行時不要跳出黑色視窗
 
 
 def _rules():

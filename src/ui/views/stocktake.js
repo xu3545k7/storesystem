@@ -28,7 +28,7 @@ export function stocktakeModal(p) {
       </div>
       <p class="text-slate-700">跟原本的試算表一樣：編號、名稱、單位、本月盤存、本月進庫、本月領用、本月餘存、備考（本月餘存 ＝ 盤存 ＋ 進庫 − 領用）。</p>
       ${canImport ? `<div role="tablist" class="flex gap-2">${tabBtn('export', '⬇ 匯出')}${tabBtn('import', '📥 匯入')}</div>` : ''}
-      <div id="st-panel" class="space-y-4">${p.tab === 'import' && canImport ? importPanel() : exportPanel(p)}</div>
+      <div id="st-panel" class="space-y-4">${p.tab === 'import' && canImport ? importPanel({ hasWarehouses: p.warehouses.some((w) => w.canView) }) : exportPanel(p)}</div>
     </div>`;
 }
 
@@ -89,17 +89,43 @@ export function stocktakePreview(sheets) {
     </details>`).join('')}</div>`;
 }
 
-function importPanel() {
+/**
+ * 📥 庫存匯入範本（還沒有庫存、沒有盤存表的時候）：一張工作表＝一個倉庫（工作表名稱就是倉庫名稱）＋說明
+ *   欄名用匯入認得的：名稱、單位、數量（＝本月餘存）、備考
+ */
+export function stocktakeTemplateSheets(warehouseName = '文具用品') {
+  const sheet = String(warehouseName || '文具用品').replace(/[[\]*?:/\\]/g, '').slice(0, 31) || '文具用品';
+  const help = [
+    ['怎麼填', `一張工作表＝一個倉庫，工作表的名字就是倉庫名稱（現在是「${sheet}」，可以改）。要好幾個倉庫：複製這張工作表、改名字`],
+    ['名稱', '必填：品項名稱，例如 原子筆（藍）、A4 影印紙'],
+    ['單位', '例如 支、盒、包、箱'],
+    ['數量', '現在實際有多少；沒填數量的那一列會略過'],
+    ['備考', '選填'],
+    ['', ''],
+    ['已經有 Excel 清單？', '不用照這個範本：只要有「名稱」（或品名）和「數量」（或本月餘存、結存）這兩欄，直接匯入就認得；原本的盤存表也可以'],
+    ['匯入', '📦 庫存 →「📥 從 Excel 匯入」→ 選這個檔案 → 先看比對結果（會新增哪些倉庫、品項）→ 按「確定匯入」才寫入'],
+  ];
+  return [
+    { name: sheet, title: '庫存匯入', noTitle: true, onlyColumns: true, headers: ['名稱', '單位', '數量', '備考'], rows: [], widths: ['6cm', '2cm', '2.5cm', '5cm'] },
+    { name: '說明', title: '怎麼填', headers: ['項目', '說明'], rows: help, widths: ['4cm', '18cm'] },
+  ];
+}
+
+function importPanel({ hasWarehouses = true } = {}) {
   return `
     <label for="st-file" id="st-drop" class="block rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50 p-5 text-center cursor-pointer hover:bg-blue-100"
       ondragover="event.preventDefault(); this.classList.add('ring-4')" ondragleave="this.classList.remove('ring-4')" ondrop="App.stDrop(event)">
       <span class="text-4xl" aria-hidden="true">📥</span>
-      <span class="block font-bold text-lg text-blue-900">選擇盤存表檔案</span>
+      <span class="block font-bold text-lg text-blue-900">選擇 Excel 檔案（盤存表、庫存清單）</span>
       <span class="block text-slate-700">.ods、.xlsx、.csv（電腦上也可以把檔案拖到這裡）</span>
       <input id="st-file" type="file" accept=".ods,.xlsx,.csv,.tsv,.txt,.numbers" class="sr-only" onchange="App.stPickFile(this)">
     </label>
-    <p class="text-sm text-slate-700">表上要有「名稱」「單位」「本月餘存」欄。<b>本月餘存會當成現在的實際數量</b>：跟系統不一樣的記成盤點調整、表上的新品名直接新增品項，單位、備考跟著表更新。先看比對結果，按「確定匯入」才寫入。
-      <button type="button" onclick="App.stTab('export')" class="underline font-semibold text-blue-800">沒有檔案？先匯出一份來填</button></p>
+    <p class="text-sm text-slate-700">原本的盤存表、自己的 Excel 清單都可以：要有「名稱」（或品名）和「數量」（或本月餘存）欄，單位、備考選填；一張工作表＝一個倉庫。<b>數量會當成現在的實際數量</b>：跟系統不一樣的記成盤點調整、表上的新品名直接新增品項${hasWarehouses ? '' : '、還沒有的倉庫一起建立'}。先看比對結果，按「確定匯入」才寫入。</p>
+    <div class="flex flex-wrap items-center gap-2 text-sm">
+      <span class="text-slate-700">沒有檔案？</span>
+      <button type="button" onclick="App.stTemplate()" class="min-h-[44px] px-3 rounded-xl border-2 border-green-700 bg-white text-green-800 font-bold hover:bg-green-50">⬇ 下載空白範本（Excel）</button>
+      ${hasWarehouses ? '<button type="button" onclick="App.stTab(\'export\')" class="min-h-[44px] px-2 underline font-semibold text-blue-800">或先匯出現在的一份來填</button>' : ''}
+    </div>
     <div id="st-import" class="space-y-3" aria-live="polite"></div>`;
 }
 
