@@ -24,6 +24,7 @@ import { CALC_OPS, CALC_SOURCE_TYPES, cleanCalc, refKey, evalFormula, calcText }
 import { autoMap, sourceOptions } from '../../domain/registers.js';
 import { condFields, COND_OPS, NO_VALUE_OPS, APPLICANT_UNIT_FIELD, MAX_RULES, describeWhen, cleanWhen, allStageTasks, cleanTimeout, describeTimeout, describeTimeouts, timeoutLevels, timeoutShort, nextLevelAfter, TIMEOUT_MAX_LEVELS, TIMEOUT_ENDS, TIMEOUT_TYPES, TIMEOUT_UNITS, TIMEOUT_ACTIONS, PASS_TEXT, stageElse, taskElse, stageGroups, groupConds, openElses, branchStart } from '../../domain/conditions.js';
 import { UI } from '../components.js';
+import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, fillNotifyText, notifyVarGroups, varNames, knownVar, hasSummaryVar, hasApplicantVar, trimTail } from '../../domain/notify-vars.js';
 import { deletedSection } from './trash.js';
 
 const ICONS = ['📦', '🔧', '🧹', '🚗', '💊', '🍱', '🧾', '📋', '🛏️', '🔑', '🧺', '🖨️'];
@@ -475,19 +476,91 @@ function modeRadios(name, path, current, modes) {
 /**
  * 🔘 按鈕與通知文字：每一步自己的說法（請假「准假／不准」、領用「已領到」…）；沒填＝預設
  *   NOTIFY 只有通知內容（放在步驟本身，不收進進階）
+ *   通知文字可以放變數（{下週三}、{申請人}、欄位名稱…）：旁邊「＋ 插入變數」，下面即時預覽
  */
 const NOTIFY_VERB = { APPROVE: '請審核', CONFIRM: '請確認' };
-function textsBox(t, p, id) {
-  const input = (key, label, ph, max, hint = '') => `
-    <div class="min-w-0 flex-1 basis-40">
-      <label for="${id(key)}" class="block font-bold mb-1">${label}</label>
-      <input id="${id(key)}" value="${esc(t[key] || '')}" maxlength="${max}" placeholder="${esc(ph)}" class="${INPUT}" oninput="App.wfSet('${p}.${key}', this.value)">
-      ${hint ? `<p class="text-sm text-slate-600 mt-1">${hint}</p>` : ''}
+const NOTIFY_DEFAULT = (t, key) => ({
+  notify_text: t.type === 'NOTIFY' ? (t.label || '步驟名稱') : `${NOTIFY_VERB[t.type] || '請處理'}「${t.label || '步驟名稱'}」`,
+  reject_notify: '申請已被駁回',
+  return_notify: '被退回補正',
+}[key]);
+/** 步驟在第幾階段（path：stages.2.tasks.0） */
+const stageOfPath = (p) => Number(/^stages\.(\d+)\./.exec(p)?.[1] ?? -1);
+
+/**
+ * 💬 通知文字的預覽：變數換成範例（日期以今天送出算），給經手的人加「（申請人・單位）」、最後接申請摘要
+ *   App.wfNotifyInput 打字時也呼叫這個，只換掉這一行
+ */
+export function notifyPreviewHtml(t, key, value, inputId) {
+  const draft = editorCtx.draft || {};
+  const raw = String(value || '').trim();
+  const rec = { snapshot: draft, data: {}, applicantName: '王小明', unitName: '一堂', id: `${draft.prefix || 'XX'}-…` };
+  let head = raw ? fillNotifyText(raw, rec, { sample: true }) : NOTIFY_DEFAULT(t, key);
+  const slots = (t.type === 'NOTIFY' ? t.targets : t.assignees) || [];
+  const onlyApplicant = slots.length > 0 && slots.every((x) => x === APPLICANT);
+  let tail = '';
+  if (key === 'notify_text') {
+    tail = `${onlyApplicant || hasApplicantVar(raw) ? '' : '（申請人・單位）'}${hasSummaryVar(raw, draft) ? '' : '：申請摘要（品項全部列出）'}`;
+  } else if (key === 'reject_notify') tail = '：駁回的原因';
+  else tail = `（${t.label || '步驟名稱'}・經手人）：要補正什麼${raw ? '' : '。請修改後重新送出'}`;
+  if (tail && key !== 'return_notify') head = trimTail(head); // 跟引擎一樣：後面還要接東西時，結尾的「：」拿掉
+  const bad = [...new Set(varNames(raw))].filter((v) => !knownVar(v, draft.fields));
+  const si = stageOfPath(t._path || '');
+  const late = si < 0 ? [] : (draft.fields || []).filter((f) => f.fill_at && varNames(raw).includes(String(f.label || '').trim()))
+    .filter((f) => (draft.stages || []).findIndex((st) => st.tasks.some((x) => x.id === f.fill_at)) >= si);
+  return `<div id="${inputId}-pv" class="mt-1 text-sm" aria-live="polite">
+    <p class="text-slate-600">👀 ${key === 'notify_text' ? '對方' : '申請人'}會收到<span class="whitespace-nowrap">（以今天送出為例）</span>：【${esc(draft.name || '流程名稱')}】單號｜<b class="text-slate-900">${esc(head)}</b>${esc(tail)}</p>
+    ${bad.length ? `<p class="font-semibold text-red-700">⚠ ${bad.map((v) => `{${esc(v)}}`).join('、')} 系統不認得：要用欄位名稱，或從「＋ 插入變數」挑</p>` : ''}
+    ${late.length ? `<p class="font-semibold text-red-700">⚠「${esc(late.map((f) => f.label).join('、'))}」要到後面才填，這時候還沒有：請把這一步移到填的那一步後面</p>` : ''}
+  </div>`;
+}
+
+/** 通知文字下面：＋ 插入變數（分類收起來）＋ 預覽 */
+function notifyVarsBox(t, p, key, inputId) {
+  const draft = editorCtx.draft || {};
+  const si = stageOfPath(p);
+  const stageOf = (taskId) => (draft.stages || []).findIndex((st) => st.tasks.some((x) => x.id === taskId));
+  const fillLabel = (taskId) => (draft.stages || []).flatMap((st) => st.tasks).find((x) => x.id === taskId)?.label || '後面的步驟';
+  const groups = notifyVarGroups(draft.fields, {
+    ready: (f) => stageOf(f.fill_at) >= 0 && stageOf(f.fill_at) < si,
+    lateNote: (f) => `（「${fillLabel(f.fill_at)}」才填，這時候還沒有）`,
+  });
+  const picker = groupPicker({ id: `nv-${inputId}`, label: '＋ 插入變數（日期、申請人、欄位…）', groups, small: true, searchMin: 12, searchPh: '🔍 打字找（例：週三、申請人、時間）',
+    pick: (v) => `App.wfInsertVar('${inputId}', '${p}.${key}', ${JSON.stringify(v)})` });
+  return `${notifyPreviewHtml({ ...t, _path: p }, key, t[key], inputId)}<div class="mt-1">${picker}</div>`;
+}
+
+/**
+ * 📝 通知完要對方回填（例如通知倉庫備貨 → 倉庫填「可提供時間」→ 再通知申請人這個時間）
+ *   一鍵改成「處理」步驟＋這一步要填的欄位；同一階段通知申請人的步驟移到後面、帶上這個時間（App.wfNotifyToReply）
+ */
+function replyBox(t, si, ti) {
+  if (!t.id) return '';
+  const stage = editorCtx.draft?.stages?.[si];
+  const toApplicant = (stage?.tasks || []).filter((x) => x !== t && x.type === 'NOTIFY' && (x.targets || []).includes(APPLICANT));
+  return `
+    <div class="mt-3 rounded-xl border-2 border-dashed border-slate-300 bg-white/70 px-3">
+      ${foldBox(`${t.id}:reply`, '📝 <b>通知完要對方回填？</b><span class="text-sm text-slate-600">（例如倉庫填可提供的時間）</span>', `
+        <p class="text-sm text-slate-600">改成「處理」步驟：被通知的人按「已回覆」時填一格「可提供時間」（欄位名稱、種類之後都可以改，例如改成 📅 日期）。後面的通知可以用 <b>{可提供時間}</b> 帶出這個時間。</p>
+        ${toApplicant.length ? `<p class="mt-1 text-sm font-semibold text-slate-700">同一階段的「${esc(toApplicant.map((x) => x.label).join('、'))}」會移到後面，等填好再通知申請人，並帶上這個時間。</p>` : ''}
+        <button type="button" onclick="App.wfNotifyToReply(${si}, ${ti})" class="mt-2 min-h-[44px] px-4 rounded-xl border-2 border-blue-600 bg-white font-semibold text-blue-800 hover:bg-blue-50">📝 改成要回填的步驟</button>`)}
     </div>`;
-  const wf = editorCtx.draft?.name || '流程名稱';
-  const defNotify = t.type === 'NOTIFY' ? (t.label || '步驟名稱') : `${NOTIFY_VERB[t.type] || '請處理'}「${t.label || '步驟名稱'}」`;
-  const notify = input('notify_text', t.type === 'NOTIFY' ? '通知內容' : '輪到時的通知內容', defNotify, 60,
-    `對方會收到：【${esc(wf)}】單號｜<b>${esc(t.notify_text || defNotify)}</b>：申請摘要。沒填＝「${esc(defNotify)}」。`);
+}
+
+function textsBox(t, p, id) {
+  const input = (key, label, ph, max, hint = '') => {
+    const vars = NOTIFY_TEXT_KEYS.includes(key);
+    return `
+    <div class="min-w-0 flex-1 ${vars ? 'basis-full' : 'basis-40'}">
+      <label for="${id(key)}" class="block font-bold mb-1">${label}</label>
+      <input id="${id(key)}" value="${esc(t[key] || '')}" maxlength="${max}" placeholder="${esc(ph)}" class="${INPUT}" oninput="${vars ? `App.wfNotifyInput(this, '${p}.${key}')` : `App.wfSet('${p}.${key}', this.value)`}">
+      ${hint ? `<p class="text-sm text-slate-600 mt-1">${hint}</p>` : ''}
+      ${vars ? notifyVarsBox(t, p, key, id(key)) : ''}
+    </div>`;
+  };
+  const VAR_HINT = '可以放 <b>{下週三}</b>、<b>{申請人}</b>、欄位名稱（例：<b>{可提供時間}</b>）等變數，送出通知時換成真的值；固定的時間直接打，例：「請於{最近的週三} 下午 2 點到倉庫領取」。';
+  const notify = input('notify_text', t.type === 'NOTIFY' ? '通知內容' : '輪到時的通知內容', NOTIFY_DEFAULT(t, 'notify_text'), NOTIFY_TEXT_MAX,
+    `${VAR_HINT}沒填＝「${esc(NOTIFY_DEFAULT(t, 'notify_text'))}」。`);
   if (t.type === 'NOTIFY') return `<div class="mt-3">${notify}</div>`;
   const back = input('return_text', '退回按鈕', '退回', 10, '例：請補資料、退回重做');
   const buttons = t.type === 'APPROVE'
@@ -496,10 +569,8 @@ function textsBox(t, p, id) {
       ? `${input('action_text', '確認按鈕', '確認沒問題', 10, '例：已領到、已修好、已收到')}${input('problem_text', '「有問題」按鈕', '有問題', 10, '例：沒收到、還沒修好')}`
       : `${input('action_text', '完成按鈕', '完成', 10, '例：已發放、已訂好、已維修完成')}${back}`;
   // 申請人收到的：被駁回、被退回補正時的那句話（後面一樣接原因）
-  const rejectNotify = t.type === 'APPROVE' ? input('reject_notify', '駁回時通知申請人', '申請已被駁回', 60,
-    `申請人會收到：【${esc(wf)}】單號｜<b>${esc(t.reject_notify || '申請已被駁回')}</b>：駁回的原因`) : '';
-  const returnNotify = t.type !== 'CONFIRM' ? input('return_notify', '退回補正時通知申請人', '被退回補正', 60,
-    `申請人會收到：【${esc(wf)}】單號｜↩ <b>${esc(t.return_notify || '被退回補正')}</b>（${esc(t.label || '步驟名稱')}・經手人）：要補正什麼${t.return_notify ? '' : '。請修改後重新送出'}`) : '';
+  const rejectNotify = t.type === 'APPROVE' ? input('reject_notify', '駁回時通知申請人', NOTIFY_DEFAULT(t, 'reject_notify'), NOTIFY_TEXT_MAX) : '';
+  const returnNotify = t.type !== 'CONFIRM' ? input('return_notify', '退回補正時通知申請人', NOTIFY_DEFAULT(t, 'return_notify'), NOTIFY_TEXT_MAX) : '';
   const changed = TEXT_KEYS.map((k) => t[k]).filter(Boolean);
   const sum = changed.length
     ? `🔘 <b>按鈕與通知文字</b>：${changed.slice(0, 2).map((x) => `「${esc(x)}」`).join('、')}${changed.length > 2 ? ` 等 ${changed.length} 個` : ''}`
@@ -530,7 +601,8 @@ function taskEditor(t, si, ti, stage, users) {
       <p class="font-bold mt-3 mb-1">要通知誰？</p>
       ${slotPicker({ path: `${p}.targets`, slots: t.targets || [], users, allowApplicant: true, allowUnitSupervisor: true, addLabel: '＋ 加入通知對象' })}
       <p class="text-sm text-slate-600 mt-1">選職稱會通知該職稱的所有人；被通知的人可以檢視這張單據。</p>
-      ${textsBox(t, p, id)}`;
+      ${textsBox(t, p, id)}
+      ${replyBox(t, si, ti)}`;
   } else if (t.type === 'CONFIRM') {
     body = `
       <p class="mt-2 rounded-lg bg-white border-2 border-teal-400 px-3 py-2 text-teal-900">「確認」和「審核」很像，但不是決定准不准，而是請某人<b>確認一件事</b>，例如東西有沒有領到、有沒有修好。按「⚠️ 有問題」不會結束這張單：會通知前一步實際經手的人（例如發東西的人）處理，處理好再確認一次。經手的人也可以按「🔔 提醒確認」。</p>

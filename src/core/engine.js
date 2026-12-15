@@ -33,7 +33,8 @@
 import { applyCalcs } from '../domain/calc.js';
 import { displayName, isActive } from '../domain/constants.js';
 import { userSlot, resolveSlots, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, ASSIGNEE_SUPERVISOR, isSupervisorSlot } from '../domain/assignees.js';
-import { snapshotOf, summaryOf, findTask, deductTaskOf, stockOutText, activeTasks, returnTargets } from '../domain/workflows.js';
+import { snapshotOf, fullSummaryOf, findTask, deductTaskOf, stockOutText, activeTasks, returnTargets } from '../domain/workflows.js';
+import { fillNotifyText, hasSummaryVar, hasApplicantVar, trimTail } from '../domain/notify-vars.js';
 import { archiveSeqKey, buildArchive } from '../domain/archives.js';
 import { QUOTA_TASK_ID, supervisorChain } from '../domain/units.js';
 import { crossesLow } from '../domain/inventory.js';
@@ -109,11 +110,26 @@ export function createEngine({
     actorId: 'system', actorName: '系統', time: now(),
   });
 
-  function send(rec, recipients, text, out) {
-    recipients.forEach((u) => out.notifications.push({ userId: u.id, recordId: rec.id, text }));
+  /** @param {{ cat?: string }} [extra] cat：🔔 通知分類（輪到他＝'todo'，自訂的通知文字也分到「📥 要我處理」） */
+  function send(rec, recipients, text, out, extra = {}) {
+    recipients.forEach((u) => out.notifications.push({ userId: u.id, recordId: rec.id, text, ...extra }));
     remember(rec, recipients);
     watch(rec, recipients);
   }
+  /** 自訂的通知文字：{下週三}、{申請人}、{可提供時間}… 換成真的值（以送出這一刻算） */
+  const fillText = (rec, text) => fillNotifyText(text, rec, { now: now(), summary: fullSummaryOf });
+  /** 後面還要接（申請人・單位）／摘要的：結尾自己打的「：」拿掉 */
+  const fillHead = (rec, text) => trimTail(fillText(rec, text));
+  /** 給經手的人（不是申請人）的通知：加「（申請人・單位）」；自訂文字已經放了 {申請人} 就不重複 */
+  const whoOf = (rec, raw = '') => (hasApplicantVar(raw) ? '' : `（${rec.applicantName || ''}${rec.unitName ? `・${rec.unitName}` : ''}）`);
+  /** 通知最後接的申請摘要：品項全部列出（倉庫才知道要備什麼）；自訂文字已經放了摘要裡的欄位／{申請內容} 就不重複 */
+  const summaryTail = (rec, raw = '') => {
+    if (hasSummaryVar(raw, rec.snapshot)) return '';
+    const sum = fullSummaryOf(rec);
+    return sum ? `：${sum}` : '';
+  };
+  /** 一群人分成申請人自己／其他人（其他人的通知多「（申請人・單位）」） */
+  const splitApplicant = (rec, list) => [list.filter((u) => u.id === rec.applicantId), list.filter((u) => u.id !== rec.applicantId)];
 
   /**
    * 原本流程排的人現在輪到誰：依序審核只有目前順位，其他方式是清單中所有人
@@ -149,10 +165,15 @@ export function createEngine({
     // 扣庫存的步驟：提醒操作者「按下完成時系統會自動扣庫存」
     const stockNote = task.id === deductTaskOf(rec.snapshot) && !rec.stockOut ? `｜📦 完成時系統會自動${stockOutText(rec)}` : '';
     const again = rec.returns?.length ? '（補正後重新送出）' : '';
-    const text = task.gate === 'quota' && rec.quota
+    const raw = lead ? '' : task.notify_text || '';
+    // 通知內容可以自訂（可以放 {下週三}、{申請人}、欄位…）；給別人的加「（申請人・單位）」，最後接完整的申請摘要
+    const textFor = (forApplicant) => (task.gate === 'quota' && rec.quota
       ? `【${rec.snapshot.name}】${rec.id}｜超量申請請審核${again}（${rec.applicantName}・${rec.unitName}）：${quotaSummary(rec.quota)}｜需求說明：${rec.quota.reason}`
-      : `【${rec.snapshot.name}】${rec.id}｜${lead || `${task.notify_text || `${verb}「${task.label}」`}${again}`}：${summaryOf(rec)}${stockNote}${tail}`; // 通知內容可以自訂
-    send(rec, people, text, out);
+      : `【${rec.snapshot.name}】${rec.id}｜${lead || `${raw ? fillHead(rec, raw) : `${verb}「${task.label}」`}${again}`}${forApplicant ? '' : whoOf(rec, raw)}${summaryTail(rec, raw)}${stockNote}${tail}`);
+    const [self, others] = splitApplicant(rec, people);
+    const text = textFor(false);
+    if (others.length) send(rec, others, text, out, { cat: 'todo' });
+    if (self.length) send(rec, self, textFor(true), out, { cat: 'todo' });
     // 職務代理：負責的人請假 → 代理人也收到（標「代 某某」）；不一路代下去，也不代申請人自己的單
     const forDeputy = new Map();
     people.forEach((p) => (delegates.of(p.id) || []).forEach((d) => {
@@ -160,7 +181,7 @@ export function createEngine({
       if (!forDeputy.has(d.id)) forDeputy.set(d.id, { d, names: [] });
       forDeputy.get(d.id).names.push(p.name);
     }));
-    forDeputy.forEach(({ d, names }) => send(rec, [d], `【代 ${names.join('、')}】${text}`, out));
+    forDeputy.forEach(({ d, names }) => send(rec, [d], `【代 ${names.join('、')}】${text}`, out, { cat: 'todo' }));
     out.events.push({ type: 'notify', recordId: rec.id, label: `${verb}「${task.label}」`, names: people.map(displayName).join('、') });
   }
 
@@ -219,7 +240,12 @@ export function createEngine({
 
     if (task.type === 'NOTIFY') {
       const recipients = resolveSlots(task.targets, users(), rec, org);
-      send(rec, recipients, `【${rec.snapshot.name}】${rec.id}｜${task.notify_text || task.label}：${summaryOf(rec)}`, out);
+      // 通知內容可以放 {下週三}、{可提供時間}（前面的人填的）…；給別人（例如倉庫）的加「（申請人・單位）」＋完整品項
+      const raw = task.notify_text || '';
+      const head = `【${rec.snapshot.name}】${rec.id}｜${raw ? fillHead(rec, raw) : task.label}`;
+      const [self, others] = splitApplicant(rec, recipients);
+      if (others.length) send(rec, others, `${head}${whoOf(rec, raw)}${summaryTail(rec, raw)}`, out);
+      if (self.length) send(rec, self, `${head}${summaryTail(rec, raw)}`, out);
       const names = recipients.map(displayName).join('、') || '（無對象）';
       rec.history.push({ ...systemEntry(task), action: 'notify', note: `已通知：${names}` });
       out.events.push({ type: 'notify', recordId: rec.id, label: task.label, names });
@@ -390,7 +416,7 @@ export function createEngine({
   function rejectTask(rec, def, st, out, note = '') {
     out.notifications.push({
       userId: rec.applicantId, recordId: rec.id,
-      text: `【${rec.snapshot.name}】${rec.id}｜${def.reject_notify || '申請已被駁回'}${note ? `：${note}` : ''}`, // 駁回時通知申請人的話可以自訂
+      text: `【${rec.snapshot.name}】${rec.id}｜${def.reject_notify ? fillHead(rec, def.reject_notify) : '申請已被駁回'}${note ? `：${note}` : ''}`, // 駁回時通知申請人的話可以自訂
     });
     out.events.push({ type: 'reject', recordId: rec.id, label: def.label });
     if (laterRoutesReject(rec, def)) {
@@ -513,7 +539,7 @@ export function createEngine({
     });
     lowStock.forEach((a) => out.events.push({ type: 'lowstock', recordId: record.id, label: a.name, names: a.left, warehouseId: a.warehouseId }));
     // 🤝 別人幫他填的：讓申請人知道有這張單（之後的進度照樣通知他）
-    if (record.filedBy) send(record, users().filter((u) => u.id === record.applicantId), `【${record.snapshot.name}】${record.id}｜🤝 ${record.filedBy.name}幫你送出了申請：${summaryOf(record)}`, out);
+    if (record.filedBy) send(record, users().filter((u) => u.id === record.applicantId), `【${record.snapshot.name}】${record.id}｜🤝 ${record.filedBy.name}幫你送出了申請：${fullSummaryOf(record)}`, out);
     advance(record, out);
     return { record, ...out };
   }
@@ -628,7 +654,8 @@ export function createEngine({
       rec.returned = { taskId, label: def.label, byId: user.id, byName: actorName, time: entry.time, note };
       out.notifications.push({
         userId: rec.applicantId, recordId: rec.id,
-        text: `【${rec.snapshot.name}】${rec.id}｜↩ ${def.return_notify || '被退回補正'}（${def.label}・${actorName}）：${note}${def.return_notify ? '' : '。請修改後重新送出'}`, // 退回時通知申請人的話可以自訂
+        text: `【${rec.snapshot.name}】${rec.id}｜↩ ${def.return_notify ? fillText(rec, def.return_notify) : '被退回補正'}（${def.label}・${actorName}）：${note}${def.return_notify ? '' : '。請修改後重新送出'}`, // 退回時通知申請人的話可以自訂
+        cat: 'todo', // 要申請人改好重送：自訂的文字也分到「📥 要我處理」
       });
       // 同時在等的其他步驟（同一階段）：先不用處理
       const others = waiting.filter((u, i) => waiting.findIndex((x) => x.id === u.id) === i);
@@ -741,7 +768,7 @@ export function createEngine({
       const u = users().find((p) => p.id === x.userId && p.active);
       x.notified = true;
       if (!u) return;
-      send(rec, [u], `【${rec.snapshot.name}】${rec.id}｜${x.addedByName}請你${SIGN_KINDS[x.kind].verb}「${def.label}」：${summaryOf(rec)}${x.note ? `｜${x.note}` : ''}`, out);
+      send(rec, [u], `【${rec.snapshot.name}】${rec.id}｜${x.addedByName}請你${SIGN_KINDS[x.kind].verb}「${def.label}」：${fullSummaryOf(rec)}${x.note ? `｜${x.note}` : ''}`, out);
     });
   }
 
@@ -835,7 +862,7 @@ export function createEngine({
       stageIndex: def.stageIndex, taskId, type: def.type, label: def.label,
       actorId: user.id, actorName, time: t, action: 'remind', note, names,
     });
-    send(rec, people, `【${rec.snapshot.name}】${rec.id}｜🔔 ${actorName}請你確認「${def.label}」：${summaryOf(rec)}${note ? `｜${note}` : ''}`, out);
+    send(rec, people, `【${rec.snapshot.name}】${rec.id}｜🔔 ${actorName}請你確認「${def.label}」：${fullSummaryOf(rec)}${note ? `｜${note}` : ''}`, out);
     out.events.push({ type: 'remind', recordId: rec.id, label: def.label, names });
     rec.updatedAt = t;
     return { record: rec, ...out };
@@ -904,20 +931,20 @@ export function createEngine({
         remember(rec, targets);
         watch(rec, targets);
         rec.history.push({ ...entry, note: `${note}（${deputies.length ? '職務代理人' : '指定的人'}）`, names: targets.map(displayName).join('、') });
-        send(rec, targets, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}（原本：${before.map(displayName).join('、') || '未指定'}），轉給你${verb}：${summaryOf(rec)}`, out);
+        send(rec, targets, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}（原本：${before.map(displayName).join('、') || '未指定'}），轉給你${verb}：${fullSummaryOf(rec)}`, out);
         send(rec, before.filter((u) => !targets.some((x) => x.id === u.id)), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，已轉給 ${targets.map(displayName).join('、')} ${verb}`, out);
       } else if (to.action === 'notify' && !targets.length) {
         // 要通知的人一個都找不到（例如負責的人沒有主管）：至少再提醒負責的人一次
-        send(rec, currentAssignees(rec, def, st), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，請盡快處理：${summaryOf(rec)}`, out);
+        send(rec, currentAssignees(rec, def, st), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，請盡快處理：${fullSummaryOf(rec)}`, out);
         rec.history.push({ ...entry, note: `${note}（找不到要通知的人，改成再提醒一次）` });
       } else if (to.action === 'reassign') {
         // 沒有代理人、也沒有指定的人可以轉：至少再提醒一次
-        send(rec, currentAssignees(rec, def, st), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，請盡快處理（找不到可以轉的人）：${summaryOf(rec)}`, out);
+        send(rec, currentAssignees(rec, def, st), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，請盡快處理（找不到可以轉的人）：${fullSummaryOf(rec)}`, out);
         rec.history.push({ ...entry, note: `${note}（找不到可以轉的人，改成再提醒一次）` });
       } else if (to.action === 'remind' || to.action === 'notify') {
         const people = to.action === 'remind' ? currentAssignees(rec, def, st) : targets;
         const verb = { APPROVE: '審核', CONFIRM: '確認' }[def.type] || '處理';
-        send(rec, people, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」已經 ${to.after} ${to.unit === 'hour' ? '小時' : '天'}沒有${verb}${to.action === 'remind' ? '，請盡快處理' : `（負責：${currentAssignees(rec, def, st).map(displayName).join('、') || '未指定'}）`}：${summaryOf(rec)}`, out);
+        send(rec, people, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」已經 ${to.after} ${to.unit === 'hour' ? '小時' : '天'}沒有${verb}${to.action === 'remind' ? '，請盡快處理' : `（負責：${currentAssignees(rec, def, st).map(displayName).join('、') || '未指定'}）`}：${fullSummaryOf(rec)}`, out);
         rec.history.push(entry);
       } else if (to.action === 'reject' && def.type === 'APPROVE') {
         rec.history.push({ ...entry, action: 'reject', note: `${note}（逾時沒有審核）` });

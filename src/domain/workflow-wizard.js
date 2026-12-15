@@ -26,6 +26,7 @@
  */
 import { APPLICANT, EVERYONE, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, ASSIGNEE_SUPERVISOR } from './assignees.js';
 import { COND_OPS, NO_VALUE_OPS, nextLevelAfter } from './conditions.js';
+import { NOTIFY_TEXT_MAX } from './notify-vars.js';
 
 /** 模板裡還沒指定人的步驟（例如「報修」的維修處理）：聊天裡接著問 */
 export const tplOpenTasks = (tpl) => (tpl?.flow?.stages || []).flatMap((st) => st.tasks || [])
@@ -69,13 +70,13 @@ export function wizTextSlots(ans = {}) {
     out.push({ key: 'reject_text', label: '審核：不同意的按鈕', ph: '駁回', max: 10, hint: k?.approve ? `例：${k.approve[1]}` : '例：不同意' });
   }
   if (ans.confirm) {
-    out.push({ key: 'confirm_notify', label: `請申請人按「${ans.confirm}」時，通知他說`, ph: `請確認「確認${String(ans.confirm).replace(/^已/, '')}」`, max: 60, hint: ans.stock ? '例：東西備好了，請到倉庫領取，領到請按確認' : '例：處理好了，請確認' });
+    out.push({ key: 'confirm_notify', label: `請申請人按「${ans.confirm}」時，通知他說`, ph: `請確認「確認${String(ans.confirm).replace(/^已/, '')}」`, max: NOTIFY_TEXT_MAX, hint: ans.stock ? '例：東西備好了，請於{最近的週三} 下午 2 點到倉庫領取，領到請按確認（{最近的週三} 會換成日期）' : '例：處理好了，請確認' });
     out.push({ key: 'problem_text', label: '申請人回報有問題的按鈕', ph: '有問題', max: 10, hint: ans.stock ? '例：沒領到' : '例：還沒好' });
   }
-  if (!ans.confirm && ans.notify) out.push({ key: 'notify_text', label: '通知申請人的話', ph: '通知申請人結果', max: 60, hint: k?.approve ? '例：假單已核准' : '例：您的申請已辦好' });
+  if (!ans.confirm && ans.notify) out.push({ key: 'notify_text', label: '通知申請人的話', ph: '通知申請人結果', max: NOTIFY_TEXT_MAX, hint: k?.approve ? '例：假單已核准' : '例：您的申請已辦好' });
   return out;
 }
-const textOf = (ans, key) => String(ans.texts?.[key] || '').trim().slice(0, key.endsWith('notify') || key === 'notify_text' ? 60 : 10);
+const textOf = (ans, key) => String(ans.texts?.[key] || '').trim().slice(0, key.endsWith('notify') || key === 'notify_text' ? NOTIFY_TEXT_MAX : 10);
 
 /** 可以選的圖示（猜到的放第一個） */
 export const WIZ_ICONS = ['📋', '📦', '🔧', '🏖️', '✈️', '🚗', '🏢', '🛒', '🎓', '🧾', '🧹', '🍱', '💊', '🖨️', '🔑', '🛏️', '🌙', '📅', '💰', '📝'];
