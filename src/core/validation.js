@@ -3,6 +3,8 @@
  */
 import { ASSIGNABLE_ROLES } from '../domain/constants.js';
 import { normalizeLines, ITEMLIST_MAX_LINES, ITEMLIST_DEFAULT_MAX, coerceLines } from '../domain/item-lines.js';
+import { cleanFiles, FILE_LIMITS } from '../domain/attachments.js';
+import { applyCalcs } from '../domain/calc.js';
 
 export const MAX_NOTE_LENGTH = 500;
 
@@ -15,7 +17,8 @@ export function validateFormData(workflow, input = {}, { step = '', all = false 
   const errors = {};
   // 申請時只檢查申請時填的欄位；step＝某一步的人按下去時填的欄位（fill_at）；all＝資料修正：全部欄位（途中才填的不算必填）
   for (const g of workflow.fields) {
-    if (!all && (g.fill_at || '') !== step) { if (!step) data[g.key] = g.type === 'itemlist' ? [] : ''; continue; }
+    if (g.type === 'calc') continue; // 🧮 系統算（下面），不用填
+    if (!all && (g.fill_at || '') !== step) { if (!step) data[g.key] = ['itemlist', 'file'].includes(g.type) ? [] : ''; continue; }
     const f = all && g.fill_at ? { ...g, required: false } : g;
     let v = input[f.key];
     if (f.type === 'check') {
@@ -23,6 +26,15 @@ export function validateFormData(workflow, input = {}, { step = '', all = false 
       const on = v === true || v === 'true' || v === '1' || v === 1 || v === '是';
       if (f.required && !on) errors[f.key] = `請勾選「${f.label}」`;
       data[f.key] = on ? '是' : '';
+      continue;
+    }
+    if (f.type === 'file') {
+      // 📎 附件：[{ id, name, size, type }]（檔案先上傳拿到 id；後端另外檢查 id 是不是自己上傳的）
+      const files = cleanFiles(v);
+      data[f.key] = files;
+      const max = f.maxFiles ?? FILE_LIMITS.perField;
+      if (!files.length) { if (f.required) errors[f.key] = `請附上「${f.label}」`; continue; }
+      if (files.length > max) errors[f.key] = `「${f.label}」最多 ${max} 個檔案`;
       continue;
     }
     if (f.type === 'itemlist') {
@@ -63,6 +75,8 @@ export function validateFormData(workflow, input = {}, { step = '', all = false 
     }
     data[f.key] = v;
   }
+  // 🧮 自動計算（申請時、資料修正：用這次的資料算；途中填的由引擎合併後再算）
+  if (!step) applyCalcs(workflow.fields, Object.assign(data, Object.fromEntries(workflow.fields.filter((f) => f.type === 'calc').map((f) => [f.key, '']))));
   return { ok: Object.keys(errors).length === 0, data, errors };
 }
 

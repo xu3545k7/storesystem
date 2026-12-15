@@ -7,6 +7,60 @@ import { ROLES, STATUS, STEP_TYPES } from '../domain/constants.js';
 export const UI = {
   _promptResolve: null,
 
+  /* ---------- 📂 分組選擇器（views/group-picker.js）：開著的外框、分類記在這裡，畫面重畫後保持 ---------- */
+  _gp: new Set(),
+  gpToggle(key, open, el = null) {
+    if (el?.closest('[data-gp-panel]')?.dataset.searching) return; // 打字找時自動展開的不記
+    if (open) UI._gp.add(key); else UI._gp.delete(key);
+  },
+  /** 打字找：每一段字都要符合（名稱、說明、分類名稱）；符合的分類自動展開，沒有的藏起來 */
+  gpFilter(input) {
+    const panel = input.closest('[data-gp-panel]');
+    const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length) panel.dataset.searching = '1';
+    let shown = 0;
+    panel.querySelectorAll('[data-gp-item]').forEach((b) => {
+      const ok = !words.length || words.every((w) => b.dataset.q.includes(w));
+      b.hidden = !ok;
+      if (ok) shown++;
+    });
+    panel.querySelectorAll('[data-gp-group]').forEach((g) => {
+      const hits = 'gpHtml' in g.dataset
+        ? !words.length || words.every((w) => g.dataset.q.includes(w))
+        : [...g.querySelectorAll('[data-gp-item]')].some((b) => !b.hidden);
+      if ('gpHtml' in g.dataset && hits && words.length) shown++;
+      g.hidden = !hits;
+      g.open = words.length ? hits : UI._gp.has(g.dataset.gpKey);
+    });
+    panel.querySelector('[data-gp-none]')?.classList.toggle('hidden', shown > 0);
+    if (!words.length) setTimeout(() => { delete panel.dataset.searching; }, 0);
+  },
+  /** 用法 2（表單的值）：寫進 hidden input、按鈕換成選的名稱、收起來、觸發 change */
+  gpSet(id, btn) {
+    const input = document.getElementById(id);
+    const root = btn.closest('[data-gp]');
+    if (!input || !root) return;
+    input.value = JSON.parse(btn.dataset.v);
+    const label = root.querySelector('[data-gp-label]');
+    if (label) { label.textContent = btn.dataset.label; label.classList.remove('text-slate-500'); }
+    root.querySelectorAll('[data-gp-item][aria-current]').forEach((b) => { b.removeAttribute('aria-current'); b.classList.remove('border-blue-600', 'bg-blue-50'); });
+    btn.setAttribute('aria-current', 'true');
+    btn.classList.add('border-blue-600', 'bg-blue-50');
+    if (root.tagName === 'DETAILS') { root.open = false; UI._gp.delete(root.id); }
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  },
+  /** 用法 1＋close：選了就收起來 */
+  gpClose(gid) {
+    UI._gp.delete(gid);
+    const el = document.getElementById(gid);
+    if (el?.tagName === 'DETAILS') el.open = false;
+  },
+  /** 用法 1（選了就做事）：搜尋框清掉（畫面沒重畫時也看得到全部） */
+  gpAfterPick(gid) {
+    const q = document.getElementById(`${gid}-q`);
+    if (q?.value) { q.value = ''; UI.gpFilter(q); }
+  },
+
   /**
    * 提示訊息
    * @param {string} msg
@@ -43,7 +97,10 @@ export const UI = {
     setTimeout(remove, duration);
   },
 
-  openModal(innerHtml, { label = '對話框', wide = false } = {}) {
+  /** @param {{ label?: string, wide?: boolean|'xl', onClose?: () => void }} opts onClose：視窗被關掉或換掉之前（例如申請單存草稿） */
+  openModal(innerHtml, { label = '對話框', wide = false, onClose = null } = {}) {
+    UI._runOnClose();
+    UI._onClose = onClose;
     $('#modal-root').innerHTML = `
       <div class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center anim-fade">
         <div class="absolute inset-0 bg-slate-900/60" data-close-modal></div>
@@ -56,7 +113,13 @@ export const UI = {
     setTimeout(() => $('#modal-root [autofocus], #modal-root select, #modal-root textarea, #modal-root input, #modal-root button')?.focus(), 30);
   },
 
+  _runOnClose() {
+    const f = UI._onClose;
+    UI._onClose = null;
+    if (f) { try { f(); } catch { /* 關視窗不能因為這個卡住 */ } }
+  },
   closeModal() {
+    UI._runOnClose();
     $('#modal-root').innerHTML = '';
     if (UI._promptResolve) { UI._promptResolve(null); UI._promptResolve = null; }
   },
@@ -117,7 +180,7 @@ export const UI = {
     return `<span class="inline-flex items-center gap-1 rounded-full border-2 px-3 py-0.5 text-sm font-bold ${s.cls}">${esc(s.label)}</span>`;
   },
 
-  /** 位階名稱（session 的 user.rankName）；系統管理員已經標在職稱上（titleLabel），這裡不再重複 */
+  /** 層級名稱（session 的 user.rankName）；系統管理員已經標在職稱上（titleLabel），這裡不再重複 */
   rankBadge(user) {
     if (user?.role === 'admin') return '';
     return user?.rankName ? `<span class="inline-flex rounded-full px-2.5 py-0.5 text-sm font-bold bg-violet-100 text-violet-900">🪜 ${esc(user.rankName)}</span>` : '';

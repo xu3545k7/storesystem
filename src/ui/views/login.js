@@ -29,7 +29,10 @@ export function loginView({ demoAccounts = [], demoPassword = '', remember = fal
         </label>
         <p id="login-err" class="hidden text-red-700 font-semibold" role="alert"></p>
         <button type="submit" class="w-full min-h-[52px] rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold">登入</button>
-        <button type="button" onclick="App.openForgotPassword()" class="w-full min-h-[44px] rounded-xl text-blue-800 font-semibold underline hover:bg-blue-50">忘記密碼？</button>
+        <div class="flex gap-2">
+          <button type="button" onclick="App.openForgotPassword()" class="flex-1 min-h-[48px] rounded-xl text-blue-800 font-semibold underline hover:bg-blue-50">忘記密碼？</button>
+          <button type="button" onclick="App.openSignup()" class="flex-1 min-h-[48px] rounded-xl border-2 border-blue-700 bg-white text-blue-800 font-bold hover:bg-blue-50">📝 申請帳號</button>
+        </div>
       </form>
       ${demoAccounts.length ? `
         <details class="mt-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4">

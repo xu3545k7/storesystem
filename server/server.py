@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 sys.dont_write_bytecode = True  # 不要在 server/ 留下 __pycache__
 # Windows 自動下載的免安裝版 Python（embeddable）不會把這個資料夾加進 sys.path：自己加，才 import 得到 storage 等
@@ -87,11 +87,13 @@ REMEMBER_IDLE_SECONDS = 30 * 86400
 REMEMBER_COOKIE_SECONDS = 400 * 86400  # cookie 本身留久一點；真正多久失效由伺服器決定（30 天沒用）
 COOKIE = 'wf_sid'
 MAX_BODY = 3 * 1024 * 1024        # 一般請求最大 3 MB（品項照片會先縮小）
+MAX_FILE = 10 * 1024 * 1024       # 📎 附件一個最多 10 MB（跟 domain/attachments.js 的 FILE_LIMITS.bytes 一樣）
 MAX_RESTORE = 20 * 1024 * 1024    # 還原備份最大 20 MB
 LOGIN_FAILS_PER_ACCOUNT = 5
 LOGIN_FAILS_PER_IP = 20
 LOGIN_WINDOW = 15 * 60
 FORGOT_PER_IP_PER_HOUR = 5
+SIGNUP_PER_IP_PER_HOUR = 5
 TICK_SECONDS = int(os.environ.get('WF_TICK_SECONDS', 3600))  # 多久檢查一次過期的已刪除資料（測試可以改短）
 
 CSP = "; ".join([
@@ -638,6 +640,10 @@ class Handler(BaseHTTPRequestHandler):
         if method not in ('GET', 'HEAD') and not self.same_origin():
             return self.finish_api(started, method, path, user, *err('FORBIDDEN', '不允許從其他網站送出請求', 403))
 
+        # 📎 附件：檔案本身在 DATA_DIR/files/<id>；誰上傳、誰能看由引擎記錄、檢查
+        if path == '/files' or path.startswith('/files/'):
+            return self.files_api(started, method, path, user)
+
         body = {}
         if method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             length = int(self.headers.get('Content-Length') or 0)
@@ -664,6 +670,10 @@ class Handler(BaseHTTPRequestHandler):
             if LIMITER.count(('forgot', ip), 3600) >= FORGOT_PER_IP_PER_HOUR:
                 return self.finish_api(started, method, path, user, *err('TOO_MANY_ATTEMPTS', '申請太多次了，請稍後再試，或直接聯絡系統管理員', 429))
             LIMITER.add(('forgot', ip))
+        if path == '/auth/signup' and method == 'POST':
+            if LIMITER.count(('signup', ip), 3600) >= SIGNUP_PER_IP_PER_HOUR:
+                return self.finish_api(started, method, path, user, *err('TOO_MANY_ATTEMPTS', '申請太多次了，請稍後再試，或直接聯絡系統管理員', 429))
+            LIMITER.add(('signup', ip))
 
         # ♻️ 自動備份（backups/ 裡的 db-….json）：列出來、直接挑一份還原（不用先下載再上傳）
         #   權限由引擎檢查（data.manage）；還原時讀檔案內容，接著走一般的「還原備份」（先備份現在的資料）
@@ -783,16 +793,80 @@ class Handler(BaseHTTPRequestHandler):
                     current = None
         self.finish_api(started, method, path, current or user, status, out, cookies, audit_detail(body), audit_ref(method, status, out))
 
+    def files_api(self, started, method, path, user):
+        """📎 POST /api/files（上傳，內容就是檔案本身）、GET /api/files/<id>（下載／顯示）"""
+        if path == '/files' and method == 'POST':
+            if not user:
+                return self.finish_api(started, method, path, user, *err('UNAUTHORIZED', '請先登入', 401))
+            length = int(self.headers.get('Content-Length') or 0)
+            if length <= 0:
+                return self.finish_api(started, method, path, user, *err('BAD_REQUEST', '沒有收到檔案', 400))
+            if length > MAX_FILE:
+                return self.finish_api(started, method, path, user, *err('TOO_LARGE', f'檔案太大了（每個最多 {MAX_FILE // 1024 // 1024} MB）；照片可以先縮小、PDF 可以分開上傳', 413))
+            name = unquote(self.headers.get('X-File-Name') or '')[:200] or '附件'
+            ctype = (self.headers.get('X-File-Type') or 'application/octet-stream')[:100]
+            fid = 'fl_' + secrets.token_hex(12)
+            folder = os.path.join(DATA_DIR, 'files')
+            target = os.path.join(folder, fid)
+            try:
+                os.makedirs(folder, exist_ok=True)
+                left = length
+                with open(target + '.part', 'wb') as f:
+                    while left > 0:
+                        chunk = self.rfile.read(min(65536, left))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        left -= len(chunk)
+                if left:
+                    os.remove(target + '.part')
+                    return self.finish_api(started, method, path, user, *err('BAD_REQUEST', '檔案沒有傳完整，請再試一次', 400))
+                os.replace(target + '.part', target)
+            except OSError as e:
+                log(f'📎 存不了附件：{e}')
+                return self.finish_api(started, method, path, user, *err('STORAGE_ERROR', '附件存不進去（資料夾滿了或沒有權限），請洽系統管理員', 503))
+            res = ENGINE.call('POST', '/files/register', {}, {'id': fid, 'name': name, 'size': length, 'type': ctype}, user)
+            if res.get('status') != 200:
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
+            return self.finish_api(started, method, path, user, res.get('status', 500), res.get('body'))
+        m = re.fullmatch(r'/files/(fl_[a-z0-9]{8,32})', path)
+        if not m or method not in ('GET', 'HEAD'):
+            return self.finish_api(started, method, path, user, *err('NOT_FOUND', '找不到這個 API', 404))
+        fid = m.group(1)
+        res = ENGINE.call('GET', '/files/access', {}, {'id': fid}, user)
+        if res.get('status') != 200:
+            return self.finish_api(started, method, path, user, res.get('status', 500), res.get('body'))
+        meta = res.get('body') or {}
+        try:
+            with open(os.path.join(DATA_DIR, 'files', fid), 'rb') as f:
+                data = f.read()
+        except OSError:
+            return self.finish_api(started, method, path, user, *err('NOT_FOUND', '附件的檔案不見了（可能沒有跟著資料一起搬過來：server/data/files/）', 404))
+        ctype = str(meta.get('type') or '')
+        # 只有一般圖片、PDF 直接在瀏覽器開；其他（含 HTML、SVG）一律下載，不在本站執行
+        inline = bool(re.fullmatch(r'image/(png|jpe?g|gif|webp|bmp)|application/pdf', ctype))
+        if not inline:
+            ctype = 'application/octet-stream'
+        fname = str(meta.get('name') or 'file').replace('"', '').replace('\r', '').replace('\n', '')
+        ascii_name = re.sub(r'[^A-Za-z0-9._-]', '_', fname) or 'file'
+        disp = f"{'inline' if inline else 'attachment'}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(fname)}"
+        self.send(200, ctype=ctype, raw=data, extra=[('Content-Disposition', disp)])
+
     def finish_api(self, started, method, path, user, status, out, cookies=(), detail=None, ref=None):
         # 下載完整備份（整份資料）也記下來：誰、什麼時候拿走了
-        if method not in ('GET', 'HEAD') or status in (401, 403, 429) or path == '/admin/backup':
+        # 📝 申請單草稿是邊打邊自動存的，成功的不記（不然操作紀錄會被洗版）
+        quiet = path.startswith('/drafts/') and status < 400
+        if (method not in ('GET', 'HEAD') and not quiet) or status in (401, 403, 429) or path == '/admin/backup':
             entry = {'time': time.strftime('%F %T'), 'ip': self.ip(), 'user': user, 'method': method, 'path': path, 'status': status}
             if detail:
                 entry['detail'] = detail
             if ref:
                 entry['ref'] = ref
             append(AUDIT_FILE, json.dumps(entry, ensure_ascii=False))
-        if method != 'GET':
+        if method != 'GET' and not quiet:
             log(f'{method} /api{path} → {status}（{int((now() - started) * 1000)} ms）')
         self.send(status, None if status == 204 else out, extra=[('Set-Cookie', c) for c in cookies])
 

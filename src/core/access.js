@@ -13,7 +13,7 @@ import { findTask, activeTasks } from '../domain/workflows.js';
  * @param {(workflowId: string) => object|null} findWorkflow 取得目前的流程配方（判斷能否發起）
  */
 /**
- * @param {object|null} [org] 組織（domain/org.js 的 createOrg）：依單位／位階指定的對象要靠它比對
+ * @param {object|null} [org] 組織（domain/org.js 的 createOrg）：依單位／層級指定的對象要靠它比對
  * @param {{ delegatorsOf?: (user: object) => object[] }} [opts]
  *   delegatorsOf：這個人現在是誰的職務代理人（被代理人的 { id, name, title, unitId, active }；見 domain/delegations.js）
  */
@@ -44,6 +44,10 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
     // 已經核准過（自己按的，或代理人代他按的）不能再核准一次
     if ((st.approvals || []).some((a) => a.userId === user.id || a.onBehalfOf === user.id)) return false;
     if (def.exclude_applicant && user.id === rec.applicantId) return false; // 不能審核自己的超量申請
+    // ➕ 臨時加簽／會簽的人：會簽馬上可以審；加簽要等原本的人都核准（baseDone）
+    if ((st.extra || []).some((x) => x.userId === user.id && !x.done && (x.kind === 'cosign' || st.baseDone))) return true;
+    if (st.baseDone) return false;
+    if (st.override?.length) return st.override.includes(user.id); // ⏰ 逾時轉給別人了
     if (def.mode === 'sequential') return slotMatches(st.slots[st.pointer], user, rec, org);
     return st.slots.some((slot) => slotMatches(slot, user, rec, org));
   }

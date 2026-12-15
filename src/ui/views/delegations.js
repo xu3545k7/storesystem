@@ -7,7 +7,8 @@
  * 放在 <div id="dl-box"> 裡：設定、取消之後只重畫這一塊
  */
 import { titleLabel } from '../../domain/constants.js';
-import { groupedOptions, unitGroupOf } from '../../domain/item-groups.js';
+import { groupBy, unitGroupOf } from '../../domain/item-groups.js';
+import { groupPicker } from './group-picker.js';
 import { esc } from '../../shared/html.js';
 import { fmtTime, toDateInput } from '../../shared/time.js';
 import { DELEGATION_STATUS, DELEGATION_MAX_DAYS } from '../../domain/delegations.js';
@@ -64,6 +65,14 @@ function pastList(list, who) {
     </details>`;
 }
 
+/** 📂 代理人：人少直接列；多的時候依單位收起來 */
+function deputyPicker(candidates) {
+  const item = (p) => ({ value: p.id, label: `${p.name}${titleLabel(p) ? ` ${titleLabel(p)}` : ''}`, sub: p.unitName || '' });
+  const few = candidates.length < 8;
+  const groups = few ? [] : groupBy(candidates, unitGroupOf(), { sort: false }).map((g) => ({ icon: '👥', label: g.name, items: g.list.map(item) }));
+  return groupPicker({ id: 'dl-deputy', full: true, top: few ? candidates.map(item) : [], groups, input: { id: 'dl-deputy', value: '' } });
+}
+
 /**
  * 設定表單
  * @param {string} userId 被代理人（'' = 自己）
@@ -80,11 +89,8 @@ function form(userId, candidates, { open = false, now = Date.now(), who = '你' 
       <summary class="cursor-pointer list-none min-h-[48px] px-3 flex items-center font-bold text-violet-900 hover:bg-violet-50 rounded-xl">＋ 設定職務代理人<span class="ml-2 text-sm font-normal text-slate-600">（${esc(who)}請假、出差時）</span></summary>
       <div class="p-3 pt-1 space-y-3">
         <div>
-          <label for="dl-deputy" class="block font-bold mb-1">由誰代理</label>
-          <select id="dl-deputy" class="${INPUT}">
-            <option value="">請選擇…</option>
-            ${groupedOptions(candidates, (p) => `<option value="${esc(p.id)}">${esc(p.name)}${titleLabel(p) ? ` ${esc(titleLabel(p))}` : ''}${p.unitName ? `（${esc(p.unitName)}）` : ''}</option>`, { keyOf: unitGroupOf(), from: 8, esc })}
-          </select>
+          <p class="block font-bold mb-1">由誰代理</p>
+          ${deputyPicker(candidates)}
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
           <div>

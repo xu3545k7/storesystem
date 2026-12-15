@@ -57,6 +57,7 @@ export const STATUS = {
   REJECTED:    { label: '已駁回', cls: 'bg-red-100 text-red-900 border-red-600' },
   WITHDRAWN:   { label: '已撤回', cls: 'bg-slate-200 text-slate-800 border-slate-500' }, // 申請人自己撤回（可以「再申請一次」）
   RETURNED:    { label: '退回補正', cls: 'bg-orange-100 text-orange-900 border-orange-500' }, // 審核／處理的人退回：申請人修改後重新送出（暫停中，不算用量、不佔庫存）
+  VOIDED:      { label: '已作廢', cls: 'bg-stone-200 text-stone-900 border-stone-600' }, // 有「作廢單據」權限的人作廢（流程停止、不歸檔；已出庫的照算用量）
 };
 
 export const ACTIVE_STATUSES = ['PENDING', 'IN_PROGRESS'];

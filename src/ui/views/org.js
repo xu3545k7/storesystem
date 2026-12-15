@@ -1,12 +1,12 @@
 /**
- * 🗺️ 組織圖（需 unit.manage）：單位、位階、職稱、人員都在同一張圖上，先拉大概、再點進去設定
+ * 🗺️ 組織圖（需 unit.manage）：單位、層級、職稱、人員都在同一張圖上，先拉大概、再點進去設定
  *
  *   列 = 階層（上面最高）；欄 = 單位；方塊 = 職稱；方塊裡 = 人員
- *   同一個高度的職稱就是同一個位階（權限、「組長以上」這類設定都依此判斷）
+ *   同一個高度的職稱就是同一個層級（權限、「組長以上」這類設定都依此判斷）
  *
  * 方塊顯示：1 個人 →「張淑芬 主任」；2 個人以上 →「照服員（2位）」點開列出每個人；每個人都可以點進去設定
  * 操作：
- *   拖曳職稱方塊（⠿）上下移動 → 改位階（同一個單位內）；放在別的方塊上面／下面 → 排在它前面／後面
+ *   拖曳職稱方塊（⠿）上下移動 → 改層級（同一個單位內）；放在別的方塊上面／下面 → 排在它前面／後面
  *   拖曳人員到別的職稱方塊 → 換單位／職稱；放在別人上面／下面 → 改順序（需要帳號管理權限）
  *   拖曳單位（欄位標題）左右移動 → 改單位的順序（各處的單位清單也照這個順序）；或點 ◀ ▶
  *   拖曳階層（⠿）上下移動 → 改高低；或點 ↑ ↓
@@ -15,6 +15,7 @@
  *   點單位名稱 → 單位設定（主管、領用上限）；「＋ 新增單位」；每一格「＋」新增職稱；方塊裡「＋ 人員」
  * 改完按「儲存」一次寫入（人員新增、單位設定是在視窗裡直接存）
  */
+import { pageHelp } from './page-help.js';
 import { titleLabel } from '../../domain/constants.js';
 import { esc } from '../../shared/html.js';
 import { grantSummary } from './grants.js';
@@ -28,7 +29,7 @@ const STICKY_COL = 'sticky left-0 z-10 shadow-[inset_-2px_0_0_rgb(var(--l-slate-
 
 /**
  * @param {object} p
- * @param {{ ranks, units }} p.draft 編輯中的位階與職稱（位階由低到高）
+ * @param {{ ranks, units }} p.draft 編輯中的層級與職稱（層級由低到高）
  * @param {object[]} p.people 人員（已套用還沒儲存的移動）{ id, name, title, unitId, active, role, moved }
  * @param {{ kind: 'title'|'person', unit?, title?, userId? }|null} p.sel 點選中的方塊或人員
  * @param {Set<string>} p.open 展開的方塊（'單位id|職稱'）
@@ -49,7 +50,7 @@ export function orgView({ draft, people = [], sel = null, open = new Set(), dirt
   const loose = people.filter((p) => !placed(p));
   const hasUnit = (p) => draft.units.some((u) => u.id === p.unitId);
   const noUnit = loose.filter((p) => !hasUnit(p)); // 不屬於任何單位
-  const misplaced = loose.filter(hasUnit); // 有單位，但職稱不在單位的方塊裡（沒有位階）
+  const misplaced = loose.filter(hasUnit); // 有單位，但職稱不在單位的方塊裡（沒有層級）
   const selPerson = sel?.kind === 'person' ? people.find((p) => p.id === sel.userId) : null;
   const canMoveOut = caps.editPeople && selPerson && hasUnit(selPerson);
   const moveOutBtn = (cls = '') => (canMoveOut ? `<button type="button" onclick="App.orgMovePersonOut()" class="${BTN} border-amber-500 bg-amber-50 text-amber-900 hover:bg-amber-100 ${cls}">🚪 ${esc(selPerson.name)} 移出單位</button>` : '');
@@ -99,7 +100,7 @@ export function orgView({ draft, people = [], sel = null, open = new Set(), dirt
         data-drop-zone="person" ondragover="App.orgBlockDragOver(event, ${i}, ${ti})" ondrop="App.orgDropPerson(event, ${i}, ${ti})">
         <div class="flex items-center gap-1">
           ${ro ? '<span class="w-2"></span>' : `<span draggable="true" data-drag-kind="title" data-drag-ghost="[data-org-block]" ondragstart="App.orgDragStart(event, ${i}, ${ti})" ondragend="App.orgDragEnd()"
-            class="inline-flex items-center justify-center w-8 h-9 cursor-grab active:cursor-grabbing select-none text-slate-500" title="拖曳改位階或順序（手機：按住再拖）" aria-hidden="true">⠿</span>`}
+            class="inline-flex items-center justify-center w-8 h-9 cursor-grab active:cursor-grabbing select-none text-slate-500" title="拖曳改層級或順序（手機：按住再拖）" aria-hidden="true">⠿</span>`}
           <span class="flex-1 font-extrabold text-blue-950">${esc(t.title)}</span>
           ${ro ? '' : `<button type="button" onclick="App.orgSelect(${i}, ${ti})" aria-pressed="${titleSel}" aria-label="移動職稱 ${esc(t.title)} 到別的階層" title="移到別的階層"
             class="w-8 h-8 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-blue-50">⇅</button>
@@ -212,9 +213,8 @@ export function orgView({ draft, people = [], sel = null, open = new Set(), dirt
         <h2 class="text-xl font-extrabold">🗺️ 組織圖</h2>
         ${dirty ? '<span class="rounded-full bg-amber-100 border-2 border-amber-500 px-3 py-0.5 font-bold text-amber-900">✏️ 有修改還沒儲存</span>' : ''}
       </div>
-      <p class="text-slate-700 mb-1">先把架構拉出來，再點進去設定細節。<b>同一個高度＝同一個位階</b>，權限也跟著位階走（在「🔑 功能權限」依層級設定）。</p>
-      ${ro ? `<p class="text-sm text-slate-600 mb-3">👀 你可以看組織圖；<b>點人名可以${esc([caps.grant && '臨時開權限', caps.delegate && '設定職務代理人'].filter(Boolean).join('、') || '查看')}</b>（人名旁邊標 ⏱ 臨時權限、🧑‍🤝‍🧑 由誰代理）。要改單位、位階、職稱，需要「設定單位」權限。</p>`
-        : `<p class="text-sm text-slate-600 mb-3">拖曳 ⠿ 改職稱的位階或上下順序；拖曳人員到別的職稱換單位或職稱、放在別人上下改順序，<b>拖到圖外面的空白停一下，下方會出現「🚪 移出單位」</b>；拖曳單位名稱左右移動改單位順序（藍線＝會放在哪裡；手機：按住再拖，或點 ⇅／⇄ 選取後點「移到…」「排前面」）。點單位名稱設定主管與領用上限，點人名設定帳號${caps.grant ? '，也可以<b>臨時開權限</b>（有開的人名旁邊標 ⏱）' : ''}${caps.delegate ? '、<b>設定職務代理人</b>（請假的人旁邊標 🧑‍🤝‍🧑 由誰代理）' : ''}。</p>`}
+      ${pageHelp('org', '先把架構拉出來，再點進去設定細節。<b>同一個高度＝同一個層級</b>，權限也跟著層級走（在「🔑 功能權限」設定）。', ro ? `<p>👀 你可以看組織圖；<b>點人名可以${esc([caps.grant && '臨時開權限', caps.delegate && '設定職務代理人'].filter(Boolean).join('、') || '查看')}</b>（人名旁邊標 ⏱ 臨時權限、🧑‍🤝‍🧑 由誰代理）。要改單位、層級、職稱，需要「設定單位」權限。</p>`
+        : `<p>拖曳 ⠿ 改職稱的層級或上下順序；拖曳人員到別的職稱換單位或職稱、放在別人上下改順序，<b>拖到圖外面的空白停一下，下方會出現「🚪 移出單位」</b>；拖曳單位名稱左右移動改單位順序（藍線＝會放在哪裡；手機：按住再拖，或點 ⇅／⇄ 選取後點「移到…」「排前面」）。點單位名稱設定主管與領用上限，點人名設定帳號${caps.grant ? '，也可以<b>臨時開權限</b>（有開的人名旁邊標 ⏱）' : ''}${caps.delegate ? '、<b>設定職務代理人</b>（請假的人旁邊標 🧑‍🤝‍🧑 由誰代理）' : ''}。</p>`)}
 
       ${mobile}
       <p class="hidden md:block text-sm text-slate-600 mb-1">🖱️ 滑鼠在組織圖上滾輪＝左右移動（左邊的階層固定不動）；移到圖外面就是上下捲動。</p>
@@ -260,7 +260,7 @@ export function orgView({ draft, people = [], sel = null, open = new Set(), dirt
 
       ${misplaced.length ? `
         <section class="mt-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3" aria-label="職稱不在組織圖裡的人員">
-          <p class="font-bold text-amber-900">⚠ 職稱不在單位的方塊裡（沒有位階）${caps.editPeople ? '：拖到職稱方塊裡，或點 ⇄ 再點「移到這裡」' : ''}</p>
+          <p class="font-bold text-amber-900">⚠ 職稱不在單位的方塊裡（沒有層級）${caps.editPeople ? '：拖到職稱方塊裡，或點 ⇄ 再點「移到這裡」' : ''}</p>
           <div class="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">${misplaced.map((p) => personRow(p, '')).join('')}</div>
         </section>` : ''}
 

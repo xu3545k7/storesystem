@@ -4,12 +4,13 @@
  * 只透過 DataSource（data/contracts.js）存取資料，不直接碰 localStorage 或 fetch。
  */
 import { $, esc } from '../shared/html.js';
-import { nowISO, ymd, fmtTime, toDateInput } from '../shared/time.js';
-import { displayName } from '../domain/constants.js';
-import { findTask, summaryOf, deductTaskOf, stockOutText, isRestockFlow } from '../domain/workflows.js';
-import { EVERYONE, orgSlot, slotLabel, setPersonIn, userSlot, namesOf } from '../domain/assignees.js';
+import { nowISO, ymd, fmtTime, toDateInput, relTime } from '../shared/time.js';
+import { displayName, titleLabel, isActive } from '../domain/constants.js';
+import { findTask, summaryOf, deductTaskOf, stockOutText, isRestockFlow, returnTargets, flowOf, activeTasks, waitingSince } from '../domain/workflows.js';
+import { EVERYONE, orgSlot, slotLabel, setPersonIn, userSlot, namesOf, slotMatches, ASSIGNEE_SUPERVISOR } from '../domain/assignees.js';
 import { PERMISSION_DEFS, PERMISSION_KEYS, grantUntil } from '../domain/permissions.js';
 import { grantsSection, grantUntilText } from './views/grants.js';
+import { ADV_OPTS } from './views/page-help.js';
 import { userDelegationsSection } from './views/delegations.js';
 import { createAccess } from '../core/access.js';
 import { validateFormData, validateNewUser, validatePassword, validateTitle, validateExt } from '../core/validation.js';
@@ -20,11 +21,18 @@ import { UI } from './components.js';
 import { scrollSnapshot, scrollRestore } from './keep-scroll.js';
 import { createNotifier } from './notifier.js';
 import { blankWorkflow, toDraft, defaultField, defaultTask, getPath, setPath, dropDanglingRefs } from './workflow-draft.js';
-import { headerView, mobileMenuSheet } from './views/header.js';
+import { headerView, mobileMenuSheet, visibleMenu, RECORDS_MENU } from './views/header.js';
+import { finderModal, finderList, finderSearch } from './views/finder.js';
+import { helpPanel, helpLog, helpText, HELP_QUICK } from './views/helpdesk.js';
+import { HELP_TOPICS, HELP_FAQ, RECORD_ID_RE, CONTACT_RE, isGreet, isThanks, normalizeAsk, helpMatch, matchWorkflows, matchItems, matchUnits, matchEntries } from '../domain/helpdesk.js';
+import { supervisorChain } from '../domain/units.js';
+import { wizardView } from './views/workflow-wizard.js';
+import { buildWizardDraft, currentStep, prevStep, splitList, guessFieldType, pruneAnswers, fieldSuggestions } from '../domain/workflow-wizard.js';
+import { SYSTEM_MENU } from './views/panels.js';
 import { loginView } from './views/login.js';
-import { homeView } from './views/home.js';
+import { homeView, batchBarHtml } from './views/home.js';
 import { changeAccessNode, setAccessNode, accessPicked } from './access-tree.js';
-import { formModal, stepFillModal, readFormInput, readFormWarehouse, showFieldErrors, quotaBoxHtml, linesSumHtml, LINE_ON, LINE_OFF, pickInfoHtml, pickGroups, pickGrid } from './views/form.js';
+import { recalcOutputs, formModal, stepFillModal, readDeadlines, readFormInput, readFormWarehouse, showFieldErrors, quotaBoxHtml, linesSumHtml, LINE_ON, LINE_OFF, pickInfoHtml, pickGroups, pickGrid } from './views/form.js';
 import { recordLines, toMultiItem } from '../domain/item-lines.js';
 import { searchWords } from '../shared/search.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
@@ -33,7 +41,7 @@ import { inventoryView, ledgerView, stockResults, itemsResults, emptyInvList, re
 import { slotChips } from './views/access-picker.js';
 import { dataAccessView, warehouseAccessModal, workflowViewersModal, dataAccessPeopleFilters, dataAccessPeopleBody, dataAccessPersonModal, dataAccessUnitModal } from './views/data-access.js';
 import { orgView } from './views/org.js';
-import { orgTabs } from './views/org-tabs.js';
+import { orgTabs, orgModeSwitch } from './views/org-tabs.js';
 import { permissionsView, permissionModal, PERM_GROUP_STYLE, permPeopleFilters, permPeopleBody, permPersonModal, permUnitModal, unitGrantsOf } from './views/permissions.js';
 import { createOrg, orgNames } from '../domain/org.js';
 import { readOrgPick } from './views/org-picker.js';
@@ -45,8 +53,9 @@ import { termsView, termsPreview } from './views/terms.js';
 import { TERM_DEFS, normalizeTerms } from '../domain/terms.js';
 import { applyView, serviceList, serviceInfoModal } from './views/apply.js';
 import { archiveView, archiveResults, printRegister, folderTitle } from './views/archive.js';
-import { announcementsAdminView, announcementModal, allAnnouncementsModal } from './views/announcements.js';
+import { announcementsAdminView, announcementModal, allAnnouncementsModal, quickNotifyModal } from './views/announcements.js';
 import { validateAnnouncement, categoryOf } from '../core/announcements.js';
+import { addDaysDate } from '../domain/announcements.js';
 import { validateItem, validateReceipt, validateAdjustment, validateTransfer } from '../core/inventory.js';
 import { monthOptions, readTables, guessWarehouse, cleanTitle, STOCKTAKE_DEFAULT_TITLE } from '../core/stocktake.js';
 import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake-file.js';
@@ -62,6 +71,8 @@ import { defaultSortDir } from '../domain/item-query.js';
 import { purgeAtOf, TRASH_DEFAULT_DAYS } from '../domain/trash.js';
 import { setTrashContext, trashView, TRASH_KINDS } from './views/trash.js';
 import { detailDrawer } from './views/detail.js';
+import { signerModal, waitingFor } from './views/records.js';
+import { groupPicker, peopleGroups } from './views/group-picker.js';
 import { historyView, historyResults, buildCsv, toCsv } from './views/history.js';
 import { storageView, folderPicker } from './views/storage.js';
 import { publicLinkView } from './views/public-link.js';
@@ -69,10 +80,13 @@ import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIE
 import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
 import { notifyCategory } from '../domain/notifications.js';
 import { databaseView, browseView, archiveTargetModal, archiveLocRow, amendModal, jsonModal, DB_TABLES, cellText } from './views/database.js';
-import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN } from './views/workflow-editor.js';
+import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN, setPreviewUnits, condTarget, ADV_OPEN, advKey } from './views/workflow-editor.js';
+import { condFields, COND_OPS, TIMEOUT_TYPES, TIMEOUT_MAX_LEVELS, timeoutLevels, nextLevelAfter, deadlineTargets, cleanDeadline, fixElses, stageGroups } from '../domain/conditions.js';
+import { setFileSrc, fileChips, readFiles } from './views/attachments-ui.js';
+import { FILE_LIMITS, sizeText } from '../domain/attachments.js';
 import { templateSidebar, templateModal, templatePanelBody, saveTemplateForm, editTemplateForm, flowPickForm } from './views/workflow-templates.js';
-import { adminView, userFormModal, userEditModal, titleOptions, rankHint, tempPasswordModal } from './views/admin.js';
-import { accountView, myAccessItems, jumpConfirmModal, forcePasswordView, forgotPasswordModal } from './views/account.js';
+import { adminView, userFormModal, userEditModal, titleOptions, rankHint, tempPasswordModal, signupApproveModal } from './views/admin.js';
+import { accountView, myAccessItems, personAccessSection, jumpConfirmModal, forcePasswordView, forgotPasswordModal, signupModal } from './views/account.js';
 import { ASSET_STATUS, CHECK_RESULTS, usedYears } from '../domain/assets.js';
 import { assetsView, assetCategoryModal, assetFormModal, assetTransferModal, assetStatusModal, assetReportModal, assetDetailModal, assetTodoCard } from './views/assets.js';
 import { accountMenu, notificationsPanel } from './views/panels.js';
@@ -97,12 +111,12 @@ const DROP_HI = {
   copy: { background: 'rgb(var(--b-green-50))', borderColor: 'rgb(var(--l-green-600))' },
 };
 const emptyFilters = () => ({
-  wf: '', status: '', kw: '', person: '', from: '', to: '', range: '', archive: '', quota: '', unitId: '',
+  wf: '', status: '', kw: '', person: '', mine: '', from: '', to: '', range: '', archive: '', quota: '', unitId: '',
   sort: 'newest', page: 1, fields: {},
 });
 const emptyDb = () => ({ tab: 'overview', table: 'records', keyword: '', sort: '', dir: 'desc', page: 1 });
 const emptyInv = () => ({ tab: 'stock', warehouseId: '', query: { itemId: '', type: '', from: '', to: '', keyword: '', page: 1 }, list: emptyInvList() });
-const emptyApply = () => ({ q: '', category: '', mine: 'active' });
+const emptyApply = () => ({ q: '', category: '' });
 const emptyArc = () => ({ targetId: '', year: '', q: '', expired: false, page: 1 });
 const emptyAssets = () => ({
   tab: 'list', filters: { keyword: '', category: '', status: '', unitId: '', flag: '', hkeyword: '', action: '' }, page: 1, hpage: 1,
@@ -115,6 +129,7 @@ const freshState = () => ({ view: 'home', filters: emptyFilters(), openRecordId:
  * @param {typeof import('../config.js').CONFIG} config
  */
 export function createApp(ds, config) {
+  setFileSrc((id) => ds.files.src(id)); // 📎 附件的網址
   const App = {
     state: freshState(),
     /** @type {import('../data/contracts.js').Session|null} */
@@ -166,6 +181,11 @@ export function createApp(ds, config) {
         if (this.navOpen && !e.target.closest('[data-nav-menu]')) this.closeNav();
       });
       document.addEventListener('keydown', (e) => this.onKey(e));
+      this._installBatchHold();
+      // 🧮 計算欄位：表單裡的數字一改就重算（打字、按 ＋／−、選品項都算）
+      const recalc = () => { if (document.querySelector('output[data-calc]')) setTimeout(() => recalcOutputs(), 0); }; // 等按鈕的處理先改好數字
+      ['input', 'change', 'click'].forEach((ev) => document.addEventListener(ev, recalc, true));
+      new MutationObserver(recalc).observe(document.body, { childList: true, subtree: true }); // 表單剛打開：先算一次
       // 即時更新：別人（或別的分頁）改了資料 → 重新整理畫面並提醒新通知
       ds.realtime.subscribe(() => this.onLiveChange());
       await this.render();
@@ -173,7 +193,14 @@ export function createApp(ds, config) {
 
     /** 全畫面的按鍵：Esc 關掉選單／視窗／明細；🧩 方塊選好的按 Delete／Backspace 刪除 */
     onKey(e) {
-      if ((e.key === 'Delete' || e.key === 'Backspace') && this.state.view === 'workflow-edit' && this.editor.mode === 'blocks'
+      // 🔍 找功能：/ 或 Ctrl／⌘＋K（在輸入框裡打字不算）
+      const typing = e.target?.closest?.('input, select, textarea, [contenteditable]');
+      if (this.session?.user && !UI.isModalOpen() && ((e.key === '/' && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'))) {
+        e.preventDefault();
+        this.openFinder();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.state.view === 'workflow-edit' && this.editor.mode !== 'detail'
         && !UI.isModalOpen() && !e.target?.closest?.('input, select, textarea, [contenteditable]') && this._selCount()) {
         e.preventDefault(); // 在輸入框裡打字不算
         this.wfDeleteSel();
@@ -266,7 +293,7 @@ export function createApp(ds, config) {
         if (ev.type === 'register' && ev.register) UI.toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
         if (ev.type === 'archive') UI.toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
         if (ev.type === 'reject') UI.toast(`✖ ${ev.recordId} 已駁回，流程結束`, 'error');
-        if (ev.type === 'return') UI.toast(`↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
+        if (ev.type === 'return') UI.toast(ev.to ? `↩ ${ev.recordId} 已退回「${ev.to}」重新處理` : `↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
         if (ev.type === 'problem') UI.toast(`⚠️ 已回報「${ev.label}」有問題${ev.names ? `，已通知 ${ev.names}` : ''}`, 'warn', { duration: 6000 });
         if (ev.type === 'remind') UI.toast(`🔔 已提醒 ${ev.names} 確認「${ev.label}」`, 'notify');
         if (ev.type === 'stockout') UI.toast(`📦 已自動扣庫存：${ev.label}`, 'success');
@@ -293,14 +320,17 @@ export function createApp(ds, config) {
         ds.workflows.list(), ds.records.list(), ds.notifications.list(), ds.archives.list(),
       ]);
       this.units = await ds.units.list();
+      setPreviewUnits(this.units); // 流程預覽上的條件：「申請人的單位 是 一堂」
       this.announcements = await ds.announcements.list();
+      this.drafts = await ds.drafts.list().catch(() => []); // 📝 填到一半的申請單
       this.catalog = await ds.inventory.catalog();
       this.warehouses = await ds.warehouses.list(); // 看得到的倉庫（附 canView / canManage）
       this.assetSummary = await ds.assets.summary(); // 🏷️ 財產：我保管幾件、要處理幾件
-      this.orgData = await ds.org.get(); // 位階與各單位職稱
+      this.orgData = await ds.org.get(); // 層級與各單位職稱
       this.org = createOrg(this.orgData);
       setTerms(await ds.settings.terms());
       this.trashDays = (await ds.settings.trash()).days; // 已刪除的資料保留幾天（刪除時提醒用）
+      this.announceMax = (await ds.settings.announce().catch(() => ({ maxDays: 0 }))).maxDays; // ⏳ 公告最長顯示幾天
       this.setup = await ds.settings.setup().catch(() => ({ pending: false })); // 🚀 剛架好的系統：管理員先匯入人員、領物
       this.workflows = workflows;
       this.archives = archives;
@@ -393,9 +423,9 @@ export function createApp(ds, config) {
           if (!live || !$('#wf-editor')) this.renderEditor();
           break;
         case 'access': {
-          const [users, resets, deleted] = await Promise.all([ds.users.list(), ds.passwordResets.list(), ds.users.deleted()]);
-          this.admin = { users, resets };
-          main.innerHTML = orgTabs('access', can) + adminView({ me: user, users, units: this.units, org: this.org, resets, deleted });
+          const [users, resets, deleted, signups] = await Promise.all([ds.users.list(), ds.passwordResets.list(), ds.users.deleted(), ds.signups.list().catch(() => [])]);
+          this.admin = { users, resets, signups };
+          main.innerHTML = orgTabs('access', can) + adminView({ me: user, users, units: this.units, org: this.org, resets, deleted, signups });
           break;
         }
         case 'account': {
@@ -413,18 +443,27 @@ export function createApp(ds, config) {
         case 'permissions': {
           // 👤 依人員正在打字搜尋：先不要重畫（改權限的視窗不在這一頁裡，不受影響）
           if (live && document.activeElement?.id === 'pp-q') break;
-          // 🪜 依層級（預設）／👤 依人員：記住上次的選擇
-          const mode = localStorage.getItem('wfproto.permMode') === 'people' ? 'people' : 'level';
+          // 🪜 依層級（預設）／🗺️ 組織圖／👤 依人員：記住上次的選擇
+          const savedMode = localStorage.getItem('wfproto.permMode');
+          const mode = ['people', 'org'].includes(savedMode) ? savedMode : 'level';
           const [users, rankPermissions, grants] = await Promise.all([
-            ds.users.list(), ds.permissions.get(), mode === 'people' ? ds.grants.list({ status: 'active' }).catch(() => []) : [],
+            ds.users.list(), ds.permissions.get(), ds.grants.list({ status: 'active' }).catch(() => []),
           ]);
           this.rankPermissions = rankPermissions;
           this.ppF ||= { q: '', unitId: '', group: '', all: false };
-          this._pp = { rankPermissions, org: this.org, users, grants, units: this.units, canGrant: can('permission.grant'), me: user, myPerms: user.role === 'admin' ? [...PERMISSION_KEYS] : (this.session?.permissions || []) };
+          this.permF ||= { keys: [], match: 'all', only: false }; // 🔍 找有某些權限的人（三種檢視共用）
+          const showDefault = localStorage.getItem('wfproto.permShowDefault') === '1';
+          const focusRank = this._permFocusRank || '';
+          this._permFocusRank = '';
+          this._pp = { rankPermissions, org: this.org, users, grants, units: this.units, canGrant: can('permission.grant'), canEdit: can('user.manage'), me: user, myPerms: user.role === 'admin' ? [...PERMISSION_KEYS] : (this.session?.permissions || []), filter: this.permF };
           main.innerHTML = orgTabs('permissions', can) + permissionsView({
-            rankPermissions, org: this.org, users, canEdit: can('user.manage'), canEditOrg: can('unit.manage'), sel: this.permSel || '',
-            mode, people: { ...this._pp, f: this.ppF },
+            rankPermissions, org: this.org, users, grants, units: this.units, canEdit: can('user.manage'), canEditOrg: can('unit.manage'), sel: this.permSel || '',
+            mode, people: { ...this._pp, f: this.ppF }, f: this.permF, showDefault, focusRank,
           });
+          // 從層級名稱「🗺️ 看這層的人」過來：捲到那一層
+          if (focusRank) {
+            setTimeout(() => [...document.querySelectorAll(`[data-perm-rank="${CSS.escape(focusRank)}"]`)].find((el) => el.offsetParent)?.scrollIntoView({ block: 'center' }), 0);
+          }
           // 從 🔐 資料權限「看他的功能權限 ↗」過來：直接打開這個人
           if (mode === 'people' && this._ppOpen) { const id = this._ppOpen; this._ppOpen = ''; setTimeout(() => this.ppPerson(id), 0); }
           break;
@@ -490,6 +529,8 @@ export function createApp(ds, config) {
             caps: { addWarehouse: can('warehouse.manage'), editWorkflows: can('workflow.manage'), editUsers: can('user.manage') },
           });
           if (y !== null) window.scrollTo({ top: y });
+          // 從人員視窗「🔐 改他看得到的資料 ↗」過來：直接打開這個人
+          if (mode === 'people' && this._daOpen) { const id = this._daOpen; this._daOpen = ''; setTimeout(() => this.daPerson(id), 0); }
           break;
         }
         case 'apply':
@@ -534,23 +575,25 @@ export function createApp(ds, config) {
         case 'announcements': {
           const [list, deleted] = await Promise.all([ds.announcements.list({ all: true }), ds.announcements.deleted()]);
           this._annList = list;
-          main.innerHTML = announcementsAdminView({ list, workflows, canEditWorkflows: can('workflow.manage'), deleted });
+          this.announceMax = (await ds.settings.announce().catch(() => ({ maxDays: this.announceMax }))).maxDays;
+          main.innerHTML = announcementsAdminView({ list, workflows, canEditWorkflows: can('workflow.manage'), deleted, maxDays: this.announceMax, canPolicy: can('announcement.policy') });
           break;
         }
         case 'units': {
           const [users, usage, deleted, quotaItems] = await Promise.all([ds.users.list(), ds.units.usage(), ds.units.deleted(), ds.units.quotaItems().catch(() => null)]);
           this.admin.users = users;
           this._quotaItems = quotaItems;
-          main.innerHTML = orgTabs('units', can) + unitsView({ units: this.units, users, workflows, usage, canEditWorkflows: can('workflow.manage'), canEditUsers: can('user.manage'), deleted, quotaItems });
+          main.innerHTML = orgTabs('units', can) + orgModeSwitch('units', can) + unitsView({ units: this.units, users, workflows, usage, canEditWorkflows: can('workflow.manage'), canEditUsers: can('user.manage'), deleted, quotaItems });
           break;
         }
         default:
           if (this.setup?.pending && !this._setupLater) { main.innerHTML = setupView(this.setup, user, { canRestore: this.access.can(user, 'data.manage') }); break; }
           main.innerHTML = homeView({
             ...ctx, records, todo, proxyTodo, toFix, delegators: this.session.delegators || [], todoSort: this.todoSort, proxyOpen: !!this.proxyOpen,
-            workflows, announcements: this.announcements, expandedIds: this.expandedAnnouncements,
+            workflows, announcements: this.announcements, expandedIds: this.expandedAnnouncements, annSeen: this._annSeen(this.announcements),
             showNotifyBanner: this.notifier.desktopStatus() === 'default' && !this.notifier.prefs.bannerDismissed,
             assetCard: assetTodoCard(this.assetSummary),
+            ...this._batchCtx(todo),
           });
       }
 
@@ -606,7 +649,16 @@ export function createApp(ds, config) {
       this.go(view);
     },
 
+    /** 🗺️ 組織圖：圖／清單（📊 單位與上限）切換，記在這台裝置 */
+    orgMode(view) {
+      try { localStorage.setItem('wfproto.orgMode', view); } catch { /* 記不住就每次從圖開始 */ }
+      this.go(view);
+    },
     go(view) {
+      // 點「🗺️ 組織圖」：上次用清單看的，直接打開清單
+      if (view === 'org' && this.state.view !== 'units' && this.access.can(this.user(), 'unit.manage')) {
+        try { if (localStorage.getItem('wfproto.orgMode') === 'units') view = 'units'; } catch { /* 沒有記錄 */ }
+      }
       const leavingEditor = this.state.view === 'workflow-edit' && view !== 'workflow-edit';
       if (leavingEditor && !confirm('離開流程編輯？尚未儲存的修改會遺失。')) return;
       // 「前往… ↗」跳出去的流程草稿：在其他頁面間切換時保留，直到按「↩ 回到編輯」或「放棄修改」
@@ -714,10 +766,10 @@ export function createApp(ds, config) {
     /** 步驟設定裡「＋ 這一步要填的欄位」：新增一個途中才填的欄位，打開讓他取名字 */
     wfAddStepField(taskId, type) {
       const d = this.editor.draft;
-      const names = { text: '處理結果', textarea: '說明', date: '完成日期', time: '完成時間', person: '經手人', stepper: '數量', check: '已完成', select: '結果' };
+      const names = { text: '處理結果', textarea: '說明', date: '完成日期', time: '完成時間', person: '經手人', stepper: '數量', check: '已完成', select: '結果', file: '附件' };
       let label = names[type] || '欄位';
       for (let n = 2; d.fields.some((f) => f.label === label); n++) label = `${names[type] || '欄位'}${n}`;
-      d.fields.push({ ...defaultField(type), label, required: type !== 'check', fill_at: taskId });
+      d.fields.push({ ...defaultField(type), label, required: !['check', 'file'].includes(type), fill_at: taskId });
       this.wfOpenBlock('field', d.fields.length - 1);
       setTimeout(() => { const el = $('#wf-modal-body input'); el?.focus(); el?.select(); }, 40);
     },
@@ -817,6 +869,8 @@ export function createApp(ds, config) {
       this.editor = { draft: null, users: [], errors: [], archives: [] };
       this.returnTo = null;
       this.session = null;
+      this._help = null; // 💬 客服的對話是這個人的，換人登入要清掉
+      $('#help-panel')?.remove();
       await this.render();
       UI.toast('已登出');
     },
@@ -837,6 +891,72 @@ export function createApp(ds, config) {
       try { await ds.auth.forgotPassword({ who, note }); }
       catch (ex) { return showErr(ex.message); }
       UI.openModal(forgotPasswordModal({ sent: true }), { label: '已通知系統管理員' });
+    },
+
+    /* ================= 📝 申請帳號（登入頁） ================= */
+    async openSignup() {
+      let units = [];
+      try { ({ units } = await ds.auth.signupOptions()); } catch (ex) { UI.toast(`⚠ ${ex.message}`, 'error'); return; }
+      this._signupUnits = units;
+      UI.openModal(signupModal({ units }), { label: '申請帳號' });
+      setTimeout(() => $('#sg-name')?.focus(), 30);
+    },
+    /** 選了單位 → 職稱只列那個單位最低層的（新帳號層級一律最低） */
+    signupUnitChange() {
+      const u = (this._signupUnits || []).find((x) => x.id === $('#sg-unit')?.value);
+      const sel = $('#sg-title');
+      if (!sel) return;
+      const titles = u?.titles || [];
+      sel.disabled = !titles.length;
+      sel.innerHTML = !u ? '<option value="">先選單位</option>'
+        : titles.length ? titles.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('') : '<option value="">（由系統管理員之後設定）</option>';
+    },
+    async submitSignup() {
+      const v = (id) => $(`#${id}`)?.value ?? '';
+      const showErr = (msg) => {
+        const el = $('#sg-err');
+        if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } else UI.toast(`⚠ ${msg}`, 'error');
+      };
+      const input = { name: v('sg-name').trim(), unitId: v('sg-unit'), title: v('sg-title'), ext: v('sg-ext').trim(), account: v('sg-account').trim(), password: v('sg-password'), note: v('sg-note').trim() };
+      if (!input.name) return showErr('請輸入姓名');
+      if (!input.unitId) return showErr('請選擇單位');
+      if (!input.account) return showErr('請輸入想用的帳號');
+      if (!input.password) return showErr('請設定密碼');
+      if (input.password !== v('sg-password2')) return showErr('兩次輸入的密碼不一樣');
+      try { await ds.auth.requestAccount(input); }
+      catch (ex) { return showErr(ex.message); }
+      UI.openModal(signupModal({ sent: true }), { label: '已送出申請' });
+    },
+    /* 人員清單：同意／不同意帳號申請 */
+    /** 同意帳號申請：先打開視窗，可以改姓名、單位、職稱、分機、帳號、密碼，再建立 */
+    approveSignup(id) {
+      const r = (this.admin?.signups || []).find((x) => x.id === id);
+      if (!r) return;
+      UI.openModal(signupApproveModal(r, this.units, { org: this.org, canEditOrg: this.access.can(this.user(), 'unit.manage') }), { label: '同意帳號申請' });
+      this.refreshTitleHint('sa');
+    },
+    async submitApproveSignup(id) {
+      const v = (k) => $(`#sa-${k}`)?.value ?? '';
+      const show = (msg) => { const el = $('#sa-err'); if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } };
+      const edits = { name: v('name').trim(), unitId: v('unit'), title: v('title').trim(), ext: v('ext').trim(), account: v('account').trim(), password: v('password') };
+      try {
+        const u = await ds.signups.approve(id, edits);
+        UI.closeModal();
+        UI.toast(`✅ 已建立 ${displayName(u)} 的帳號（${u.account}）；${u.newPassword ? '請把你填的暫時密碼告訴本人，' : '本人用申請時設的密碼登入，'}第一次登入會要他改密碼`, 'success', { duration: 7000 });
+        await this._render();
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        show(ex.message);
+      }
+    },
+    async rejectSignup(id) {
+      const r = (this.admin?.signups || []).find((x) => x.id === id);
+      if (!confirm(`不同意${r ? ` ${r.name}` : ''}的帳號申請？`)) return;
+      await this.run(async () => {
+        await ds.signups.reject(id);
+        UI.toast('已標記為不同意', 'success');
+        await this._render();
+      });
     },
 
     /** 用暫時密碼登入：只顯示「設定新密碼」，其他功能都要等改完 */
@@ -941,6 +1061,7 @@ export function createApp(ds, config) {
       if (!item) return;
       const d = item.dest;
       if (d.action === 'reset') { this.resetData(); return; }
+      if (d.action === 'quicknotify') { this.openQuickNotify(); return; }
       if (d.form) { this.jumpTo('apply'); this.openForm(d.form); return; }
       this.jumpTo(d.view, { warehouseId: d.warehouseId || '', wf: d.wf || '' });
     },
@@ -990,6 +1111,421 @@ export function createApp(ds, config) {
 
     /* ================= 🎨 外觀（淺色／深色，見 ui/theme.js） ================= */
     /** 頁首的 🌙／☀️ */
+    /* ================= 🔍 找功能 ================= */
+    /** 這個人找得到的：要做的事、頁面、功能（權限說明也搜得到）、可以申請的業務、流程設定、人 */
+    _finderEntries() {
+      const user = this.user();
+      if (!user) return [];
+      const can = (p) => this.access.can(user, p);
+      const out = [];
+      const add = (e) => out.push(e);
+      // 要做的事
+      if (can('notify.quick')) add({ kind: 'action', label: '📣 快速通知', sub: '直接通知選的人、單位、職稱', keys: '通知 訊息 廣播 告訴', suggest: true, run: () => this.openQuickNotify() });
+      if (can('announcement.manage')) add({ kind: 'action', label: '＋ 發布公告', sub: '首頁公告', keys: '公告 新增 發布 布告', suggest: true, run: () => this.openAnnouncementForm() });
+      if (can('workflow.manage')) add({ kind: 'action', label: '＋ 新增流程（申請業務）', sub: '⚙️ 流程設定', keys: '流程 新增 業務 表單 聊天 精靈', suggest: true, run: () => this.openWorkflowWizard() });
+      if (can('user.manage')) add({ kind: 'action', label: '👑 設定系統管理員、刪除人員', sub: '👥 人員清單 › 點那個人的「編輯」› ⚙️ 進階選項', keys: '系統管理員 管理員 admin 刪除人員 刪人 離職 移除帳號', run: () => { this.go('access'); UI.toast('👥 點那個人的「編輯」→ 打開「⚙️ 進階選項」：系統管理員、刪除這個人', 'info'); } });
+      if (can('user.manage')) add({ kind: 'action', label: '＋ 新增人員', sub: '👥 人員清單', keys: '人員 帳號 新增 員工', suggest: true, run: () => { this.go('access'); setTimeout(() => this.openUserForm(), 300); } });
+      if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
+      add({ kind: 'action', label: '💬 客服小幫手', sub: '問問題、查我的單到哪了、各單位電話、找真人', keys: '客服 幫忙 問題 問 協助 小幫手 聊天 電話 進度', suggest: true, run: () => this.openHelp() });
+      add({ kind: 'action', label: '🌙 深色／淺色模式', sub: '切換畫面顏色', keys: '深色 淺色 夜間 主題 顏色', run: () => this.toggleTheme() });
+      add({ kind: 'action', label: '🔑 改密碼、改帳號', sub: '👤 我的帳號', keys: '密碼 帳號 登入', run: () => this.jumpTo('account') });
+      if (user.role !== 'admin') add({ kind: 'action', label: '🙋 請系統管理員協助', sub: '寫下需要什麼，系統管理員會收到通知', keys: '協助 幫忙 權限 申請權限', run: () => this.requestHelp() });
+      // 頁面（照上方選單，含看得到的倉庫）
+      const menu = [{ label: '', sections: [{ items: [{ view: 'home', label: '🏠 首頁' }, { view: 'apply', label: '📝 申請' }, { view: 'account', label: '👤 我的帳號與我的職權' }] }] },
+        { label: '📋 紀錄', sections: RECORDS_MENU }, ...visibleMenu(user, this.access, { ...(this._headerArgs || {}) })];
+      menu.forEach((top) => top.sections.forEach((sec) => sec.items.forEach((i) => {
+        if (i.view !== 'inventory' && i.view !== 'assets' && this._allowed && this._allowed[i.view] === false) return;
+        add({ kind: 'page', label: i.label, sub: top.label ? `${top.label} › ${i.label}` : '', keys: VIEW_LABELS[i.view] || '', suggest: ['home', 'apply', 'history'].includes(i.view), run: () => this.navTo(i.view, i.warehouseId || '') });
+      })));
+      if (can('unit.manage')) add({ kind: 'page', label: '📊 單位與上限', sub: '🏢 組織 › 🗺️ 組織圖的清單：主管、上級單位、領用上限', keys: `${VIEW_LABELS.units || ''} 主管 上限 單位`, run: () => this.navTo('units') });
+      SYSTEM_MENU.filter((i) => can(i.perm)).forEach((i) => add({ kind: 'page', label: i.label, sub: `🛠️ 系統管理：${i.desc}`, run: () => this.navTo(i.view) }));
+      // 功能（權限的說明也搜得到，例如打「過期」找到「公告期限規則」）
+      PERMISSION_DEFS.filter((p) => can(p.key)).forEach((p) => {
+        const dest = this._permDest(p.key);
+        if (dest) add({ kind: 'perm', label: `${PERM_GROUP_STYLE[p.group]?.icon || '🔑'} ${p.short}`, sub: `${destLabel(dest)}：${p.label}`, keys: p.group, run: () => { this._myJump = { icon: '', title: p.short, desc: p.label, dest }; this.doMyJump(); } });
+      });
+      // 📝 還沒送出的草稿（填到一半的）
+      (this.drafts || []).forEach((d) => add({ kind: 'apply', label: `📝 ${d.workflowName}（草稿）`, sub: `🗂️ 我的申請・填到一半${d.onBehalfName ? `・🤝 代 ${d.onBehalfName}` : ''}`, keys: '草稿 暫存 沒填完 填到一半 繼續', suggest: true, run: () => { this.jumpTo('apply'); this.openDraft(d.workflowId); } }));
+      // 可以申請的業務、流程設定
+      this.startableServices().forEach((w) => add({ kind: 'apply', label: `${w.icon} ${w.name}`, sub: `📝 申請${w.category ? `・${w.category}` : ''}`, keys: `申請 ${w.description || ''}`, run: () => { this.jumpTo('apply'); this.openForm(w.id); } }));
+      if (can('workflow.manage')) (this.workflows || []).forEach((w) => add({ kind: 'flow', label: `⚙️ ${w.name}`, sub: '改流程：欄位、誰審、通知、歸檔', keys: '流程 設定 修改', run: () => this.openWorkflowEditor(w.id) }));
+      // 人（看得到成員名單的人）
+      const unitName = (id) => (this.units || []).find((x) => x.id === id)?.name || '';
+      (this.admin?.users || []).filter((u) => u.active !== false && !u.deleted).forEach((u) => add({
+        kind: 'person', label: `👤 ${u.name}`, sub: [titleLabel(u), unitName(u.unitId)].filter(Boolean).join('・'), keys: `${u.account || ''} ${u.title || ''}`, run: () => this.openPerson(u.id),
+      }));
+      return out;
+    },
+    async openFinder() {
+      if (!this.user()) return;
+      this._finder = { entries: this._finderEntries(), q: '', sel: 0, results: [] };
+      UI.openModal(finderModal(), { label: '找功能' });
+      this.finderInput('');
+      setTimeout(() => $('#finder-q')?.focus(), 30);
+      // 看得到成員名單：也可以找人（第一次才載入）
+      const canPeople = ['user.manage', 'unit.manage', 'access.manage', 'permission.grant', 'delegation.manage'].some((p) => this.access.can(this.user(), p));
+      if (canPeople && !this.admin?.users) {
+        try {
+          this.admin = { ...(this.admin || {}), users: await ds.users.list() };
+          if (!$('#finder-q')) return;
+          this._finder.entries = this._finderEntries();
+          this.finderInput($('#finder-q').value);
+        } catch { /* 找不到人也沒關係 */ }
+      }
+    },
+    finderInput(q) {
+      const f = this._finder;
+      if (!f) return;
+      f.q = q;
+      f.sel = 0;
+      f.results = finderSearch(f.entries, q);
+      const box = $('#finder-list');
+      if (box) box.innerHTML = finderList(f.results, 0, q);
+    },
+    finderHover(n) {
+      const f = this._finder;
+      if (!f || f.sel === n) return;
+      f.sel = n;
+      $('#finder-list').innerHTML = finderList(f.results, n, f.q);
+    },
+    finderKey(e) {
+      const f = this._finder;
+      if (!f) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = f.results.length;
+        if (!n) return;
+        f.sel = (f.sel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+        $('#finder-list').innerHTML = finderList(f.results, f.sel, f.q);
+        document.querySelector(`#finder-list [aria-selected="true"]`)?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const r = f.results[f.sel];
+        if (r) this.finderGo(r.i);
+      }
+    },
+    finderGo(i) {
+      const e = this._finder?.entries[i];
+      if (!e) return;
+      this._finder = null;
+      UI.closeModal();
+      e.run();
+    },
+
+    /* ================= 💬 客服小幫手（首頁右下角「💬 客服」） =================
+     * 照關鍵字回答，不是真人也不是 AI（規則在 domain/helpdesk.js）；查得到自己的單、待辦、可以申請的、品項、各單位電話
+     * 電腦：右下角小視窗，開著也能繼續操作；手機：整個畫面，去別頁時先收起來（單據、申請表照樣疊在上面）
+     */
+    openHelp() {
+      if (!this.user()) return;
+      if (!this._help) this._help = { log: [] };
+      if (!$('#help-panel')) document.body.insertAdjacentHTML('beforeend', helpPanel());
+      $('#help-panel').classList.remove('hidden');
+      if (!this._help.log.length) this._help.log.push(this._helpGreet());
+      this._helpPaint();
+      if (window.matchMedia?.('(hover: hover)').matches) setTimeout(() => $('#help-q')?.focus(), 30);
+    },
+    closeHelp() {
+      $('#help-panel')?.classList.add('hidden');
+      $('#help-fab')?.focus();
+    },
+    helpRestart() {
+      this._help = { log: [this._helpGreet()] };
+      this._helpPaint();
+    },
+    _helpPaint() {
+      const box = $('#help-log');
+      if (!box || !this._help) return;
+      box.innerHTML = helpLog(this._help.log);
+      // 新的回答比視窗高：從回答的開頭看起；不然捲到最下面
+      const last = box.lastElementChild;
+      box.scrollTop = last && last.offsetHeight > box.clientHeight - 16 ? last.offsetTop - box.offsetTop - 8 : box.scrollHeight;
+    },
+    /** 使用者說了一句（打字或按按鈕）→「…」→ 回答（可以回好幾則） */
+    _helpAsk(text, answer) {
+      const h = this._help;
+      if (!h) return;
+      h.log = h.log.filter((m) => m.who !== 'typing');
+      h.log.push({ who: 'me', text }, { who: 'typing' });
+      this._helpPaint();
+      const wait = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 450;
+      setTimeout(async () => {
+        let msg;
+        try { msg = await answer(); } catch (ex) { msg = { html: `⚠ ${esc(ex?.message || '查不到，請再試一次')}` }; }
+        if (this._help !== h) return; // 已經重來或登出
+        const i = h.log.findIndex((m) => m.who === 'typing');
+        const list = (Array.isArray(msg) ? msg : [msg]).filter(Boolean).map((m) => ({ who: 'bot', ...m }));
+        if (i >= 0) h.log.splice(i, 1, ...list); else h.log.push(...list);
+        this._helpPaint();
+      }, wait);
+    },
+    helpSubmit(e) {
+      e.preventDefault();
+      const input = $('#help-q');
+      const text = (input?.value || '').trim();
+      if (!text) return;
+      input.value = '';
+      this._helpAsk(text, () => this._helpReply(text));
+    },
+    helpQuick(key) {
+      const label = HELP_QUICK.find(([k]) => k === key)?.[1] || key;
+      this._helpAsk(label, () => this._helpTopic(key));
+    },
+    helpAct(m, r, i) {
+      const msg = this._help?.log[m];
+      const act = r < 0 ? msg?.acts?.[i] : msg?.rows?.[r]?.acts?.[i];
+      act?.run?.();
+    },
+    /** 按鈕：接著聊（按了等於問了這一句） */
+    _helpSay(label, answer) { return { label, chip: true, run: () => this._helpAsk(label, answer) }; },
+    /** 按鈕：去別頁（手機先把客服收起來） */
+    _helpGo(label, run, primary = false) {
+      return { label, primary, run: () => { if (!window.matchMedia?.('(min-width: 640px)').matches) this.closeHelp(); run(); } };
+    },
+    _helpData() {
+      const user = this.user();
+      const recs = this.records || [];
+      const mine = recs.filter((r) => r.applicantId === user.id || r.filedBy?.id === user.id);
+      return {
+        user,
+        mine,
+        active: mine.filter((r) => isActive(r) || r.status === 'RETURNED'),
+        toFix: mine.filter((r) => r.applicantId === user.id && r.status === 'RETURNED'),
+        todo: recs.filter((r) => this.access.ownTasks(user, r).length),
+      };
+    },
+    _helpGreet() {
+      const d = this._helpData();
+      const lines = [];
+      const acts = [];
+      if (d.toFix.length) lines.push(`↩ 有 <b>${d.toFix.length}</b> 張被退回，等你修改`);
+      if (d.todo.length) {
+        lines.push(`📥 有 <b>${d.todo.length}</b> 張等你處理`);
+        acts.push(this._helpSay('📥 看要處理的', () => this._helpTodo()));
+      }
+      if (d.active.length) {
+        lines.push(`🕒 你有 <b>${d.active.length}</b> 張申請還在跑`);
+        acts.push(this._helpSay('🔎 我的單到哪了', () => this._helpTrack()));
+      }
+      return {
+        who: 'bot',
+        html: `您好，<b>${esc(displayName(d.user))}</b> 👋<br>我是客服小幫手（自動回答）。直接打字問，例如「我的單到哪了」「怎麼撤回」「手套怎麼領」「人事的電話」，或點下面的按鈕。${lines.length ? `<ul class="mt-2 space-y-1">${lines.map((l) => `<li>${l}</li>`).join('')}</ul>` : ''}`,
+        acts,
+      };
+    },
+    _helpTopic(key) {
+      if (key === 'track') return this._helpTrack();
+      if (key === 'todo') return this._helpTodo();
+      if (key === 'apply') return this._helpApply();
+      if (key === 'faq') return this._helpFaqTopics();
+      if (key === 'human') return this._helpHuman();
+      return this._helpUnits();
+    },
+    /** 一張單：現在等誰、等多久，和要按的按鈕 */
+    _helpRecRow(r) {
+      const user = this.user();
+      const w = flowOf(r);
+      const mineTasks = isActive(r) ? this.access.ownTasks(user, r) : [];
+      let state;
+      if (r.status === 'RETURNED') state = '<span class="font-semibold text-orange-900">↩ 被退回，等申請人修改後重新送出</span>';
+      else if (isActive(r)) {
+        const list = activeTasks(r);
+        state = mineTasks.length
+          ? `<span class="font-semibold text-blue-900">👉 輪到你：${esc(mineTasks.map(({ def }) => def.label).join('、'))}</span>`
+          : list.map(({ def, state: st }) => `⏳ ${esc(def.label)}：等 ${esc(waitingFor(r, def, st))}${def.type === 'CONFIRM' ? ' 確認' : ''}`).join('<br>');
+        const since = waitingSince(r, list);
+        if (since) state += `<span class="block text-sm text-slate-600">⏳ 從 ${esc(relTime(since))}開始等</span>`;
+      } else state = UI.statusBadge(r.status);
+      const acts = [{ label: '查看', run: () => this.openDetail(r.id) }];
+      if (r.status === 'RETURNED' && r.applicantId === user.id) acts.unshift({ label: '✏️ 修改後重新送出', primary: true, run: () => this.resubmitRecord(r.id) });
+      else if (mineTasks.length) acts[0] = { label: '👉 去處理', primary: true, run: () => this.openDetail(r.id) };
+      return {
+        html: `<b>${esc(w.icon)} ${esc(w.name)}</b> <span class="font-mono text-sm text-slate-600">${esc(r.id)}</span>
+          <span class="block">${esc(summaryOf(r))}</span>
+          ${r.applicantId !== user.id ? `<span class="block text-sm text-slate-600">申請人：${esc(r.applicantName)}</span>` : ''}
+          <span class="block mt-1">${state}</span>`,
+        acts,
+      };
+    },
+    /** 🔎 我的單到哪了：被退回的先、再來等最久的 */
+    _helpTrack() {
+      const d = this._helpData();
+      const all = this._helpGo('🙋 看全部我申請的', () => this.goHistory({ mine: '1' }));
+      if (!d.active.length) {
+        const recent = [...d.mine].sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt))).slice(0, 3);
+        if (!recent.length) return { html: '你還沒有送過申請。', acts: [this._helpSay('📝 我要申請', () => this._helpApply())] };
+        return { html: '你現在沒有還在跑的申請 👍 最近的：', rows: recent.map((r) => this._helpRecRow(r)), acts: [all] };
+      }
+      const since = (r) => (r.status === 'RETURNED' ? '' : String(waitingSince(r) || ''));
+      const list = [...d.active].sort((a, b) => since(a).localeCompare(since(b)));
+      const shown = list.slice(0, 5);
+      return { html: `你有 <b>${list.length}</b> 張還在跑${list.length > shown.length ? `（先列等最久的 ${shown.length} 張）` : ''}：`, rows: shown.map((r) => this._helpRecRow(r)), acts: [all] };
+    },
+    /** 📥 我要處理的：等最久的先 */
+    _helpTodo() {
+      const d = this._helpData();
+      if (!d.todo.length) return { html: '目前沒有等你處理的單 🎉' };
+      const user = this.user();
+      const since = (r) => String(waitingSince(r, this.access.ownTasks(user, r)) || '');
+      const list = [...d.todo].sort((a, b) => since(a).localeCompare(since(b)));
+      const shown = list.slice(0, 5);
+      const batch = d.todo.filter((r) => this._batchTasks(r).length).length;
+      return {
+        html: `有 <b>${list.length}</b> 張等你處理（等最久的在前面）：${batch > 1 ? '<span class="block text-sm text-slate-600">☑ 好幾張要核准：首頁卡片右上角勾起來，按「✔ 一起核准」。</span>' : ''}`,
+        rows: shown.map((r) => this._helpRecRow(r)),
+        acts: [this._helpGo('🏠 到首頁處理', () => { this.go('home'); setTimeout(() => $('#h-todo')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 300); })],
+      };
+    },
+    /** 📝 我要申請：草稿、可以申請的（多的先選分類） */
+    _helpApply() {
+      const services = this.startableServices();
+      const drafts = (this.drafts || []).filter((x) => x.canStart !== false);
+      if (!services.length && !drafts.length) {
+        return { html: '你目前沒有可以申請的業務。需要的話可以請系統管理員開放。', acts: [this._helpSay('🙋 找真人', () => this._helpHuman())] };
+      }
+      const out = [];
+      if (drafts.length) {
+        out.push({ html: `📝 你有 <b>${drafts.length}</b> 張草稿還沒送出：`, acts: drafts.slice(0, 4).map((x) => ({ label: `✏️ 繼續填「${x.workflowName}」`, primary: true, run: () => this.openDraft(x.workflowId) })) });
+      }
+      const btn = (w) => ({ label: `${w.icon} ${w.name}${w.onlyBehalf ? '（代別人）' : ''}`, run: () => this.openForm(w.id) });
+      const cats = [...new Set(services.map((w) => w.category || '其他'))];
+      if (services.length <= 6 || cats.length < 2) {
+        if (services.length) out.push({ html: '可以申請這些，點了就打開申請表：', acts: services.map(btn) });
+      } else {
+        out.push({
+          html: `可以申請的有 <b>${services.length}</b> 種，先選分類：`,
+          acts: cats.map((c) => this._helpSay(c, () => ({ html: `「${esc(c)}」可以申請：`, acts: services.filter((w) => (w.category || '其他') === c).map(btn) }))),
+        });
+      }
+      return out;
+    },
+    /** 打的字對到品項、業務：直接給申請按鈕（品項會先選好倉庫） */
+    _helpApplyFor(wfs, items, services) {
+      const rows = [];
+      const used = new Set();
+      const usable = (it) => services.filter((w) => w.inventory?.enabled && w.inventory.direction !== 'in' && warehouseIdsOf(w.inventory).includes(it.warehouseId));
+      // 也對到業務（「水龍頭壞了」→ 水電報修）時，領不到的品項就不列了
+      items.filter((it) => !wfs.length || usable(it).length).slice(0, 3).forEach((it) => {
+        const ws = usable(it);
+        ws.forEach((w) => used.add(w.id));
+        rows.push({
+          html: `<b>${esc(it.name)}</b><span class="block text-sm text-slate-600">${esc(it.warehouseIcon || '📦')} ${esc(it.warehouseName || '')}${ws.length ? '' : '・你目前沒有可以領這個倉庫的申請'}</span>`,
+          acts: ws.map((w) => ({ label: `${w.icon} 用「${w.name}」申請`, primary: true, run: () => this.openForm(w.id, { warehouseId: it.warehouseId }) })),
+        });
+      });
+      const others = wfs.filter((w) => !used.has(w.id));
+      if (!rows.length && !others.length) return null;
+      return {
+        html: rows.length ? '找到這些品項：' : '可以用這個申請，點了就打開申請表：',
+        rows,
+        acts: others.map((w) => ({ label: `${w.icon} ${w.name}`, primary: !rows.length, run: () => this.openForm(w.id) })),
+      };
+    },
+    _helpFaqTopics() {
+      return { html: '想問哪一類？', acts: HELP_TOPICS.map((t) => this._helpSay(t.label, () => this._helpFaqList(t.id))) };
+    },
+    _helpFaqList(topic) {
+      return { html: '想問哪一個？', acts: HELP_FAQ.filter((f) => f.topic === topic).map((f) => this._helpSay(f.q, () => this._helpFaq(f))) };
+    },
+    /** 常見問題的回答＋相關的按鈕；沒有寫回答的（例如「我的單到哪了」）直接查 */
+    _helpFaq(f, related = []) {
+      if (!f.a) {
+        const g = (f.go || [])[0];
+        return g === '@todo' ? this._helpTodo() : g === '@units' ? this._helpUnits() : g === '@human' ? this._helpHuman() : this._helpTrack();
+      }
+      const acts = (f.go || []).map((g) => this._helpGoAct(g)).filter(Boolean);
+      related.forEach((x) => acts.push(this._helpSay(`❓ ${x.q}`, () => this._helpFaq(x))));
+      return { html: `<b>${esc(f.q)}</b><br>${helpText(f.a)}`, acts };
+    },
+    /** 常見問題下面的按鈕（看不到的頁面、用不到的功能不顯示） */
+    _helpGoAct(g) {
+      const allowed = this._allowed || {};
+      const scrollHome = (sel) => () => { this.go('home'); setTimeout(() => $(sel)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 300); };
+      switch (g) {
+        case '@track': return this._helpSay('🔎 我的單到哪了', () => this._helpTrack());
+        case '@todo': return this._helpSay('📥 我要處理的', () => this._helpTodo());
+        case '@apply': return this._helpSay('📝 我要申請', () => this._helpApply());
+        case '@human': return this._helpSay('🙋 找真人', () => this._helpHuman());
+        case '@units': return this._helpSay('📞 各單位電話', () => this._helpUnits());
+        case 'drafts': return (this.drafts || []).length ? this._helpSay('📝 我的草稿', () => this._helpApply()) : null;
+        case 'history-mine': return this._helpGo('🙋 我申請的單', () => this.goHistory({ mine: '1' }));
+        case 'history': return this._helpGo('📋 紀錄', () => this.go('history'));
+        case 'account': return this._helpGo('👤 我的帳號', () => this.jumpTo('account'));
+        case 'delegate': return this._helpGo('🧑‍🤝‍🧑 設定職務代理人', () => this.jumpTo('account'), true);
+        case 'notify': return this.notifier.desktopStatus() === 'default' ? { label: '🔔 開啟系統通知', primary: true, run: () => this.enableDesktopNotify() } : null;
+        case 'theme': return { label: '🌙 切換深色／淺色', run: () => this.toggleTheme() };
+        case 'finder': return { label: '🔍 找功能', run: () => this.openFinder() };
+        case 'inventory': return allowed.inventory ? this._helpGo('📦 庫存', () => this.go('inventory')) : null;
+        case 'ann': return this._helpGo('📢 看公告', scrollHome('#h-ann'));
+        default: return null;
+      }
+    },
+    /** 🙋 找真人：自己的單位主管（自己是主管就往上找）、請系統管理員協助、各單位電話 */
+    _helpHuman() {
+      const user = this.user();
+      const units = (this.units || []).filter((u) => u.active !== false);
+      const names = Object.assign({}, ...units.map((u) => u.supervisorPeople || {}));
+      const findUnit = (id) => units.find((u) => u.id === id) || null;
+      const chain = supervisorChain(findUnit, (id) => !!names[id], user.unitId, user.id);
+      const rows = [];
+      if (chain[0]?.length) {
+        const from = units.find((u) => (u.supervisors || []).includes(chain[0][0]));
+        const upper = from && from.id !== user.unitId;
+        rows.push({ html: `👤 ${upper ? '上級' : '你的單位'}主管：<b>${esc(chain[0].map((id) => names[id]).join('、'))}</b>${from ? `<span class="block text-sm text-slate-600">🏢 ${esc(from.name)}${from.phone ? `・📞 ${esc(from.phone)}` : ''}${from.location ? `・📍 ${esc(from.location)}` : ''}</span>` : ''}` });
+      }
+      if (user.role === 'admin') rows.push({ html: '🛠️ 你是系統管理員：權限、帳號、流程都可以自己改。' });
+      else rows.push({ html: '🛠️ 系統、權限、帳號的問題：寫下需要什麼，系統管理員會收到通知。', acts: [{ label: '🙋 請系統管理員協助', primary: true, run: () => this.requestHelp('💬 客服') }] });
+      return { html: '需要真人協助的話：', rows, acts: [this._helpSay('📞 各單位電話', () => this._helpUnits())] };
+    },
+    /** 📞 各單位的電話、位置（有登記的才列） */
+    _helpUnits(only = null) {
+      const list = (only || this.units || []).filter((u) => u.active !== false && (u.phone || u.location || !!only));
+      if (!list.length) return { html: '各單位還沒有登記電話、位置。' };
+      return {
+        html: only ? '' : '各單位的電話、位置：',
+        rows: list.map((u) => {
+          const boss = Object.values(u.supervisorPeople || {});
+          return { html: `<b>🏢 ${esc(u.name)}</b>${u.phone ? `<span class="block">📞 ${esc(u.phone)}</span>` : ''}${u.location ? `<span class="block">📍 ${esc(u.location)}</span>` : ''}${boss.length ? `<span class="block text-sm text-slate-600">主管：${esc(boss.join('、'))}</span>` : ''}${!u.phone && !u.location ? '<span class="block text-sm text-slate-600">還沒有登記電話、位置</span>' : ''}` };
+        }),
+      };
+    },
+    /** 打字問的：單號 → 單位 → 常見問題／查資料 → 品項、業務 → 🔍 找功能 → 聽不懂 */
+    async _helpReply(text) {
+      if (isGreet(text)) return { html: '您好 👋 想問什麼呢？可以直接打字，或點下面的按鈕。' };
+      if (isThanks(text)) return { html: '不客氣 🙂 還有什麼可以幫忙的嗎？' };
+      const idm = text.match(RECORD_ID_RE);
+      if (idm) {
+        const id = idm[1].toUpperCase();
+        let rec = (this.records || []).find((r) => r.id === id);
+        if (!rec) rec = await ds.records.get(id).catch(() => null);
+        if (rec) return { html: `<b>${esc(id)}</b> 的狀況：`, rows: [this._helpRecRow(rec)] };
+        return { html: `找不到 <b>${esc(id)}</b>，或你沒有權限看這張單。`, acts: [this._helpGo('📋 到紀錄搜尋', () => this.go('history'))] };
+      }
+      const units = matchUnits(text, (this.units || []).filter((u) => u.active !== false));
+      if (units.length && (CONTACT_RE.test(text) || normalizeAsk(text).length <= 4)) return this._helpUnits(units);
+      const ranked = helpMatch(text);
+      const top = ranked[0];
+      const related = ranked.filter((x) => x !== top && x.kind === 'faq' && x.score >= 2).slice(0, 2).map((x) => x.item);
+      const services = this.startableServices();
+      const goods = this._helpApplyFor(matchWorkflows(text, services), matchItems(text, this.catalog || []), services);
+      // 說了東西、業務名稱 → 直接給申請；但明確在問「怎麼…」的常見問題優先
+      if (goods && !(top?.kind === 'faq' && top.score >= 5)) {
+        if (top?.kind === 'faq') goods.acts.push(this._helpSay(`❓ ${top.item.q}`, () => this._helpFaq(top.item)));
+        return goods;
+      }
+      if (top) {
+        const msg = top.kind === 'ask' ? this._helpTopic(top.item.id) : this._helpFaq(top.item, related);
+        return goods ? [].concat(msg, goods) : msg;
+      }
+      if (units.length) return this._helpUnits(units);
+      const hits = matchEntries(text, this._finderEntries());
+      if (hits.length) return { html: '你要找的可能是這些：', acts: hits.map(({ e }) => this._helpGo(e.label, () => e.run())) };
+      return {
+        html: `抱歉，我還聽不懂「${esc(text)}」😅<br>可以換個說法（例如「我的單到哪了」「怎麼改密碼」），或看看常見問題；也可以找真人。`,
+        acts: [this._helpSay('❓ 常見問題', () => this._helpFaqTopics()), this._helpSay('🙋 找真人', () => this._helpHuman())],
+      };
+    },
+
     toggleTheme() {
       window.Theme?.toggle();
       UI.toast(window.Theme?.isDark() ? '🌙 已換成深色模式' : '☀️ 已換成淺色模式');
@@ -1053,12 +1589,17 @@ export function createApp(ds, config) {
      * @param {{ values?: object, resubmit?: object }} [opts] values：預先帶入（「再申請一次」、補正）；
      *   resubmit：被退回的那張單 → 改好之後「重新送出」同一個單號
      */
-    openForm(workflowId, { values = {}, resubmit = null, warehouseId = '' } = {}) {
+    openForm(workflowId, { values = {}, resubmit = null, warehouseId = '', fresh = false } = {}) {
       const wf = this.findWorkflow(workflowId);
-      if (!wf || !this.access.canStart(this.user(), workflowId)) {
+      const me = this.user();
+      const canBehalf = this.access.can(me, 'record.on_behalf');
+      // 📝 草稿：上次填到一半的（重新申請、補正、從別的地方帶值進來的不接）
+      const draft = !resubmit && !fresh && !Object.keys(values).length ? (this.drafts || []).find((d) => d.workflowId === workflowId) : null;
+      if (!wf || (!this.access.canStart(me, workflowId) && !(canBehalf && wf.active))) {
         UI.toast('⚠ 您沒有發起此流程的權限，或流程已停用', 'error');
         return;
       }
+      if (draft) values = draft.data || {};
       this._resubmit = resubmit ? { id: resubmit.id } : null;
       const whIds = wf.inventory?.enabled ? warehouseIdsOf(wf.inventory) : [];
       const wh = this.warehouses.find((w) => whIds.includes(w.id) && w.canManage) || null;
@@ -1071,9 +1612,15 @@ export function createApp(ds, config) {
         group: localStorage.getItem('wfproto.pickGroup') === 'type' ? 'type' : 'wh', // 🏬 依倉庫／📂 依類型
         canTypes: this.warehouses.filter((w) => w.canManage).map((w) => w.id), // 📂 點了可以設定類型的倉庫
         me: this.user()?.name || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name), // 姓名、單位欄位先帶入自己的
-      }), { label: resubmit ? `補正 ${resubmit.id}` : `${wf.name}申請表`, wide: true });
+        draft: draft ? { when: fmtTime(draft.updatedAt) } : null,
+        onBehalf: canBehalf && !resubmit ? { value: draft?.onBehalfOf || '', name: draft?.onBehalfName || '', selfOk: this.access.canStart(me, workflowId) } : null,
+      }), { label: resubmit ? `補正 ${resubmit.id}` : `${wf.name}申請表`, wide: true, onClose: () => this._draftFlush() });
       const form = $('#wf-form');
       form.addEventListener('submit', (e) => { e.preventDefault(); this.submitForm(wf); });
+      // 📝 自動存草稿：有動到才存（停下來 1 秒存一次；關掉時馬上存）
+      this._draftCtx = resubmit ? null : { wf, dirty: false, saved: !!draft, initial: JSON.stringify(readFormInput(wf)) };
+      if (this._draftCtx) ['input', 'change'].forEach((ev) => form.addEventListener(ev, (e) => { if (e.target.id !== 'wf-onbehalf' && !e.target.closest?.('[data-gp-panel]')) this._draftQueue(); }));
+      if (canBehalf && !resubmit) this.loadOnBehalf(wf, draft?.onBehalfOf || '');
       this._quota = null;
       if (wf.quota?.enabled || wf.inventory?.enabled) {
         // 品項或數量改變時，即時檢查庫存與單位上限（需求說明欄位本身不觸發）
@@ -1106,7 +1653,7 @@ export function createApp(ds, config) {
     async refreshQuota(wf) {
       const seq = ++this._quotaSeq;
       let q;
-      try { q = await ds.quota.check(wf.id, readFormInput(wf), { warehouseId: readFormWarehouse(wf) }); }
+      try { q = await ds.quota.check(wf.id, readFormInput(wf), { warehouseId: readFormWarehouse(wf), onBehalfOf: $('#wf-onbehalf')?.value || '' }); }
       catch { return; } // 表單還沒填完整時不必提示錯誤
       if (seq !== this._quotaSeq || !$('#quota-box')) return;
       this._quota = q;
@@ -1253,6 +1800,60 @@ export function createApp(ds, config) {
       hidden.dispatchEvent(new Event('input', { bubbles: true }));
     },
 
+    /* ---------- 📎 附件：選了就上傳，值放在隱藏欄位（送出時一起讀） ---------- */
+    async fileUpload(input, id) {
+      const files = [...(input.files || [])];
+      input.value = ''; // 同一個檔案可以再選一次
+      await this._fileAdd(id, files);
+    },
+    fileDragOver(ev) {
+      if (![...(ev.dataTransfer?.types || [])].includes('Files')) return;
+      ev.preventDefault();
+      ev.currentTarget.classList.add('ring-4', 'ring-blue-300');
+    },
+    fileDragLeave(ev) { ev.currentTarget.classList.remove('ring-4', 'ring-blue-300'); },
+    async fileDrop(ev, id) {
+      if (!ev.dataTransfer?.files?.length) return;
+      ev.preventDefault();
+      ev.currentTarget.classList.remove('ring-4', 'ring-blue-300');
+      await this._fileAdd(id, [...ev.dataTransfer.files]);
+    },
+    async _fileAdd(id, files) {
+      if (!files.length) return;
+      const box = document.querySelector(`[data-file-box="${CSS.escape(id)}"]`);
+      const max = Number(box?.dataset.max) || FILE_LIMITS.perField;
+      const status = document.getElementById(`${id}-status`);
+      let list = readFiles(id);
+      const room = max - list.length;
+      if (room <= 0) { UI.toast(`最多 ${max} 個檔案；要換的話先按 ✕ 拿掉一個`, 'warn'); return; }
+      if (files.length > room) UI.toast(`最多 ${max} 個檔案：只上傳前 ${room} 個`, 'warn');
+      const big = files.slice(0, room).filter((f) => f.size > FILE_LIMITS.bytes);
+      if (big.length) UI.toast(`「${big.map((f) => f.name).join('、')}」超過 ${sizeText(FILE_LIMITS.bytes)}，沒有上傳；照片可以先縮小、PDF 可以分開`, 'warn');
+      const todo = files.slice(0, room).filter((f) => f.size <= FILE_LIMITS.bytes && f.size > 0);
+      for (const [i, f] of todo.entries()) {
+        if (status) status.textContent = `上傳中…（${i + 1}／${todo.length}）${f.name}`;
+        try {
+          const meta = await ds.files.upload(f);
+          list = [...readFiles(id), meta];
+          const el = document.getElementById(id);
+          if (!el) return; // 畫面換掉了
+          el.value = JSON.stringify(list);
+          document.getElementById(`${id}-list`).innerHTML = fileChips(list, id);
+          document.getElementById(`${id}-list`).classList.add('mb-2');
+        } catch (e) { UI.toast(`「${f.name}」上傳失敗：${e.message}`, 'error'); }
+      }
+      if (status) status.textContent = `已附 ${list.length} 個檔案（最多 ${max} 個）`;
+    },
+    fileRemove(id, fid) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const list = readFiles(id).filter((m) => m.id !== fid);
+      el.value = JSON.stringify(list);
+      document.getElementById(`${id}-list`).innerHTML = fileChips(list, id);
+      const status = document.getElementById(`${id}-status`);
+      if (status) status.textContent = list.length ? `已附 ${list.length} 個檔案` : '已拿掉（還沒送出前都可以再加）';
+    },
+
     stepQty(elementId, delta) {
       const el = document.getElementById(elementId);
       const min = Number(el.dataset.min);
@@ -1261,7 +1862,106 @@ export function createApp(ds, config) {
       el.dispatchEvent(new Event('input', { bubbles: true })); // 讓上限檢查即時更新
     },
 
+    /* ---------- 📝 申請單草稿 ---------- */
+    _draftQueue() {
+      const c = this._draftCtx;
+      if (!c) return;
+      c.dirty = true;
+      clearTimeout(this._draftT);
+      this._draftT = setTimeout(() => this._draftFlush(), 1000);
+      const el = $('#wf-draft-status');
+      if (el) el.textContent = '📝 草稿：等你停下來就存…';
+    },
+    /** 存草稿（視窗關掉前也會叫：要在畫面清掉之前讀好內容） */
+    async _draftFlush() {
+      const c = this._draftCtx;
+      clearTimeout(this._draftT);
+      if (!c || !c.dirty || !$('#wf-form')) return;
+      c.dirty = false;
+      const data = readFormInput(c.wf);
+      const onBehalfOf = $('#wf-onbehalf')?.value || '';
+      if (!c.saved && !onBehalfOf && JSON.stringify(data) === c.initial) return; // 跟剛打開一樣：不用存
+      try {
+        const d = await ds.drafts.save(c.wf.id, { data, onBehalfOf });
+        c.saved = true;
+        this.drafts = [d, ...(this.drafts || []).filter((x) => x.workflowId !== d.workflowId)];
+        const el = $('#wf-draft-status');
+        if (el && this._draftCtx === c) el.textContent = `💾 已自動存草稿（${fmtTime(d.updatedAt).slice(-5)}）：關掉也沒關係，下次接著填`;
+        if (!$('#wf-form') && this.state.view === 'apply') this.renderApply(); // 關掉了：「我的申請」多一張草稿
+      } catch {
+        const el = $('#wf-draft-status');
+        if (el && this._draftCtx === c) el.textContent = '⚠ 草稿沒存到（網路不穩？），送出前別關掉';
+      }
+    },
+    /** 🗑 清掉重填（表單裡）／「我的申請」的草稿刪掉 */
+    async draftDiscard(workflowId) {
+      clearTimeout(this._draftT);
+      this._draftCtx = null;
+      await this.run(async () => {
+        await ds.drafts.remove(workflowId);
+        this.drafts = (this.drafts || []).filter((d) => d.workflowId !== workflowId);
+      });
+      if ($('#wf-form')) this.openForm(workflowId, { fresh: true });
+      else if (this.state.view === 'apply') this.renderApply();
+    },
+    async deleteDraft(workflowId) {
+      const d = (this.drafts || []).find((x) => x.workflowId === workflowId);
+      if (!d || !confirm(`刪掉「${d.workflowName}」的草稿？填到一半的內容會不見。`)) return;
+      await this.draftDiscard(workflowId);
+      UI.toast('🗑 草稿刪掉了', 'success');
+    },
+    openDraft(workflowId) {
+      const d = (this.drafts || []).find((x) => x.workflowId === workflowId);
+      if (d && !d.canStart) { UI.toast('⚠ 這個業務已經停用或刪除，草稿不能送出了；可以刪掉', 'error'); return; }
+      this.openForm(workflowId);
+    },
+
+    /* ---------- 🤝 幫別人填單 ---------- */
+    /** 代誰申請：可以選的人（依單位分組；能申請這個業務的人） */
+    async loadOnBehalf(wf, selected = '') {
+      let list = [];
+      try { list = await ds.records.onBehalfOptions(wf.id); } catch { return; }
+      const box = $('#wf-onbehalf-box');
+      if (!box) return;
+      this._onBehalfList = list;
+      const me = this.user();
+      const selfOk = this.access.canStart(me, wf.id);
+      const gone = selected && !list.some((u) => u.id === selected);
+      // 📂 依單位分組、先收起來（人多時可以打字找）
+      UI._gp.delete('gp-onbehalf');
+      box.innerHTML = groupPicker({
+        id: 'onbehalf', full: true, label: '（請選要代誰申請）',
+        top: selfOk ? [{ value: '', label: `🙋 我自己（${me.name}）` }] : [],
+        groups: peopleGroups(list),
+        input: { id: 'wf-onbehalf', value: gone ? '' : selected, onchange: 'App.onBehalfChange()' },
+      });
+      if (gone) UI.toast('⚠ 草稿裡代申請的人現在不能申請這個業務了，改回你自己', 'warn');
+      if ($('#wf-onbehalf').value) this.onBehalfChange({ quiet: true });
+    },
+    /** 換了申請人：申請單位、審核主管改成他的；上限重新算 */
+    onBehalfChange({ quiet = false } = {}) {
+      const id = $('#wf-onbehalf')?.value || '';
+      const who = (this._onBehalfList || []).find((u) => u.id === id) || null;
+      const box = $('#wf-who');
+      const wf = this._draftCtx?.wf || this.findWorkflow($('#wf-form')?.dataset.wf || '');
+      if (box) {
+        if (!box.dataset.mine) box.dataset.mine = box.innerHTML;
+        box.innerHTML = who
+          ? `<p class="rounded-xl border-2 border-violet-300 bg-white p-3">🏢 申請人：<b>${esc(who.name)}</b>${who.unitName ? `（${esc(who.unitName)}）` : '（沒有單位）'}<span class="block text-sm text-slate-600">審核主管、領用上限都照他的單位；進度會通知他，你也看得到這張單。</span></p>`
+          : box.dataset.mine;
+      }
+      if (!quiet && this._draftCtx) this._draftQueue();
+      if (wf && (wf.quota?.enabled || wf.inventory?.enabled)) this.refreshQuota(wf);
+    },
+
     async submitForm(wf) {
+      // 🤝 這個業務自己不能申請：一定要選代誰申請
+      if ($('#wf-onbehalf') && !$('#wf-onbehalf').value && !this.access.canStart(this.user(), wf.id)) {
+        UI.toast('⚠ 這個業務你自己不能申請：請在上面「🤝 代誰申請」選一個人', 'error');
+        const pick = $('#gp-onbehalf');
+        if (pick) { pick.open = true; pick.scrollIntoView({ block: 'nearest' }); pick.querySelector('summary')?.focus(); }
+        return;
+      }
       const { ok, data, errors } = validateFormData(wf, readFormInput(wf));
       showFieldErrors(wf, errors);
       if (!ok) return;
@@ -1283,12 +1983,17 @@ export function createApp(ds, config) {
       try {
         const again = this._resubmit;
         const warehouseId = readFormWarehouse(wf); // 業務連好幾個倉庫：選的品項是哪個倉庫的
+        const onBehalfOf = again ? '' : $('#wf-onbehalf')?.value || '';
         const { record, events } = again
           ? await ds.records.resubmit(again.id, data, { quotaReason, warehouseId })
-          : await ds.records.create(wf.id, data, { quotaReason, warehouseId });
+          : await ds.records.create(wf.id, data, { quotaReason, warehouseId, onBehalfOf });
         this._resubmit = null;
+        // 送出了：草稿伺服器已經刪掉，關視窗時不要再存
+        clearTimeout(this._draftT);
+        this._draftCtx = null;
+        if (!again) this.drafts = (this.drafts || []).filter((d) => d.workflowId !== wf.id);
         UI.closeModal();
-        UI.toast(again ? `↩ ${record.id} 已重新送出，從第 1 關重新審核` : `✅ 已送出 ${record.id}`, 'success');
+        UI.toast(again ? `↩ ${record.id} 已重新送出，從第 1 關重新審核` : `✅ 已送出 ${record.id}${record.filedBy ? `（代 ${record.applicantName} 申請）` : ''}`, 'success');
         this.showEvents(events);
         this.state.openRecordId = record.id;
         await this.render();
@@ -1308,7 +2013,8 @@ export function createApp(ds, config) {
       const rec = this.records.find((r) => r.id === id);
       const step = rec && findTask(rec, taskId);
       const fields = (rec?.snapshot.fields || []).filter((f) => f.fill_at === taskId);
-      if (!step || !fields.length) return false;
+      const dls = rec ? deadlineTargets(rec.snapshot, taskId) : [];
+      if (!step || (!fields.length && !dls.length)) return false;
       const sub = { fields };
       UI.openModal(stepFillModal(rec, step, {
         fields, verb, needNote, noteLabel, notice,
@@ -1324,13 +2030,22 @@ export function createApp(ds, config) {
         const noteErr = $('#st-note-err');
         noteErr.classList.toggle('hidden', !(needNote && !note));
         noteErr.textContent = needNote && !note ? `⚠ 請填寫${noteLabel || '備註'}` : '';
-        if (!ok) return;
+        // ⏰ 定後面步驟的期限
+        const deadlines = readDeadlines(rec, taskId);
+        let dlBad = false;
+        Object.entries(deadlines).forEach(([tid, d]) => {
+          const { error } = cleanDeadline(d);
+          const el = $(`#dl-${tid}-err`);
+          if (el) { el.textContent = error ? `⚠ ${error}` : ''; el.classList.toggle('hidden', !error); }
+          if (error && !dlBad) { dlBad = true; $(`#dl-${tid}-after`)?.focus(); }
+        });
+        if (!ok || dlBad) return;
         if (needNote && !note) { $('#st-note').focus(); return; }
         try {
-          const { events } = await ds.records.act(id, { taskId, decision, note, data });
+          const res = await ds.records.act(id, { taskId, decision, note, data, ...(dls.length ? { deadlines } : {}) });
           UI.closeModal();
-          UI.toast(toast, 'success');
-          this.showEvents(events);
+          if (res.undo) this._approveUndoToast(toast, [id]); else UI.toast(toast, 'success');
+          this.showEvents(res.events);
           await this._render();
         } catch (ex) {
           if (ex?.status === 422 && ex.details && typeof ex.details === 'object') { showFieldErrors(sub, ex.details, 'st'); UI.toast(`⚠ ${ex.message}`, 'warn'); return; }
@@ -1341,20 +2056,141 @@ export function createApp(ds, config) {
     },
 
     async approve(id, taskId) {
-      if (this._fillStep(id, taskId, 'approve', { verb: '✔ 核准', noteLabel: '意見（選填）', toast: `✔ 已核准 ${id}` })) return;
+      const rec = this.records.find((r) => r.id === id) || (this.detail?.id === id ? this.detail : null);
+      const word = (rec && findTask(rec, taskId)?.approve_text) || '核准'; // 按鈕文字可以自訂（例：准假）
+      if (this._fillStep(id, taskId, 'approve', { verb: `✔ ${word}`, noteLabel: '意見（選填）', toast: `✔ ${word}：${id}` })) return;
       await this.run(async () => {
-        const { events } = await ds.records.act(id, { taskId, decision: 'approve' });
-        UI.toast(`✔ 已核准 ${id}`, 'success');
+        const res = await ds.records.act(id, { taskId, decision: 'approve' });
+        if (res.undo) this._approveUndoToast(`✔ ${word}：${id}`, [id]); else UI.toast(`✔ ${word}：${id}`, 'success');
+        this.showEvents(res.events);
+        this._batch?.delete(id);
+        await this._render();
+      });
+    },
+
+    /** ✔ 核准後的訊息帶「↩ 復原」：按錯了馬上收回（10 分鐘內、之後沒人動過；後端 records.undo 會再檢查） */
+    _approveUndoToast(msg, ids) {
+      UI.toast(msg, 'success', { duration: 10000, action: { label: '↩ 復原', onClick: () => this.undoApprove(ids) } });
+    },
+    async undoApprove(ids) {
+      await this.run(async () => {
+        const done = [];
+        const fail = [];
+        for (const id of ids) {
+          try { await ds.records.undo(id); done.push(id); } catch (ex) { fail.push(`${id}：${ex?.message || '不能收回'}`); }
+        }
+        if (done.length) UI.toast(`↩ 已收回 ${done.length > 1 ? `${done.length} 張` : done[0]}的核准，回到等你審核`, 'success');
+        if (fail.length) UI.toast(`⚠ ${fail.join('\n')}`, 'warn', { duration: 8000 });
+        await this._render();
+      });
+    },
+
+    /* ---------- ☑ 一次核准好幾張（首頁「我承辦的」：勾卡片右上角、Shift 點一段、手機長按卡片） ---------- */
+    /** 這張單可以一起核准的步驟：我承辦的審核步驟，按下去不用另外填欄位、定期限 */
+    _batchTasks(rec) {
+      return this.access.ownTasks(this.user(), rec)
+        .filter(({ def }) => def.type === 'APPROVE' && !(rec.snapshot?.fields || []).some((f) => f.fill_at === def.id) && !deadlineTargets(rec.snapshot, def.id).length);
+    },
+    /** 手機長按首頁的卡片（不是按在按鈕上）＝選起來／取消，一次核准好幾張；長按後的那一下點擊不算 */
+    _installBatchHold() {
+      let hold = null;
+      const clear = () => { if (hold) clearTimeout(hold.t); hold = null; };
+      document.addEventListener('touchstart', (e) => {
+        const card = e.target.closest?.('[data-batch-card]');
+        if (!card || e.touches.length > 1 || e.target.closest('button, a, input, label, select, textarea, summary')) return;
+        const p = e.touches[0];
+        hold = { x: p.clientX, y: p.clientY, t: setTimeout(() => { hold = null; this._holdFired = true; navigator.vibrate?.(15); this.batchToggle(null, card.dataset.batchCard); }, 500) };
+      }, { passive: true });
+      document.addEventListener('touchmove', (e) => { const p = e.touches[0]; if (hold && Math.hypot(p.clientX - hold.x, p.clientY - hold.y) > 10) clear(); }, { passive: true });
+      document.addEventListener('touchend', clear);
+      document.addEventListener('touchcancel', clear);
+      document.addEventListener('click', (e) => {
+        if (!this._holdFired) return;
+        this._holdFired = false;
+        if (e.target.closest?.('[data-batch-card]')) { e.preventDefault(); e.stopPropagation(); }
+      }, true);
+    },
+    /** 首頁要的：哪些卡片可以一起核准、選了哪些、按鈕叫什麼 */
+    _batchCtx(todo) {
+      const ids = new Set(todo.filter((r) => this._batchTasks(r).length).map((r) => r.id));
+      this._batch = new Set([...(this._batch || [])].filter((id) => ids.has(id)));
+      const words = [...new Set(todo.filter((r) => this._batch.has(r.id)).flatMap((r) => this._batchTasks(r).map(({ def }) => def.approve_text || '核准')))];
+      return { batchIds: ids, batchSel: this._batch, batchWord: words.length === 1 ? words[0] : '核准' };
+    },
+    batchToggle(ev, id) {
+      this._batch ||= new Set();
+      const boxes = [...document.querySelectorAll('input[data-batch]')];
+      const on = !this._batch.has(id);
+      if (ev?.shiftKey && this._batchLast && this._batchLast !== id) {
+        // Shift 點：從上一次點的到這一張，全部設成一樣
+        const ids = boxes.map((b) => b.dataset.batch);
+        const [a, b] = [ids.indexOf(this._batchLast), ids.indexOf(id)].sort((x, y) => x - y);
+        if (a >= 0) ids.slice(a, b + 1).forEach((x) => (on ? this._batch.add(x) : this._batch.delete(x)));
+      }
+      if (on) this._batch.add(id); else this._batch.delete(id);
+      this._batchLast = id;
+      this._batchPaint();
+    },
+    batchAll(on) {
+      this._batch = new Set(on ? [...document.querySelectorAll('input[data-batch]')].map((b) => b.dataset.batch) : []);
+      this._batchPaint();
+    },
+    /** 勾選狀態畫到畫面上（不重畫整頁）：勾勾、卡片外框、下面的「已選 N 張」 */
+    _batchPaint() {
+      const boxes = [...document.querySelectorAll('input[data-batch]')];
+      const sel = this._batch || new Set();
+      [...sel].forEach((id) => { if (!boxes.some((b) => b.dataset.batch === id)) sel.delete(id); });
+      boxes.forEach((b) => {
+        b.checked = sel.has(b.dataset.batch);
+        b.closest('[data-batch-card]')?.classList.toggle('batch-on', b.checked);
+      });
+      const bar = $('#batch-bar');
+      if (!bar) return;
+      const words = [...new Set([...sel].flatMap((id) => {
+        const rec = this.records.find((r) => r.id === id);
+        return rec ? this._batchTasks(rec).map(({ def }) => def.approve_text || '核准') : [];
+      }))];
+      bar.innerHTML = batchBarHtml(sel.size, boxes.length, words.length === 1 ? words[0] : '核准');
+    },
+    async batchApprove() {
+      const ids = [...(this._batch || [])];
+      if (!ids.length) return;
+      await this.run(async () => {
+        const ok = [];
+        const undo = [];
+        const fail = [];
+        const events = [];
+        for (const id of ids) {
+          const rec = this.records.find((r) => r.id === id);
+          const tasks = rec ? this._batchTasks(rec) : [];
+          if (!tasks.length) { fail.push(`${id}：已經不用你審核了`); continue; }
+          try {
+            for (const { def } of tasks) {
+              const res = await ds.records.act(id, { taskId: def.id, decision: 'approve' });
+              events.push(...(res.events || []));
+              if (res.undo) undo.push(id);
+            }
+            ok.push(id);
+          } catch (ex) { fail.push(`${id}：${ex?.message || '沒有核准成功'}`); }
+        }
+        this._batch = new Set();
+        if (ok.length) {
+          const msg = `✔ 一次核准 ${ok.length} 張`;
+          if (undo.length) this._approveUndoToast(msg, [...new Set(undo)]); else UI.toast(msg, 'success');
+        }
+        if (fail.length) UI.toast(`⚠ 有 ${fail.length} 張沒有核准：\n${fail.join('\n')}`, 'warn', { duration: 9000 });
         this.showEvents(events);
         await this._render();
       });
     },
 
     async reject(id, taskId) {
+      const rec = this.records.find((r) => r.id === id) || (this.detail?.id === id ? this.detail : null);
+      const word = (rec && findTask(rec, taskId)?.reject_text) || '駁回';
       const reason = await UI.prompt({
-        title: `駁回 ${id}`, desc: '駁回後流程將直接結束，並通知申請人。',
-        label: '駁回原因', placeholder: '例：本月庫存不足，請下週再申請',
-        confirmText: '確認駁回', confirmClass: 'bg-red-700 hover:bg-red-800 text-white',
+        title: `${word} ${id}`, desc: '按下去會通知申請人；流程沒有設定駁回後怎麼走的話，這張單就結束。',
+        label: `${word}的原因`, placeholder: '例：本月庫存不足，請下週再申請',
+        confirmText: `確認${word}`, confirmClass: 'bg-red-700 hover:bg-red-800 text-white',
       });
       if (reason === null) return;
       await this.run(async () => {
@@ -1406,13 +2242,50 @@ export function createApp(ds, config) {
       const step = rec && findTask(rec, taskId);
       if (!step) return;
       const note = await UI.prompt({
-        title: `「${step.label}」有問題`, desc: `單號 ${id}・${summaryOf(rec)}。這張單不會被取消：會通知經手的人處理，處理好之後你再按「${step.action_text || '確認沒問題'}」。`,
+        title: `「${step.label}」${step.problem_text || '有問題'}`, desc: `單號 ${id}・${summaryOf(rec)}。這張單不會被取消：會通知經手的人處理，處理好之後你再按「${step.action_text || '確認沒問題'}」。`,
         label: '是什麼問題？', required: true, placeholder: '例：只拿到 8 串，少了 2 串',
         confirmText: '⚠️ 回報問題', confirmClass: 'bg-amber-600 hover:bg-amber-700 text-white',
       });
       if (note === null) return;
       await this.run(async () => {
         const { events } = await ds.records.act(id, { taskId, decision: 'problem', note });
+        this.showEvents(events);
+        await this._render();
+      });
+    },
+
+    /* ---------- ➕ 臨時加簽／會簽 ---------- */
+    async addSigner(id, taskId) {
+      const rec = this.records.find((r) => r.id === id) || (this.detail?.id === id ? this.detail : null);
+      const step = rec && findTask(rec, taskId);
+      if (!step) return;
+      await this.run(async () => {
+        const people = await ds.records.signerOptions(id, taskId);
+        UI.openModal(signerModal(rec, step, people), { label: '臨時加簽／會簽' });
+        setTimeout(() => $('#gp-sg-q')?.focus(), 30);
+      });
+    },
+    async submitSigner(id, taskId) {
+      const userId = $('#sg-user')?.value || '';
+      const kind = document.querySelector('input[name="sg-kind"]:checked')?.value || 'cosign';
+      const note = $('#sg-note')?.value.trim() || '';
+      const show = (msg) => { const el = $('#sg-err'); if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } };
+      if (!userId) return show('請先選要請誰');
+      try {
+        const { events } = await ds.records.addSigner(id, { taskId, userId, kind, note });
+        UI.closeModal();
+        this.showEvents(events);
+        UI.toast(kind === 'cosign' ? '➕ 已請他會簽（已通知）' : '➕ 已加簽：你核准之後會通知他', 'success');
+        await this._render();
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        show(ex.message);
+      }
+    },
+    async removeSigner(id, taskId, userId) {
+      if (!confirm('取消請他簽？（他還沒簽，會通知他不用簽了）')) return;
+      await this.run(async () => {
+        const { events } = await ds.records.removeSigner(id, { taskId, userId });
         this.showEvents(events);
         await this._render();
       });
@@ -1548,7 +2421,7 @@ export function createApp(ds, config) {
     historyQuery(extra = {}) {
       const f = this.state.filters;
       return {
-        workflowId: f.wf, status: f.status, keyword: f.kw, person: f.person, from: f.from, to: f.to,
+        workflowId: f.wf, status: f.status, keyword: f.kw, person: f.person, mine: f.mine ? '1' : '', from: f.from, to: f.to,
         archive: f.archive, quota: f.quota, unitId: f.unitId, fields: f.fields, sort: f.sort, page: f.page, pageSize: 20, ...extra,
       };
     },
@@ -1559,7 +2432,8 @@ export function createApp(ds, config) {
       const result = await ds.records.search(this.historyQuery());
       if (seq !== this._historySeq || !$('#history-results')) return; // 已有更新的查詢
       const scope = this.access.can(this.user(), 'record.view_all') ? '（全部單據）' : '（您有權限檢視的單據）';
-      $('#history-results').innerHTML = historyResults(result, { scope });
+      const me = this.user();
+      $('#history-results').innerHTML = historyResults(result, { scope, again: (r) => r.applicantId === me.id && ['COMPLETED', 'REJECTED', 'WITHDRAWN', 'VOIDED'].includes(r.status) && this.access.canStart(me, r.workflowId) });
     },
 
     /** 重畫整個歷史頁（搜尋條件 + 結果） */
@@ -1642,7 +2516,11 @@ export function createApp(ds, config) {
     },
 
     /* ================= 流程設定（編輯器） ================= */
-    async openWorkflowEditor(id = null) {
+    /**
+     * @param {string|null} id
+     * @param {{ draft?: object, announce?: boolean }} [opts] draft：💬 流程精靈組好的新流程草稿
+     */
+    async openWorkflowEditor(id = null, opts = {}) {
       if (this.returnTo?.unsaved && !confirm('還有一個流程在編輯中、尚未儲存，要放棄那些修改嗎？')) return;
       if (this.state.view === 'workflow-edit' && this.editor.draft && !confirm('離開目前的流程編輯？尚未儲存的修改會遺失。')) return;
       this.returnTo = null;
@@ -1650,22 +2528,284 @@ export function createApp(ds, config) {
         const wf = id ? this.findWorkflow(id) : null;
         if (id && !wf) throw new Error('找不到此流程');
         const [users, registers] = await Promise.all([ds.users.list(), ds.registers.options().catch(() => []), this._loadTemplates()]);
-        const draft = wf ? toDraft(wf) : blankWorkflow();
-        if (!wf) draft.archive.target_id = defaultArchiveTargetId(this.archives); // 新流程預設：只做電子歸檔
+        const draft = wf ? toDraft(wf) : opts.draft || blankWorkflow();
+        if (!wf && !draft.archive.target_id) draft.archive.target_id = defaultArchiveTargetId(this.archives); // 新流程預設：只做電子歸檔
         this.editor = {
           mode: localStorage.getItem('wfproto.editorMode') || 'blocks', // 🧩 方塊（先拉大概）／📝 詳細
           draft, users, errors: [], archives: this.archives, warehouses: this.warehouses, registers,
           categories: [...new Set(this.workflows.map(categoryOf))].filter((c) => c !== '其他'),
-          announce: { enabled: !wf, message: '' }, // 新流程預設發布公告
+          announce: { enabled: !wf && opts.announce !== false, message: '' }, // 新流程預設發布公告
           // 📐 模板放在旁邊：新流程預設打開；修改時照上次的選擇
-          tplOpen: !wf || localStorage.getItem('wfproto.tplOpen') === '1',
-          initial: JSON.stringify(draft), // 用來判斷「還沒動過」（以此為基底時不用再問）
+          tplOpen: opts.draft ? localStorage.getItem('wfproto.tplOpen') === '1' : !wf || localStorage.getItem('wfproto.tplOpen') === '1',
+          initial: opts.draft ? '' : JSON.stringify(draft), // 用來判斷「還沒動過」（以此為基底時不用再問）；精靈組好的不算沒動過
         };
         this.closeDetail();
         this.state.view = 'workflow-edit';
         await this._render();
         window.scrollTo({ top: 0 });
       });
+    },
+
+    /* ================= 💬 流程精靈：聊天方式新增流程 ================= */
+    _wizCtx() {
+      return {
+        users: this._wizUsers || [], org: this.org, templates: this.templates || [], workflows: this.workflows || [],
+        warehouses: (this.warehouses || []).filter((w) => w.active !== false),
+      };
+    },
+    /** 「＋ 新增流程」：聊天視窗一題一題問；答到一半關掉，下次打開接著問 */
+    async openWorkflowWizard() {
+      if (!this.access.can(this.user(), 'workflow.manage')) return;
+      await this.run(async () => {
+        const [users, deleted] = await Promise.all([ds.users.list(), ds.workflows.deleted().catch(() => []), this._loadTemplates()]);
+        this._wizUsers = users;
+        this._wizUsedPrefixes = [...this.workflows.map((w) => w.prefix), ...deleted.map((r) => r.prefix)].filter(Boolean);
+        if (!this._wiz) {
+          let saved = null;
+          try { saved = JSON.parse(localStorage.getItem('wfproto.wizard') || 'null'); } catch { saved = null; }
+          this._wiz = {
+            ans: saved?.ans && typeof saved.ans === 'object' ? saved.ans : {}, prefix: saved?.prefix || '', announce: saved?.announce !== false,
+            fieldsDraft: Array.isArray(saved?.fieldsDraft) ? saved.fieldsDraft : null,
+          };
+        }
+        this._wizRender({ open: true });
+      });
+    },
+    _wizBuild() {
+      const st = this._wiz;
+      const users = this._wizUsers || [];
+      const draft = buildWizardDraft(st.ans, {
+        blank: blankWorkflow(), makeId: () => newId('t'), makeKey: () => newFieldKey(),
+        usedPrefixes: this._wizUsedPrefixes || [], templates: this.templates || [],
+        fromTemplate: (base, tpl) => applyTemplateAsBase(base, tpl, blankWorkflow(), () => newId('t')),
+      });
+      if (st.prefix) draft.prefix = st.prefix;
+      if (!draft.archive.target_id) draft.archive.target_id = defaultArchiveTargetId(this.archives);
+      const check = validateWorkflow(draft, {
+        others: this.workflows, userIds: users.map((u) => u.id),
+        archiveTargetIds: this.archives.filter((t) => t.active).map((t) => t.id),
+      });
+      st.draft = draft;
+      st.errors = check.ok ? [] : check.errors;
+    },
+    /** 答到一半的存起來（關掉再開接著問） */
+    _wizSave() {
+      const st = this._wiz;
+      if (!st) return;
+      try { localStorage.setItem('wfproto.wizard', JSON.stringify({ ans: st.ans, prefix: st.prefix || '', announce: st.announce !== false, fieldsDraft: st.fieldsDraft || st.fieldsKeep || null })); } catch { /* 存不了就算了 */ }
+    },
+    /** 畫聊天視窗；keepFocus＝留在原本的輸入框（例如正在改單號開頭）；focus＝要停在哪個輸入框 */
+    _wizRender({ open = false, keepFocus = false, focus = '' } = {}) {
+      const st = this._wiz;
+      if (!st) return;
+      const ctx = this._wizCtx();
+      const cur = currentStep(st.ans, ctx, st.editing);
+      if (!cur) this._wizBuild();
+      // 加欄位加到一半按了上一步：回到這題時接著加
+      if (cur === 'fields' && !st.editing && !st.fieldsDraft && st.fieldsKeep) Object.assign(st, { fieldsDraft: st.fieldsKeep, fieldsKeep: null });
+      const focusId = focus || (keepFocus ? document.activeElement?.id : '');
+      const html = wizardView(st, ctx);
+      if (open || !$('#wiz')) UI.openModal(html, { label: '新增流程（聊天）', wide: true });
+      else $('#wiz').outerHTML = html;
+      this._wizSave();
+      const log = $('#wiz-log');
+      if (log) log.scrollTop = log.scrollHeight;
+      setTimeout(() => {
+        const el = (focusId && document.getElementById(focusId)) || $('#wiz-in') || $('#wiz-foot button, #wiz-foot select');
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        const foot = focus && $('#wiz-foot'); // 剛加的／要補名字的那一列：只捲下面輸入區，不捲整個視窗
+        if (foot?.contains(el)) { const r = el.getBoundingClientRect(); const f = foot.getBoundingClientRect(); foot.scrollTop += r.top - f.top - (f.height - r.height) / 2; }
+        if (focusId && el.setSelectionRange) { const n = el.value.length; el.setSelectionRange(n, n); }
+      }, 30);
+    },
+    /** 回答一題（'' / false / [] ＝不用） */
+    wizAnswer(step, value) {
+      const st = this._wiz;
+      if (!st) return;
+      st.err = '';
+      if (step === 'name') {
+        const v = String(value || '').trim().slice(0, 20);
+        if (!v) { st.err = '請打一個名字'; this._wizRender(); return; }
+        if (this.workflows.some((w) => w.name === v)) { st.err = `已經有「${v}」了，換一個名字（要改原本的，到 ⚙️ 流程設定）`; this._wizRender(); return; }
+        value = v;
+      }
+      if (step === 'action' || (step === 'confirm' && value !== '')) {
+        const v = String(value || '').trim();
+        if (!v) { st.err = '請打按鈕上的字'; this._wizRender(); return; }
+        if (v.length > 10) { st.err = '按鈕文字最多 10 字'; this._wizRender(); return; }
+        value = v;
+      }
+      if (step === 'cond' && value !== st.ans.cond) { delete st.ans.condRule; delete st.ans.condKind; }
+      if (step === 'cond' && !value) delete st.ans.condWho;
+      st.ans[step] = value;
+      if (step === 'fields') st.fieldsKeep = null;
+      pruneAnswers(st.ans); // 欄位改了：用不到的條件拿掉，再問一次
+      Object.assign(st, { editing: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false, textsOpen: false });
+      this._wizRender();
+    },
+    /** 🔘 按鈕與通知文字：打開來改／填好送出（沒填的用預設） */
+    wizTextsOpen() { if (this._wiz) { this._wiz.textsOpen = true; this._wizRender(); } },
+    wizTexts(form) {
+      const out = {};
+      [...form.querySelectorAll('input[name]')].forEach((el) => { const v = el.value.trim(); if (v) out[el.name] = v.slice(0, Number(el.maxLength) || 60); });
+      this.wizAnswer('texts', out);
+    },
+    /** 打字回答 */
+    wizText(step, text) {
+      const st = this._wiz;
+      if (!st) return;
+      if (step.startsWith('opt:')) {
+        const list = splitList(text).map((x) => x.slice(0, 30));
+        if (!list.length) { st.err = '至少打一個選項'; this._wizRender(); return; }
+        this.wizAnswer(step, list.slice(0, 50));
+        return;
+      }
+      this.wizAnswer(step, text);
+    },
+    /** 點自己的回答＝改那一題（step 空的＝不改了） */
+    wizEdit(step) {
+      const st = this._wiz;
+      if (!st) return;
+      if (!st.editing && st.fieldsDraft?.length && currentStep(st.ans, this._wizCtx()) === 'fields') st.fieldsKeep = st.fieldsDraft;
+      Object.assign(st, { editing: step, err: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false });
+      const v = st.ans[step];
+      if (step === 'fields' && Array.isArray(v)) st.fieldsDraft = JSON.parse(JSON.stringify(v));
+      if ((step === 'exec' || step.startsWith('tplwho:')) && Array.isArray(v)) st.pick = [...v];
+      if (step === 'who' && Array.isArray(v) && !v.includes(EVERYONE) && v.length) Object.assign(st, { pickUnits: true, pick: [...v] });
+      this._wizRender();
+    },
+    /** ← 上一步：改前一題（後面答過的留著，改完回到原本那題） */
+    wizBack() {
+      const st = this._wiz;
+      if (!st) return;
+      const step = prevStep(st.ans, this._wizCtx(), st.editing);
+      if (step) this.wizEdit(step);
+    },
+    wizShowTpl() { if (this._wiz) { this._wiz.showTpl = true; this._wizRender(); } },
+    /** 📐 從模板開始（'' ＝不用模板，一題一題問） */
+    wizTpl(id) {
+      const st = this._wiz;
+      if (!st) return;
+      if (id && id !== st.ans.tpl) st.ans = { tpl: id, ...(st.ans.name ? { name: st.ans.name } : {}) };
+      else delete st.ans.tpl;
+      Object.assign(st, { editing: '', showTpl: false, err: '' });
+      this._wizRender();
+    },
+    /** 選人：審核一次一位；處理可以好幾位 */
+    wizPick(step, slot) {
+      const st = this._wiz;
+      if (!st || !slot) return;
+      if (step !== 'exec' && !step.startsWith('tplwho:')) { this.wizAnswer(step, slot); return; } // 審核一次問一位
+      st.pick = [...new Set([...(st.pick || []), slot])];
+      this._wizRender();
+    },
+    wizUnpick(slot) { const st = this._wiz; if (!st) return; st.pick = (st.pick || []).filter((s) => s !== slot); this._wizRender(); },
+    wizPickUnits() { const st = this._wiz; if (!st) return; Object.assign(st, { pickUnits: true, pick: [] }); this._wizRender(); },
+    wizToggle(slot) {
+      const st = this._wiz;
+      if (!st) return;
+      const on = new Set(st.pick || []);
+      if (on.has(slot)) on.delete(slot); else on.add(slot);
+      st.pick = [...on];
+      this._wizRender();
+    },
+    // 申請人要填什麼：＋ 加欄位、改名字、改種類、必填
+    _wizRows() { const st = this._wiz; if (!st) return null; st.fieldsDraft ||= []; return st.fieldsDraft; },
+    _wizNewRow(label, type) { return { label, type, required: type !== 'check' }; },
+    wizFieldType(i, type) { const rows = this._wizRows(); if (rows?.[i]) { rows[i].type = type; this._wizRender(); } },
+    wizFieldReq(i, on) { const rows = this._wizRows(); if (rows?.[i]) { rows[i].required = !!on; this._wizSave(); } },
+    wizFieldDel(i) { const rows = this._wizRows(); if (rows) { rows.splice(i, 1); this._wiz.err = ''; this._wizRender(); } },
+    /** 打名字：不重畫（才不會打斷輸入），只存起來 */
+    wizFieldName(i, v) {
+      const rows = this._wizRows();
+      if (!rows?.[i]) return;
+      rows[i].label = String(v || '').slice(0, 20);
+      const el = document.getElementById(`wiz-fn-${i}`);
+      if (el) { el.classList.toggle('border-amber-500', !rows[i].label.trim()); el.classList.toggle('border-slate-300', !!rows[i].label.trim()); }
+      this._wizSave();
+    },
+    /** ＋ 建議的欄位（猜種類） */
+    wizFieldAdd(label) {
+      const rows = this._wizRows();
+      if (!rows || rows.length >= 98 || rows.some((f) => f.label === label)) return;
+      rows.push(this._wizNewRow(label, guessFieldType(label, { stock: !!this._wiz.ans.stock })));
+      this._wiz.err = '';
+      this._wizRender();
+    },
+    wizFieldAddAll() {
+      const rows = this._wizRows();
+      if (!rows) return;
+      const stock = !!this._wiz.ans.stock;
+      fieldSuggestions(this._wiz.ans, rows).forEach((x) => { if (rows.length < 98) rows.push(this._wizNewRow(x, guessFieldType(x, { stock }))); });
+      this._wiz.err = '';
+      this._wizRender();
+    },
+    /** ＋ 某種欄位：先加一列，游標停在名字 */
+    wizFieldNew(type) {
+      const rows = this._wizRows();
+      if (!rows) return;
+      if (rows.length >= 98) { this._wiz.err = '欄位最多 98 個'; this._wizRender(); return; }
+      rows.push(this._wizNewRow('', type));
+      this._wiz.err = '';
+      this._wizRender({ focus: `wiz-fn-${rows.length - 1}` });
+    },
+    wizFieldsOk() {
+      const st = this._wiz;
+      const rows = this._wizRows();
+      if (!rows) return;
+      rows.forEach((f) => { f.label = String(f.label || '').trim(); });
+      const empty = rows.findIndex((f) => !f.label);
+      if (empty >= 0) { st.err = '有欄位還沒取名字（或按 ✕ 拿掉）'; this._wizRender({ focus: `wiz-fn-${empty}` }); return; }
+      const seen = new Set(st.ans.stock ? ['領取品項'] : []);
+      const dup = rows.findIndex((f) => seen.has(f.label) || !seen.add(f.label));
+      if (dup >= 0) { st.err = `「${rows[dup].label}」重複了，換個名字`; this._wizRender({ focus: `wiz-fn-${dup}` }); return; }
+      if (!rows.length && !st.ans.stock) { st.err = '至少加一個要填的欄位'; this._wizRender(); return; }
+      this.wizAnswer('fields', rows.map((f) => ({ ...f })));
+    },
+    /** 條件是數字：大於多少… */
+    wizCondNum(form) {
+      const st = this._wiz;
+      if (!st) return;
+      const raw = String(form.v.value || '').trim();
+      const n = Number(raw);
+      if (!raw || !Number.isFinite(n)) { st.err = '請打一個數字'; this._wizRender(); return; }
+      this.wizAnswer('condRule', { op: form.op.value, value: n });
+    },
+    wizPrefix(v) {
+      const st = this._wiz;
+      if (!st) return;
+      st.prefix = String(v || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+      clearTimeout(this._wizPrefixT);
+      this._wizPrefixT = setTimeout(() => this._wizRender({ keepFocus: true }), 400);
+    },
+    wizAnnounce(on) { if (this._wiz) { this._wiz.announce = !!on; this._wizRender(); } },
+    wizRestart() {
+      if (!confirm('重新開始？答過的會清掉。')) return;
+      this._wiz = { ans: {}, announce: true };
+      try { localStorage.removeItem('wfproto.wizard'); } catch { /* 沒關係 */ }
+      this._wizRender();
+    },
+    /** 不用聊天：直接打開空白的方塊畫面（答到一半的留著，下次「＋ 新增流程」接著問） */
+    async wizSkip() {
+      UI.closeModal();
+      await this.openWorkflowEditor();
+    },
+    /** 建立：save＝直接上線；open＝打開 🧩 方塊再調整 */
+    async wizFinish(mode) {
+      const st = this._wiz;
+      if (!st) return;
+      this._wizBuild();
+      const { draft } = st;
+      UI.closeModal();
+      // 從空白的方塊畫面按「💬 一題一題問我」來的：還沒動過就不用問要不要離開
+      if (this.state.view === 'workflow-edit' && this.editor?.draft && !this.editor.draft.id && JSON.stringify(this.editor.draft) === this.editor.initial) this.editor.draft = null;
+      await this.openWorkflowEditor(null, { draft, announce: st.announce !== false });
+      if (this.state.view !== 'workflow-edit' || this.editor?.draft !== draft) return;
+      this._wiz = null;
+      try { localStorage.removeItem('wfproto.wizard'); } catch { /* 沒關係 */ }
+      if (mode === 'save') await this.wfSave(false);
+      else UI.toast('🧩 照你的回答拉好方塊了：點方塊可以再調整，好了按「儲存流程」', 'success');
     },
 
     /** 編輯器畫面需要的資料（兩種顯示方式、方塊視窗共用） */
@@ -1687,9 +2827,17 @@ export function createApp(ds, config) {
       const y = window.scrollY;
       // 領用一律一張單可以領好幾樣：品項欄位還是下拉選單（舊的、剛選的）就改成品項清單，數量併進去
       if (this.editor.draft && toMultiItem(this.editor.draft)) UI.toast('🧺 領用的品項改成「品項清單」：一張單可以選好幾樣，每一樣各填數量', 'success');
+      // 「否則」前面的條件拿掉了 → 那條路改成一定會走（可以按 ↩ 復原）
+      if (this.editor.draft && !this._fixingElse) {
+        const before = JSON.parse(JSON.stringify(this.editor.draft));
+        if (fixElses(this.editor.draft.stages || [])) {
+          this._fixingElse = true;
+          setTimeout(() => { this._fixingElse = false; this._draftUndoToast(before, '↪ 前面沒有條件了：「否則」的步驟改成一定會走'); });
+        }
+      }
       const ctx = this._editorCtx();
       const main = $('#app-main');
-      const view = this.editor.mode === 'detail' ? workflowEditorView(ctx) : workflowCanvasView(ctx);
+      const view = this.editor.mode === 'detail' ? workflowEditorView(ctx) : workflowCanvasView({ ...ctx, mode: this.editor.mode === 'tree' ? 'tree' : 'blocks' });
       // 📐 模板放在旁邊（桌機；手機改用視窗）：畫面放寬一點
       const open = !!this.editor.tplOpen;
       main.classList.toggle('lg:max-w-7xl', open);
@@ -1714,6 +2862,23 @@ export function createApp(ds, config) {
       this.renderEditor();
     },
     /** 點方塊：開設定視窗（kind：basic、field、task、archive、quota、inventory、announce） */
+    /** 頁面說明「❔ 怎麼操作」打開／收起（每一頁各自記住） */
+    helpToggle(key, open) {
+      try { localStorage.setItem(`wfproto.help.${key}`, open ? '1' : '0'); } catch { /* 記不住就算了 */ }
+    },
+    /** 各處「⚙️ 進階選項」打開／收起（記住，重畫不會跳回去） */
+    advToggle(key, open) {
+      if (open) ADV_OPTS.add(key);
+      else ADV_OPTS.delete(key);
+      document.querySelectorAll(`details[data-adv="${CSS.escape(key)}"] > summary > [data-adv-ind]`).forEach((el) => { el.textContent = open ? '收起 ▴' : '展開 ▾'; });
+    },
+    /** 步驟設定的「⚙️ 進階」打開／收起（記住，重畫不會跳回去） */
+    wfAdvToggle(key, open) {
+      if (open) ADV_OPEN.add(key);
+      else ADV_OPEN.delete(key);
+      const sum = document.querySelector(`details[ontoggle*="'${CSS.escape(key)}'"] > summary > span:last-child`);
+      if (sum) sum.textContent = open ? '收起 ▴' : '展開 ▾';
+    },
     wfOpenBlock(kind, a = null, b = null) {
       this.editor.block = { kind, a, b };
       UI.openModal(canvasBlockModal(this.editor.block, this._editorCtx()), { label: '方塊設定', wide: true });
@@ -1751,6 +2916,241 @@ export function createApp(ds, config) {
       ev.stopPropagation();
       this.wfDragEnd();
       this.wfSetDeduct(taskId);
+    },
+    /** 步驟上放下小牌子：📦 扣庫存、🔀 條件、⏰ 逾時、📎 歸檔附件（拖的是步驟就交給外面的階段）；taskId 空白＝「填寫申請」 */
+    wfTagDrop(ev, taskId) {
+      const d = this._wfDrag;
+      if (!d || !['deduct', 'cond', 'timeout', 'filefield', 'newfile'].includes(d.kind)) return;
+      if (d.kind === 'deduct') return this.wfDeductDrop(ev, taskId);
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.wfDragEnd();
+      const pos = taskId ? this._wfTaskPos(taskId) : null;
+      if (d.kind === 'filefield') { this._wfFileFieldTo(d.key, taskId); return; }
+      if (d.kind === 'newfile') { this._wfNewFileAt(taskId); return; }
+      if (!pos) return;
+      if (d.kind === 'timeout') { this.wfTimeoutSet(pos.si, pos.ti); return; }
+      // 🔀 放在步驟上：那一階段只有這一步＝進到階段的箭頭；同時好幾步＝分岔到這一步的箭頭
+      const target = this.editor.draft.stages[pos.si].tasks.length > 1 ? `t:${pos.si}:${pos.ti}` : `s:${pos.si}`;
+      this._wfCondTo(target, d.target);
+    },
+    /** 箭頭上放下：🔀 條件寫在這條箭頭；其他（步驟、模板）照舊＝新的一個階段 */
+    wfArrowDrop(ev, pos) {
+      if (this._wfDrag?.kind !== 'cond') {
+        if (this.editor.draft.stages[pos]?.otherwise) return this.wfDropStage(ev, pos); // 「否則」的入口：放進那一階段（不在一組中間插新階段）
+        return this.wfDropNewStage(ev, pos);
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      const from = this._wfDrag.target;
+      this.wfDragEnd();
+      if (!this.editor.draft.stages[pos]) return;
+      this._wfCondTo(`s:${pos}`, from);
+    },
+    /** 🔀 條件：從工具列拖出來（target = null）或從某條箭頭上的小牌子拖 */
+    wfCondDragStart(ev, target) {
+      ev.stopPropagation(); // 牌子在步驟方塊裡：不要變成拖整個步驟
+      this._wfDrag = { from: 'cond', kind: 'cond', target: target || null };
+      ev.dataTransfer.effectAllowed = target ? 'move' : 'copy';
+      ev.dataTransfer.setData('text/plain', 'cond');
+    },
+    wfCondHint() { UI.toast('🔀 把「條件」拖到流程圖的箭頭上（或步驟上）；也可以點步驟，在裡面設定前面箭頭的條件', 'info'); },
+    _wfTaskPos(id) {
+      const st = this.editor.draft?.stages || [];
+      for (let si = 0; si < st.length; si++) { const ti = st[si].tasks.findIndex((t) => t.id === id); if (ti >= 0) return { si, ti, t: st[si].tasks[ti] }; }
+      return null;
+    },
+    _wfCondLabel(target) {
+      const [k, a, b] = String(target).split(':');
+      const st = this.editor.draft.stages[Number(a)];
+      return k === 's' ? `進到第 ${Number(a) + 1} 階段的箭頭` : `分岔到「${st?.tasks[Number(b)]?.label || '未命名'}」的箭頭`;
+    },
+    /** 條件放到某條箭頭：新的 → 加一條空的並打開設定；從別的箭頭拖來 → 搬過去（那裡原本有條件就互換） */
+    _wfCondTo(target, fromTarget) {
+      const d = this.editor.draft;
+      const to = condTarget(d, target);
+      if (!to || target === fromTarget) return;
+      const before = JSON.parse(JSON.stringify(d));
+      const src = fromTarget && condTarget(d, fromTarget);
+      if (src) {
+        const mine = to.when;
+        to.when = src.when;
+        if (mine?.length) src.when = mine; else delete src.when;
+        this.renderEditor();
+        this._draftUndoToast(before, `🔀 條件搬到${this._wfCondLabel(target)}${mine?.length ? '（兩邊的條件互換）' : ''}`);
+        return;
+      }
+      if (!to.when?.length) to.when = [{ field: '', op: '', value: '' }];
+      if (target.startsWith('t:')) delete to.otherwise; // 「否則」的步驟加了條件＝變成一般的分岔
+      const [k, a, b] = target.split(':');
+      if (k === 's') this.wfOpenBlock('arrow', Number(a)); else this.wfOpenBlock('task', Number(a), Number(b));
+    },
+    wfCondAdd(target) {
+      const to = condTarget(this.editor.draft, target);
+      if (!to) return;
+      to.when = [...(to.when || []), { field: '', op: '', value: '' }];
+      this.renderEditor();
+    },
+    wfCondRemove(target, i) {
+      const to = condTarget(this.editor.draft, target);
+      if (!to?.when) return;
+      to.when.splice(i, 1);
+      if (!to.when.length) delete to.when;
+      this.renderEditor();
+    },
+    wfCondClear(target) {
+      const d = this.editor.draft;
+      const to = condTarget(d, target);
+      if (!to?.when) return;
+      const before = JSON.parse(JSON.stringify(d));
+      delete to.when;
+      this.renderEditor();
+      this._draftUndoToast(before, `🔀 已拿掉${this._wfCondLabel(target)}的條件（一定會走）`);
+    },
+    /** 改條件的「看什麼」／比較方式（重畫）或比較值（打字中不重畫） */
+    wfCondSet(target, i, key, value) {
+      const r = condTarget(this.editor.draft, target)?.when?.[i];
+      if (!r) return;
+      r[key] = value;
+      if (key === 'value') return;
+      if (key === 'field') {
+        const si = Number(String(target).split(':')[1]);
+        const earlier = this.editor.draft.stages.slice(0, si).flatMap((st) => st.tasks);
+        const f = condFields(this.editor.draft.fields || [], earlier).find((x) => x.key === value);
+        r.op = f ? (COND_OPS[f.kind] || [[''] ])[0][0] : '';
+        r.value = '';
+      }
+      this.renderEditor();
+    },
+    /* ---------- ⏰ 逾時 ---------- */
+    wfTimeoutDragStart(ev) {
+      this._wfDrag = { from: 'timeout', kind: 'timeout' };
+      ev.dataTransfer.effectAllowed = 'copy';
+      ev.dataTransfer.setData('text/plain', 'timeout');
+    },
+    wfTimeoutHint() { UI.toast('⏰ 把「逾時」拖到審核、處理或確認上；或點那一步，在裡面按「＋ 設定逾時」', 'info'); },
+    wfTimeoutSet(si, ti) {
+      const t = this.editor.draft.stages[si]?.tasks[ti];
+      if (!t || !TIMEOUT_TYPES.includes(t.type)) { UI.toast('只有審核、處理、確認可以設定逾時', 'warn'); return; }
+      if (!t.timeout) t.timeout = { after: 3, unit: 'day', action: 'remind' };
+      ADV_OPEN.add(advKey(t, si, ti)); // 逾時收在「⚙️ 進階」裡：打開
+      this.wfOpenBlock('task', si, ti);
+      this.renderEditor();
+    },
+    /** ⏰ ＋ 再加一段：比前一段晚一點（3 → 7 → 14）；第 2 段預設轉給職務代理人，之後預設通知負責的人的主管 */
+    wfTimeoutAddLevel(si, ti) {
+      const t = this.editor.draft.stages[si]?.tasks[ti];
+      if (!t?.timeout) return;
+      const levels = timeoutLevels(t.timeout);
+      if (levels.length >= TIMEOUT_MAX_LEVELS) { UI.toast(`逾時最多 ${TIMEOUT_MAX_LEVELS} 段`, 'warn'); return; }
+      const prev = levels[levels.length - 1];
+      const unit = prev.unit === 'hour' ? 'hour' : 'day';
+      const after = nextLevelAfter(prev.after, unit);
+      const reassigned = levels.some((x) => x.action === 'reassign');
+      t.timeout.then = [...(t.timeout.then || []), reassigned || prev.action !== 'remind'
+        ? { after, unit, action: 'notify', targets: [ASSIGNEE_SUPERVISOR] }
+        : { after, unit, action: 'reassign', deputy: true, targets: [] }];
+      this.renderEditor();
+    },
+    wfTimeoutRemoveLevel(si, ti, k) {
+      const d = this.editor.draft;
+      const t = d.stages[si]?.tasks[ti];
+      if (!t?.timeout?.then?.[k - 1]) return;
+      const before = JSON.parse(JSON.stringify(d));
+      t.timeout.then.splice(k - 1, 1);
+      if (!t.timeout.then.length) delete t.timeout.then;
+      this.renderEditor();
+      this._draftUndoToast(before, `⏰ 已拿掉「${t.label || '未命名'}」逾時的第 ${k + 1} 段`);
+    },
+    wfTimeoutClear(si, ti) {
+      const d = this.editor.draft;
+      const t = d.stages[si]?.tasks[ti];
+      if (!t?.timeout) return;
+      const before = JSON.parse(JSON.stringify(d));
+      delete t.timeout;
+      this.renderEditor();
+      this._draftUndoToast(before, `⏰ 已拿掉「${t.label || '未命名'}」的逾時`);
+    },
+    /* ---------- 📎 歸檔的附件（type: 'file' 的欄位，在 🗄️ 歸檔設計） ---------- */
+    /** ＋ 📎 附件（申請時附）；inPlace：在 📒 登記的設定裡按的 → 留在原本的設定 */
+    wfAddArchiveFile(inPlace = '') {
+      const f = this._wfNewFileField('');
+      if (inPlace || this.editor.block?.kind === 'archive') {
+        this.renderEditor();
+        if (inPlace) UI.toast(`📎 已加「${f.label}」：申請時附；要改名字、改成某一步附，點 🗄️ 歸檔`, 'success');
+        return;
+      }
+      this.wfOpenBlock('archive');
+      this.renderEditor();
+    },
+    _wfNewFileField(fillAt) {
+      const d = this.editor.draft;
+      let label = '附件';
+      for (let n = 2; d.fields.some((f) => f.label === label); n++) label = `附件${n}`;
+      const f = { ...defaultField('file'), label };
+      if (fillAt) f.fill_at = fillAt;
+      d.fields.push(f);
+      return f;
+    },
+    wfNewFileDragStart(ev) {
+      this._wfDrag = { from: 'newfile', kind: 'newfile' };
+      ev.dataTransfer.effectAllowed = 'copy';
+      ev.dataTransfer.setData('text/plain', 'newfile');
+    },
+    /** 從工具列拖 📎 放下：填寫申請／審核、處理、確認＝那時候附；📒 紀錄歸檔＝附件一起登記 */
+    _wfNewFileAt(taskId) {
+      const d = this.editor.draft;
+      const pos = taskId ? this._wfTaskPos(taskId) : null;
+      const t = pos?.t;
+      if (taskId && !['APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER'].includes(t?.type)) { UI.toast('附件只能在申請時，或審核、處理、確認的時候附', 'warn'); return; }
+      const before = JSON.parse(JSON.stringify(d));
+      if (t?.type === 'REGISTER') {
+        const has = d.fields.some((f) => f.type === 'file');
+        const f = has ? null : this._wfNewFileField('');
+        this.wfOpenBlock('task', pos.si, pos.ti);
+        this.renderEditor();
+        this._draftUndoToast(before, f ? `📎 已加「${f.label}」（申請時附），會一起登記到登記表` : '📎 單據的附件會一起登記到登記表');
+        return;
+      }
+      const f = this._wfNewFileField(t ? t.id : '');
+      this.wfOpenBlock('archive');
+      this.renderEditor();
+      this._draftUndoToast(before, `📎 已加「${f.label}」：${t ? `「${t.label || '未命名'}」時附` : '申請時附'}`);
+    },
+    /** 登記表沒有附件欄位 → 幫它加一個「📎 附件」（不用離開流程設定） */
+    async wfRegAddFileCol(path) {
+      const o = getPath(this.editor.draft, path);
+      if (!o?.register_id) return;
+      await this.run(async () => {
+        const { register: r } = await ds.registers.get(o.register_id);
+        const n = Math.max(0, ...r.fields.map((f) => Number(String(f.key).replace(/\D/g, '')) || 0)) + 1;
+        let label = '附件';
+        for (let i = 2; r.fields.some((f) => f.label === label); i++) label = `附件${i}`;
+        await ds.registers.save({ id: r.id, name: r.name, icon: r.icon, desc: r.desc, active: r.active, sort: r.sort || null,
+          add_by: r.add_by || [], view_by: r.view_by || [], managers: r.managers || [], places: r.places || [],
+          fields: [...r.fields, { key: `f${n}`, label, type: 'file', required: false }] });
+        this.editor.registers = await ds.registers.options().catch(() => this.editor.registers || []);
+        this.renderEditor();
+        UI.toast(`✓ 「${r.name}」加了「📎 ${label}」欄位：附件會一起登記`, 'success');
+      });
+    },
+    wfFileFieldDragStart(ev, key) {
+      ev.stopPropagation();
+      this._wfDrag = { from: 'filefield', kind: 'filefield', key };
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', `filefield:${key}`);
+    },
+    _wfFileFieldTo(key, taskId) {
+      const d = this.editor.draft;
+      const f = d.fields.find((x) => x.key === key);
+      if (!f) return;
+      const pos = taskId ? this._wfTaskPos(taskId) : null;
+      if (taskId && !['APPROVE', 'EXECUTE', 'CONFIRM'].includes(pos?.t.type)) { UI.toast('附件只能在申請時，或審核、處理、確認的時候附', 'warn'); return; }
+      const before = JSON.parse(JSON.stringify(d));
+      f.fill_at = taskId || '';
+      if (!taskId) delete f.fill_at;
+      this.renderEditor();
+      this._draftUndoToast(before, `📎「${f.label}」改成${taskId ? `「${pos.t.label || '未命名'}」時附` : '申請時附'}`);
     },
     /** 扣庫存掛在哪一步（空白＝拿掉） */
     wfSetDeduct(taskId) {
@@ -1995,7 +3395,7 @@ export function createApp(ds, config) {
     },
     /** 手機：按住方塊不動再放開＝選／不選（touch-drag.js 的 onHold）；回傳 true = 處理掉了 */
     wfLongPress(el) {
-      if (this.state.view !== 'workflow-edit' || this.editor.mode !== 'blocks') return false;
+      if (this.state.view !== 'workflow-edit' || this.editor.mode === 'detail') return false;
       const t = el?.closest?.('[data-sel-task]');
       const f = el?.closest?.('[data-sel-field]');
       if (!t && !f) return false;
@@ -2017,7 +3417,7 @@ export function createApp(ds, config) {
     },
     /** 滑鼠拖出框框的結果（marquee.js）；additive = 按住 Shift 加選；空的 = 點空白處或 Esc → 取消選取 */
     wfSelBox({ tasks = [], fields = [] } = {}, { additive = false } = {}) {
-      if (this.state.view !== 'workflow-edit' || this.editor.mode !== 'blocks') return;
+      if (this.state.view !== 'workflow-edit' || this.editor.mode === 'detail') return;
       if (!tasks.length && !fields.length && !additive) { this.wfSelClear(); return; }
       const sel = this.editor.sel || { tasks: [], fields: [] };
       this.editor.sel = additive
@@ -2329,6 +3729,39 @@ export function createApp(ds, config) {
       this.editor.draft.fields[index].options = text.split('\n').map((s) => s.trim()).filter(Boolean);
     },
 
+    /* ---------- 🧮 計算欄位的公式 ---------- */
+    wfCalcAdd(i, tok) {
+      const f = this.editor.draft.fields[i];
+      if (!f) return;
+      f.formula = [...(f.formula || []), tok].slice(0, 40);
+      this.renderEditor();
+    },
+    wfCalcNum(i) {
+      const v = $(`#ff-${i}-cnum`)?.value.trim() || '';
+      if (!/^\d+(\.\d+)?$/.test(v)) { UI.toast('請輸入數字（例如 1.05）', 'warn'); return; }
+      this.wfCalcAdd(i, v);
+    },
+    wfCalcDel(i, ti) {
+      const f = this.editor.draft.fields[i];
+      if (!f) return;
+      f.formula = (f.formula || []).filter((_, k) => k !== ti);
+      this.renderEditor();
+    },
+    /** 前面還沒有數字欄位：一次加「數量」「單價」，公式設成 數量 × 單價 */
+    wfCalcStarter(i) {
+      const d = this.editor.draft;
+      const f = d.fields[i];
+      if (!f) return;
+      const name = (base) => { let l = base; for (let n = 2; d.fields.some((x) => x.label === l); n++) l = `${base}${n}`; return l; };
+      const qty = { ...defaultField('stepper'), label: name('數量'), min: 1, max: 999, default: 1 };
+      const price = { ...defaultField('stepper'), label: name('單價'), min: 0, max: 999999, default: 0 };
+      d.fields.splice(i, 0, qty, price);
+      if (this.editor.block?.kind === 'field' && this.editor.block.a === i) this.editor.block.a = i + 2; // 開著的設定跟著這個欄位
+      f.formula = [`{${qty.key}}`, '*', `{${price.key}}`];
+      if (!f.suffix) f.suffix = '元';
+      this.renderEditor();
+      UI.toast(`🧮 已加「${qty.label}」「${price.label}」，「${f.label || '計算'}」＝${qty.label} × ${price.label}`, 'success');
+    },
     wfFieldType(index, type) {
       const d = this.editor.draft;
       const old = d.fields[index];
@@ -2345,8 +3778,8 @@ export function createApp(ds, config) {
       this.renderEditor();
     },
 
-    wfAddField() {
-      this.editor.draft.fields.push(defaultField('textarea'));
+    wfAddField(type = 'textarea') {
+      this.editor.draft.fields.push(defaultField(type));
       this.renderEditor();
     },
 
@@ -2368,26 +3801,27 @@ export function createApp(ds, config) {
     },
 
     /** 加入人員 / 職稱 / 申請人（從下拉選單） */
-    /** 流程編輯器「依單位與位階」的「＋ 加入」 */
+    /** 流程編輯器「依單位與層級」的「＋ 加入」 */
     wfAddOrgSlot(path) {
       const pick = readOrgPick(`op-${path.replace(/\./g, '-')}`);
-      if (!pick) { UI.toast('請選擇單位或位階', 'warn'); return; }
+      if (!pick) { UI.toast('請選擇單位或層級', 'warn'); return; }
       this.wfAddSlot(path, orgSlot(pick.unitId, pick.rankId));
     },
 
     /** 勾選器裡單位的勾選框（整個單位／職稱／人）：上面勾了下面跟著，改了下面就拆開（ui/access-tree.js） */
     apChange(el) { changeAccessNode(el); },
 
-    /** 勾選器（倉庫、資料權限）的「依單位與位階」：加一個勾好的選項 */
+    /** 勾選器（倉庫、資料權限）的「依單位與層級」：加一個勾好的選項 */
     pickerAddOrg(name) {
       const pick = readOrgPick(`${name}-op`);
-      if (!pick) { UI.toast('請選擇單位或位階', 'warn'); return; }
+      if (!pick) { UI.toast('請選擇單位或層級', 'warn'); return; }
       const slot = orgSlot(pick.unitId, pick.rankId);
       if (slot === EVERYONE) return;
       // 已經有這個勾選框（例如「整個一堂」放在一堂底下）→ 直接勾起來
       const same = document.querySelector(`[data-picker="${CSS.escape(name)}"][value="${CSS.escape(slot)}"]`);
       if (same) {
         if (same.dataset.apNode) setAccessNode(same, true); else same.checked = true;
+        const grp = same.closest('details'); if (grp) grp.open = true; // 收起來的單位打開給他看
         same.closest('label')?.scrollIntoView({ block: 'nearest' });
         return;
       }
@@ -2420,11 +3854,96 @@ export function createApp(ds, config) {
 
     /** 清單內移動（欄位、階段、依序審核人） */
     wfMove(path, index, delta) {
+      if (path === 'stages') return this._wfMoveGroup(index, delta);
       const list = getPath(this.editor.draft, path);
       const j = index + delta;
       if (j < 0 || j >= list.length) return;
       [list[index], list[j]] = [list[j], list[index]];
       this.renderEditor();
+    },
+
+    /** 階段往前／後：有條件的階段連同後面「否則」的路一起搬（跳過整組） */
+    _wfMoveGroup(index, delta) {
+      const stages = this.editor.draft.stages;
+      const groups = stageGroups(stages);
+      const gi = groups.findIndex((g) => g.includes(index));
+      const gj = gi + delta;
+      if (gi < 0 || gj < 0 || gj >= groups.length) return;
+      const blocks = groups.map((g) => g.map((si) => stages[si]));
+      [blocks[gi], blocks[gj]] = [blocks[gj], blocks[gi]];
+      this.editor.draft.stages = blocks.flat();
+      this.renderEditor();
+    },
+
+    /* ---------- ↪「否則」：有條件的箭頭不符合時怎麼走 ---------- */
+    /** 第 si 個階段（有條件）不符合時：加一個「否則」的階段，放這一步 */
+    wfElseAdd(si, type) {
+      const stages = this.editor.draft.stages;
+      if (!stages[si]) return;
+      delete stages[si].else;
+      const task = defaultTask(type);
+      stages.splice(si + 1, 0, { otherwise: true, tasks: [task] });
+      this.renderEditor();
+      this._wfOpenTask(task);
+    },
+    /** 不符合時直接往下走（on = false：改回還沒決定） */
+    wfElseSkip(si, on) {
+      const st = this.editor.draft.stages[si];
+      if (!st) return;
+      if (on) st.else = 'skip'; else delete st.else;
+      this.renderEditor();
+    },
+    /** 步驟拖到空的「否則」箭頭：變成「否則」那條路 */
+    wfElseDrop(ev, si) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const stages = this.editor.draft.stages;
+      const head = stages[si];
+      if (!head || !['palette', 'task', 'multi', 'foreign'].includes(this._wfDrag?.from)) { this.wfDragEnd(); return; }
+      const before = JSON.parse(JSON.stringify(this.editor.draft));
+      const after = stages.slice(si + 1);
+      const got = this._wfTakeTasks(this._wfCopy(ev));
+      if (!got) return;
+      this._wfDropEmpty();
+      const now = this.editor.draft.stages;
+      if (!now.includes(head)) { // 把有條件的那一步整個拖進自己的「否則」：不動
+        this.editor.draft = before;
+        this.renderEditor();
+        UI.toast('有條件的那一步不能拖到自己的「否則」', 'warn');
+        return;
+      }
+      const anchor = after.find((st) => now.includes(st));
+      delete head.else;
+      const tasks = got.groups.flat();
+      tasks.forEach((t) => { delete t.when; delete t.otherwise; });
+      now.splice(anchor ? now.indexOf(anchor) : now.length, 0, { otherwise: true, tasks });
+      this.renderEditor();
+      if (got.fresh) this._wfOpenTask(got.groups[0][0]);
+    },
+    /** 同一階段的分岔都不符合時：加「否則」的步驟 */
+    wfBranchElseAdd(si, type) {
+      const st = this.editor.draft.stages[si];
+      if (!st) return;
+      delete st.branch_else;
+      const task = { ...defaultTask(type), otherwise: true };
+      st.tasks.push(task);
+      this.renderEditor();
+      this._wfOpenTask(task);
+    },
+    wfBranchElseSkip(si, on) {
+      const st = this.editor.draft.stages[si];
+      if (!st) return;
+      if (on) st.branch_else = 'skip'; else delete st.branch_else;
+      this.renderEditor();
+    },
+    /** 「否則」的步驟改成一定會做（on = false）／改成「否則」 */
+    wfTaskOtherwise(si, ti, on) {
+      const t = this.editor.draft.stages[si]?.tasks[ti];
+      if (!t) return;
+      const before = JSON.parse(JSON.stringify(this.editor.draft));
+      if (on) { t.otherwise = true; delete t.when; } else delete t.otherwise;
+      this.renderEditor();
+      if (!on) this._draftUndoToast(before, `「${t.label || '未命名'}」改成一定會做`);
     },
 
     wfRemove(path, index) {
@@ -2740,8 +4259,8 @@ export function createApp(ds, config) {
       const caret = q?.selectionStart ?? 0;
       const user = this.user();
       $('#app-main').innerHTML = applyView({
-        services: this.startableServices(), registers: this._applyRegs || [],
-        filters: this.state.apply, records: this.records, ctx: { user, access: this.access },
+        services: this.startableServices(), registers: this._applyRegs || [], drafts: this.drafts || [],
+        filters: this.state.apply, records: this.records, ctx: { user, access: this.access }, workflows: this.workflows,
       });
       if (hadFocus) { const el = $('#apply-q'); el.focus(); el.setSelectionRange(caret, caret); }
       if (!this._applyRegsLoading) this._loadApplyRegs();
@@ -2774,7 +4293,10 @@ export function createApp(ds, config) {
     /** 目前使用者可以申請的業務（啟用中，新上線的排前面） */
     startableServices() {
       const user = this.user();
-      return this.workflows.filter((w) => this.access.canStart(user, w.id))
+      const behalf = this.access.can(user, 'record.on_behalf'); // 🤝 幫別人填單：自己不能申請的業務也可以代別人申請
+      return this.workflows
+        .map((w) => (this.access.canStart(user, w.id) ? w : behalf && w.active && !w.incomplete ? { ...w, onlyBehalf: true } : null))
+        .filter(Boolean)
         .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
     },
 
@@ -2789,11 +4311,6 @@ export function createApp(ds, config) {
       this.renderApply();
     },
 
-    setApplyMine(tab) {
-      this.state.apply.mine = tab;
-      this.renderApply();
-    },
-
     openServiceInfo(id) {
       const wf = this.findWorkflow(id);
       if (wf) UI.openModal(serviceInfoModal(wf, { canStart: this.access.canStart(this.user(), id), unitInfo: this.myUnitInfo() }), { label: `${wf.name}說明`, wide: true });
@@ -2804,10 +4321,14 @@ export function createApp(ds, config) {
       const user = this.user();
       const unit = this.units.find((x) => x.id === user?.unitId && x.active);
       if (!unit) return null;
-      return {
-        unitName: unit.name,
-        names: Object.entries(unit.supervisorPeople || {}).filter(([id]) => id !== user.id).map(([, name]) => name),
-      };
+      // 自己就是主管（單位裡沒有別的主管）→ 往上級單位找（跟後端 supervisorChain 一樣）
+      const seen = new Set();
+      for (let u = unit; u && !seen.has(u.id); u = this.units.find((x) => x.id === u.parent_id && x.active)) {
+        seen.add(u.id);
+        const names = Object.entries(u.supervisorPeople || {}).filter(([id]) => id !== user.id).map(([, name]) => name);
+        if (names.length) return { unitName: unit.name, names, upName: u.id === unit.id ? '' : u.name };
+      }
+      return { unitName: unit.name, names: [] };
     },
 
     /* ================= 歸檔查詢 ================= */
@@ -2915,6 +4436,24 @@ export function createApp(ds, config) {
     },
 
     /* ================= 公告 ================= */
+    /**
+     * 📢 這台裝置之前看過的公告（每個人分開，內容改過就算新的）：首頁只留一行標題
+     *   「之前」＝這次打開系統之前；這次才第一次看到的，這次都還是整篇顯示，下次打開才收起來
+     */
+    _annSeen(list = []) {
+      const uid = this.user()?.id || '';
+      const key = `wfproto.annSeen.${uid}`;
+      const ver = (a) => `${a.updatedAt || ''}|${a.publishAt || ''}`;
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch { saved = {}; }
+      if (this._annSeenAt?.uid !== uid) this._annSeenAt = { uid, map: { ...saved } };
+      const before = this._annSeenAt.map;
+      // 首頁顯示的（前 3 則）記成看過；已經下架的拿掉
+      const next = Object.fromEntries(list.filter((a) => saved[a.id] === ver(a)).map((a) => [a.id, ver(a)]));
+      list.slice(0, 3).forEach((a) => { next[a.id] = ver(a); });
+      try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* 存不了就每次都整篇顯示 */ }
+      return new Set(list.filter((a) => before[a.id] === ver(a)).map((a) => a.id));
+    },
     toggleAnnouncement(id) {
       if (this.expandedAnnouncements.has(id)) this.expandedAnnouncements.delete(id);
       else this.expandedAnnouncements.add(id);
@@ -2924,14 +4463,14 @@ export function createApp(ds, config) {
 
     openAllAnnouncements() {
       const user = this.user();
-      UI.openModal(allAnnouncementsModal(this.announcements, { canStart: (id) => this.access.canStart(user, id) }), { label: '全部公告', wide: true });
+      UI.openModal(allAnnouncementsModal(this.announcements, { canStart: (id) => this.access.canStart(user, id), canManage: this.access.can(user, 'announcement.manage') }), { label: '全部公告', wide: true });
     },
 
     async openAnnouncementForm(id = null) {
       await this.run(async () => {
         const list = id ? await ds.announcements.list({ all: true }) : [];
         const a = id ? list.find((x) => x.id === id) : null;
-        UI.openModal(announcementModal(a, this.workflows), { label: a ? '編輯公告' : '發布公告', wide: true });
+        UI.openModal(announcementModal(a, this.workflows, { maxDays: this.announceMax || 0 }), { label: a ? '編輯公告' : '發布公告', wide: true });
         $('#ann-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const show = (msg) => { const el = $('#ann-err'); el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); };
@@ -2941,8 +4480,11 @@ export function createApp(ds, config) {
             title: $('#ann-title').value, body: $('#ann-body').value, workflowId: $('#ann-wf').value,
             expiresAt: $('#ann-exp').value, pinned: $('#ann-pin').checked,
           };
-          const check = validateAnnouncement(input, { workflowIds: this.workflows.map((w) => w.id) });
-          if (!check.ok) return show(check.errors[0]);
+          const check = validateAnnouncement(input, { workflowIds: this.workflows.map((w) => w.id), maxDays: this.announceMax || 0 });
+          if (!check.ok) {
+            if (!/標題|類型/.test(check.errors[0])) $('#ann-form details[data-adv]')?.setAttribute('open', ''); // 錯在收起來的「⚙️ 進階選項」裡：打開
+            return show(check.errors[0]);
+          }
           try {
             const saved = await ds.announcements.save(input);
             UI.closeModal();
@@ -2967,6 +4509,55 @@ export function createApp(ds, config) {
     },
 
     deleteAnnouncement(id) { return this.deleteThing('announcement', id); },
+    /** 公告視窗的快速選過期日：n 天後（0 = 不過期） */
+    annExpiry(n) {
+      const el = $('#ann-exp');
+      if (el) el.value = n ? addDaysDate(n) : '';
+    },
+    /** ⏳ 公告期限規則：最長顯示幾天 */
+    async saveAnnounceMax(value) {
+      await this.run(async () => {
+        const r = await ds.settings.saveAnnounce({ maxDays: Number(value) });
+        this.announceMax = r.maxDays;
+        UI.toast(`⏳ 公告${r.maxDays ? `最長顯示 ${r.maxDays} 天` : '不限制顯示多久'}（之後發布、修改的公告照這個規則）`, 'success');
+        await this._render();
+      });
+    },
+
+    /* ================= 📣 快速通知 ================= */
+    async openQuickNotify() {
+      if (!this.access.can(this.user(), 'notify.quick')) return;
+      await this.run(async () => {
+        const users = await ds.users.list();
+        this._qnUsers = users;
+        UI.openModal(quickNotifyModal({ users, org: this.org, me: this.user() }), { label: '快速通知', wide: true });
+        $('#qn-form').addEventListener('submit', (e) => { e.preventDefault(); this.sendQuickNotify(); });
+        this.qnCount();
+      });
+    },
+    /** 勾了誰 → 「會通知 N 人」 */
+    qnCount() {
+      const slots = this._readPicker('qn');
+      const me = this.user();
+      const n = (this._qnUsers || []).filter((u) => u.active && u.id !== me.id && slots.some((s) => slotMatches(s, u, null, this.org))).length;
+      const el = $('#qn-count');
+      if (el) el.textContent = slots.length ? `會通知 ${n} 人${slots.some((s) => slotMatches(s, me, null, this.org)) ? '（不含你自己）' : ''}` : '還沒選要通知誰';
+    },
+    async sendQuickNotify() {
+      const show = (msg) => { const el = $('#qn-err'); if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } };
+      const targets = this._readPicker('qn');
+      const message = ($('#qn-msg')?.value || '').trim();
+      if (!targets.length) return show('請選擇要通知誰');
+      if (!message) return show('請輸入要通知的內容');
+      try {
+        const r = await ds.notifications.quick({ targets, message, important: !!$('#qn-imp')?.checked });
+        UI.closeModal();
+        UI.toast(`📣 已通知 ${r.count} 人：${r.names.slice(0, 5).join('、')}${r.count > 5 ? ' 等' : ''}`, 'success', { duration: 6000 });
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        show(ex.message);
+      }
+    },
 
     /* ================= 🏷️ 財產保管 ================= */
     assetTab(tab) { this.state.assets.tab = tab; this.render(); },
@@ -3240,19 +4831,59 @@ export function createApp(ds, config) {
         await this._render(); // 開著的單據詳情也會跟著更新
       });
     },
-    /** ↩ 退回補正：寫要補正什麼（申請人會看到）→ 單子回到申請人手上，改好重新送出 */
+    /**
+     * ↩ 退回：選退回給誰（申請人補正，或前面做過的某一步重新處理）、寫原因
+     *   只能退回申請人時（前面沒有做過的步驟）就跟以前一樣直接寫要補正什麼
+     */
     async returnRecord(id, taskId) {
-      const rec = this.records.find((r) => r.id === id);
+      const rec = this.records.find((r) => r.id === id) || await ds.records.get(id).catch(() => null);
       const step = rec && findTask(rec, taskId);
+      const rt = rec ? returnTargets(rec, taskId) : { applicant: true, steps: [] };
+      const word = step?.return_text || '退回';
+      const no = step?.reject_text || '駁回';
+      this._returnTo = rt.applicant ? '' : rt.steps.at(-1)?.id || '';
+      const verbOf = (type) => ({ APPROVE: '審核', CONFIRM: '確認' }[type] || '處理');
+      const opt = (value, title, sub) => `
+        <label class="flex items-start gap-3 rounded-xl border-2 border-slate-300 bg-white p-3 cursor-pointer hover:bg-orange-50">
+          <input type="radio" name="ret-to" value="${esc(value)}" ${this._returnTo === value ? 'checked' : ''} onchange="App._returnTo = this.value" class="mt-1 w-6 h-6 accent-orange-600 shrink-0">
+          <span><b>${title}</b><span class="block text-sm text-slate-600">${sub}</span></span>
+        </label>`;
+      const notice = rt.steps.length ? `
+        <fieldset class="space-y-2">
+          <legend class="font-semibold mb-1">退回給誰</legend>
+          ${rt.applicant ? opt('', `📝 申請人 ${esc(rec.applicantName)}`, '改好之後重新送出，同一張單從第 1 關重新跑') : ''}
+          ${[...rt.steps].reverse().map((s) => opt(s.id, `↩ 「${esc(s.label)}」`, `${s.by ? `${esc(s.by)} 處理過；` : ''}這一步重新${verbOf(s.type)}，後面照流程再走一次`)).join('')}
+        </fieldset>` : '';
       const note = await UI.prompt({
-        title: `退回補正 ${id}`, desc: `${rec ? summaryOf(rec) + '・' : ''}退回給 ${rec?.applicantName || '申請人'} 修改，改好之後同一張單從第 1 關重新跑。不是不准，只是要改；不准請用「駁回」。`,
-        label: '要補正什麼', placeholder: '例：數量請改成 2 箱；用途請寫清楚是哪一間', required: true,
-        confirmText: '↩ 退回補正', confirmClass: 'bg-orange-600 hover:bg-orange-700 text-white',
+        title: `↩ ${word} ${id}`,
+        desc: rt.steps.length
+          ? `${rec ? summaryOf(rec) + '・' : ''}選要退回給誰。不是不准，只是要改或重做；不准請用「${no}」。`
+          : `${rec ? summaryOf(rec) + '・' : ''}退回給 ${rec?.applicantName || '申請人'} 修改，改好之後同一張單從第 1 關重新跑。不是不准，只是要改；不准請用「${no}」。`,
+        notice,
+        label: rt.steps.length ? '為什麼退回（對方會看到）' : '要補正什麼', placeholder: '例：數量請改成 2 箱；用途請寫清楚是哪一間', required: true,
+        confirmText: `↩ ${word}`, confirmClass: 'bg-orange-600 hover:bg-orange-700 text-white',
+      });
+      if (note === null) return;
+      const to = rt.steps.length ? this._returnTo || '' : '';
+      await this.run(async () => {
+        const { events } = await ds.records.act(id, { taskId: step?.id || taskId, decision: 'return', note, ...(to ? { to } : {}) });
+        this.showEvents(events);
+        await this._render();
+      });
+    },
+    /** 🚫 作廢（record.void）：寫原因 → 流程停止，通知申請人和正在處理的人 */
+    async voidRecord(id) {
+      const rec = this.records.find((r) => r.id === id) || await ds.records.get(id).catch(() => null);
+      const note = await UI.prompt({
+        title: `🚫 作廢 ${id}？`,
+        desc: `${rec ? summaryOf(rec) + '・' : ''}作廢後流程停止，正在處理的人會收到「不用處理了」，申請人也會收到通知。單據會留著、標「已作廢」，不能再恢復。${rec?.stockOut ? (rec.stockOut.in ? '⚠ 已經入庫了，作廢不會自動扣回庫存。' : '⚠ 東西已經出庫，作廢不會自動加回庫存。') : ''}`,
+        label: '作廢原因（申請人會看到）', placeholder: '例：重複送出了（請看另一張）；送錯業務', required: true,
+        confirmText: '🚫 作廢', confirmClass: 'bg-stone-700 hover:bg-stone-800 text-white',
       });
       if (note === null) return;
       await this.run(async () => {
-        const { events } = await ds.records.act(id, { taskId: step?.id || taskId, decision: 'return', note });
-        this.showEvents(events);
+        await ds.records.void(id, { note });
+        UI.toast(`🚫 ${id} 已作廢`, 'success');
         await this._render();
       });
     },
@@ -4076,7 +5707,14 @@ export function createApp(ds, config) {
       const n = ++this._rcSeq;
       $('#rc-lines').insertAdjacentHTML('beforeend', receiptLineHtml(this.invSummary.items, n));
       this._renumberReceipt();
-      $(`#rc-${n}-item`).focus();
+      this._openItemPicker(`rc-${n}-item`);
+    },
+    /** 新加的一行：品項選擇器直接打開 */
+    _openItemPicker(id) {
+      const d = document.getElementById(`gp-ip-${id}`);
+      if (!d) return;
+      d.open = true;
+      (d.querySelector('input[type="search"]') || d.querySelector('summary'))?.focus();
     },
 
     removeReceiptLine(n) {
@@ -4085,9 +5723,8 @@ export function createApp(ds, config) {
       if (!el) return;
       if (lines.length === 1) {
         // 只剩一行：清空，不刪除
-        el.querySelectorAll('input').forEach((i) => { i.value = ''; });
-        el.querySelector('select').value = '';
-        this.receiptLineChanged(n);
+        el.outerHTML = receiptLineHtml(this.invSummary.items, n);
+        this._renumberReceipt();
         return;
       }
       el.remove();
@@ -4109,7 +5746,7 @@ export function createApp(ds, config) {
       const sel = $(`#rc-${n}-item`);
       const isNew = sel.value === NEW_ITEM;
       $(`#rc-${n}-new`).classList.toggle('hidden', !isNew);
-      const unit = sel.selectedOptions?.[0]?.dataset.unit;
+      const unit = isNew ? '' : (this.invSummary?.items || []).find((i) => i.id === sel.value)?.unit;
       $(`#rc-${n}-unit`).textContent = unit ? `（${unit}）` : '';
       if (isNew) $(`#rc-${n}-name`).focus();
     },
@@ -4157,15 +5794,15 @@ export function createApp(ds, config) {
       const n = ++this._tfSeq;
       $('#tf-lines').insertAdjacentHTML('beforeend', transferLineHtml(this.invSummary.items, n));
       this._renumberTransfer();
-      $(`#tf-${n}-item`)?.focus();
+      this._openItemPicker(`tf-${n}-item`);
     },
     removeTransferLine(n) {
       const lines = document.querySelectorAll('#tf-lines [data-tf-line]');
       const el = document.querySelector(`#tf-lines [data-tf-line="${n}"]`);
       if (!el) return;
       if (lines.length === 1) {
-        el.querySelectorAll('input').forEach((x) => { x.value = ''; });
-        el.querySelector('select').value = '';
+        el.outerHTML = transferLineHtml(this.invSummary.items, n);
+        this._renumberTransfer();
         return;
       }
       el.remove();
@@ -5068,7 +6705,7 @@ export function createApp(ds, config) {
       if (previewOpen) this.previewImage(itemId);
     },
 
-    /* ================= 🗺️ 組織圖（單位・位階・職稱・人員） ================= */
+    /* ================= 🗺️ 組織圖（單位・層級・職稱・人員） ================= */
     /** 載入；有還沒儲存的修改時保留（例如剛在視窗裡新增了人員或單位） */
     /** 組織圖上每個人有沒有臨時開啟的權限（⏱ 標記） */
     async _loadOrgGrants() {
@@ -5113,7 +6750,7 @@ export function createApp(ds, config) {
       const y = window.scrollY;
       const main = $('#app-main');
       const keep = scrollSnapshot(main); // 展開「👥 職稱（N位）」、選人：組織圖左右捲到的位置不要跳回最前面
-      main.innerHTML = orgTabs('org', can) + orgView({
+      main.innerHTML = orgTabs('org', can) + orgModeSwitch('org', can) + orgView({
         draft: e.draft, people: this._orgPeople(), sel: e.sel, open: e.open, dirty: e.dirty, mobileUnit: e.mobileUnit || 0, grants: e.grants || [], delegations: e.delegations || [],
         caps: { editPeople: can('user.manage'), editUnits: can('unit.manage'), grant: can('permission.grant'), delegate: can('delegation.manage') },
       });
@@ -5135,7 +6772,7 @@ export function createApp(ds, config) {
       this.renderOrg();
     },
 
-    /* --- 拖曳：職稱（⠿）改位階；人員改單位／職稱 --- */
+    /* --- 拖曳：職稱（⠿）改層級；人員改單位／職稱 --- */
     orgDragStart(ev, unitIdx, titleIdx) {
       this.orgEdit.drag = { kind: 'title', unit: unitIdx, title: titleIdx };
       ev.dataTransfer.effectAllowed = 'move';
@@ -5319,7 +6956,7 @@ export function createApp(ds, config) {
       this._orgChanged();
     },
 
-    /** 職稱方塊排到另一個方塊前面／後面（同一個單位；跟著那個方塊的位階） */
+    /** 職稱方塊排到另一個方塊前面／後面（同一個單位；跟著那個方塊的層級） */
     orgPlaceSelTitle(titleIdx, after) {
       const s = this.orgEdit?.sel;
       if (s?.kind !== 'title') return;
@@ -5411,7 +7048,7 @@ export function createApp(ds, config) {
       this.orgDragEnd();
       this._orgPlaceRank(d.rankId, rankId, !below);
     },
-    /** 位階由低到高存；畫面上由上（高）往下（低）排：放在目標上面＝比它高一級 */
+    /** 層級由低到高存；畫面上由上（高）往下（低）排：放在目標上面＝比它高一級 */
     _orgPlaceRank(rankId, targetId, above) {
       const ranks = this.orgEdit.draft.ranks;
       const r = ranks.find((x) => x.id === rankId);
@@ -5528,7 +7165,7 @@ export function createApp(ds, config) {
       const t = unit?.titles[titleIdx];
       if (!t) return;
       const n = this._orgPeople().filter((u) => u.unitId === unit.id && u.title === t.title).length;
-      if (n && !confirm(`「${unit.name}」有 ${n} 位人員是「${t.title}」，移除後他們會沒有位階。確定移除？`)) return;
+      if (n && !confirm(`「${unit.name}」有 ${n} 位人員是「${t.title}」，移除後他們會沒有層級。確定移除？`)) return;
       unit.titles.splice(titleIdx, 1);
       this._orgChanged();
     },
@@ -5553,7 +7190,7 @@ export function createApp(ds, config) {
         const e = this.orgEdit;
         const d = e.draft;
         const can = (p) => this.access.can(this.user(), p);
-        // 只有「帳號管理」權限的人只能動人員；架構（位階、職稱、單位順序）要「設定單位」
+        // 只有「帳號管理」權限的人只能動人員；架構（層級、職稱、單位順序）要「設定單位」
         if (can('unit.manage')) {
           await ds.org.save({ ranks: d.ranks, units: d.units.map((u) => ({ id: u.id, titles: u.titles })), ...(e.unitsOrdered ? { unitOrder: d.units.map((u) => u.id) } : {}) });
         }
@@ -6028,12 +7665,12 @@ export function createApp(ds, config) {
       const open = this._reg?.open;
       if (!open) return;
       const data = {};
-      document.querySelectorAll('[data-reg-field]').forEach((el) => { data[el.dataset.regField] = el.type === 'checkbox' ? el.checked : el.value; });
+      document.querySelectorAll('[data-reg-field]').forEach((el) => { data[el.dataset.regField] = el.type === 'checkbox' ? el.checked : el.hasAttribute('data-files') ? readFiles(el.id) : el.value; });
       // 必填先在畫面上檢查（後端也會再檢查一次）
       const errs = {};
       open.register.fields.forEach((f) => {
         const v = data[f.key];
-        if (f.required && (f.type === 'check' ? !v : !String(v ?? '').trim())) errs[f.key] = f.type === 'check' ? '請勾選' : '必填';
+        if (f.required && (f.type === 'check' ? !v : f.type === 'file' ? !v?.length : !String(v ?? '').trim())) errs[f.key] = f.type === 'check' ? '請勾選' : f.type === 'file' ? '請附上檔案' : '必填';
       });
       const show = (map) => {
         document.querySelectorAll('[data-reg-err]').forEach((p) => {
@@ -6126,7 +7763,43 @@ export function createApp(ds, config) {
       if (key === 'options') target.options = String(value).split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean);
       else target[key] = value;
       if (key === 'type' && value === 'select' && !(target.options || []).length) target.options = [];
+      if (key === 'type' && value === 'calc') { target.formula ||= []; target.decimals ??= 0; target.required = false; }
       if (rerender) this._rgShow();
+    },
+    /* ---- 🧮 登記表的計算欄位（公式編輯跟流程共用 calcEditor） ---- */
+    regCalcAdd(i, tok) {
+      const f = this._rg?.draft.fields[i];
+      if (!f) return;
+      this._rgPush();
+      f.formula = [...(f.formula || []), tok].slice(0, 40);
+      this._rgShow();
+    },
+    regCalcNum(i) {
+      const v = $(`#rc-${i}-cnum`)?.value.trim() || '';
+      if (!/^\d+(\.\d+)?$/.test(v)) { UI.toast('請輸入數字（例如 1.05）', 'warn'); return; }
+      this.regCalcAdd(i, v);
+    },
+    regCalcDel(i, ti) {
+      const f = this._rg?.draft.fields[i];
+      if (!f) return;
+      this._rgPush();
+      f.formula = (f.formula || []).filter((_, k) => k !== ti);
+      this._rgShow();
+    },
+    /** 前面還沒有數字欄位：一次加「數量」「單價」（數字），公式設成 數量 × 單價 */
+    regCalcStarter(i) {
+      const d = this._rg?.draft;
+      const f = d?.fields[i];
+      if (!f) return;
+      this._rgPush();
+      const name = (base) => { let l = base; for (let n = 2; d.fields.some((x) => x.label === l); n++) l = `${base}${n}`; return l; };
+      const qty = { key: nextFieldKey(d.fields), label: name('數量'), type: 'number', required: false };
+      const price = { key: nextFieldKey([...d.fields, qty]), label: name('單價'), type: 'number', required: false };
+      d.fields.splice(i, 0, qty, price);
+      f.formula = [`{${qty.key}}`, '*', `{${price.key}}`];
+      if (!f.label) f.label = name('總額');
+      if (!f.suffix) f.suffix = '元';
+      this._rgShow();
     },
     regDefMove(i, delta) {
       const list = this._rg?.draft.fields;
@@ -6149,7 +7822,7 @@ export function createApp(ds, config) {
       const R = this._rg;
       if (!R) return;
       this._rgPush();
-      R.draft.fields.push({ key: nextFieldKey(R.draft.fields), label: '', type, required: false, ...(type === 'select' ? { options: [] } : {}) });
+      R.draft.fields.push({ key: nextFieldKey(R.draft.fields), label: '', type, required: false, ...(type === 'select' ? { options: [] } : {}), ...(type === 'calc' ? { formula: [], decimals: 0 } : {}) });
       this._rgShow();
       const cards = document.querySelectorAll('[data-reg-def]');
       const last = cards[cards.length - 1];
@@ -6445,7 +8118,7 @@ export function createApp(ds, config) {
       const unit = id ? this.units.find((x) => x.id === id) : null;
       const users = this.admin.users?.length ? this.admin.users : [];
       const open = (list) => {
-        UI.openModal(unitModal(unit, { users: list, workflows: this.workflows, canEditWorkflows: this.access.can(this.user(), 'workflow.manage'), quotaItems: this._quotaItems }), { label: unit ? `編輯 ${unit.name}` : '新增單位', wide: true });
+        UI.openModal(unitModal(unit, { users: list, workflows: this.workflows, canEditWorkflows: this.access.can(this.user(), 'workflow.manage'), quotaItems: this._quotaItems, units: this.units }), { label: unit ? `編輯 ${unit.name}` : '新增單位', wide: true });
         $('#unit-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const show = (msg) => { const el = $('#un-err'); el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); el.scrollIntoView({ block: 'nearest' }); };
@@ -6456,6 +8129,7 @@ export function createApp(ds, config) {
             phone: $('#un-phone')?.value ?? unit?.phone ?? '',
             note: $('#un-note').value,
             supervisors: [...document.querySelectorAll('[data-supervisor]')].filter((el) => el.checked).map((el) => el.dataset.supervisor),
+            parent_id: $('#un-parent')?.value ?? unit?.parent_id ?? '',
             quotas: [...document.querySelectorAll('[data-quota-row]')].map((row) => ({
               workflow_id: row.dataset.wf,
               item: row.dataset.item,
@@ -6503,7 +8177,7 @@ export function createApp(ds, config) {
     },
 
     /* ================= 人員與權限管理 ================= */
-    /** 人員表單：換單位或打職稱時，更新職稱建議與位階提示 */
+    /** 人員表單：換單位或打職稱時，更新職稱建議與層級提示 */
     refreshTitleHint(p) {
       const unitId = $(`#${p}-unit`)?.value || '';
       const title = $(`#${p}-title`)?.value.trim() || '';
@@ -6544,13 +8218,27 @@ export function createApp(ds, config) {
       });
     },
 
+    /** 👤 從任何地方打開一個人的視窗（基本資料、能做什麼、功能權限、職務代理、操作紀錄都在這裡） */
+    async openPerson(id) {
+      if (!this.admin?.users?.some((x) => x.id === id)) {
+        try { this.admin = { ...(this.admin || {}), users: await ds.users.list() }; } catch (ex) { return this.handleError(ex); }
+      }
+      UI.closeModal();
+      await this.editUser(id);
+    },
+    /** 🔐 資料權限 👤 依人員，直接打開這個人 */
+    personToData(userId) {
+      localStorage.setItem('wfproto.daMode', 'people');
+      this._daOpen = userId;
+      this.go('data-access');
+    },
     async editUser(id) {
-      const u = this.admin.users.find((x) => x.id === id);
+      const u = this.admin?.users?.find((x) => x.id === id);
       if (!u) return;
       const can = (p) => this.access.can(this.user(), p);
       const canUnit = can('unit.manage');
       const canEdit = can('user.manage');
-      // 🔑 這個人的權限（位階給的＋臨時開啟的）：看得到成員名單的人才看得到
+      // 🔑 這個人的權限（層級給的＋臨時開啟的）：看得到成員名單的人才看得到
       let grantsHtml = '';
       if (['permission.grant', 'user.manage', 'unit.manage', 'access.manage'].some(can)) {
         try { grantsHtml = this._grantsHtml(await ds.grants.forUser(id)); } catch (ex) { if (ex?.status === 401) return this.handleError(ex); }
@@ -6560,8 +8248,16 @@ export function createApp(ds, config) {
       if (['delegation.manage', 'user.manage', 'unit.manage', 'access.manage', 'permission.grant'].some(can)) {
         try { delegationsHtml = await this._delegationsHtml(u); } catch (ex) { if (ex?.status === 401) return this.handleError(ex); }
       }
+      // 🧾 他能做什麼（跟「🎖️ 我的職權」同一份）：可以申請、負責的步驟、倉庫、看得到全部單據的業務
+      let accessHtml = '';
+      if (['user.manage', 'unit.manage', 'access.manage', 'permission.grant', 'delegation.manage'].some(can)) {
+        try {
+          const my = await ds.users.access(id);
+          accessHtml = personAccessSection(my, { user: u, names: { ...namesOf(this.admin.users || []), ...orgNames(this.org) }, dataLink: !!this._allowed?.['data-access'] });
+        } catch (ex) { if (ex?.status === 401) return this.handleError(ex); }
+      }
       this._dlUser = u.id;
-      UI.openModal(userEditModal(u, this.units, { canEditUnits: canUnit, org: this.org, canEditOrg: canUnit, canDelete: u.id !== this.user().id, canEdit, grantsHtml, delegationsHtml, canAudit: this.access.can(this.user(), 'audit.view') }), { label: `${canEdit ? '編輯' : '查看'} ${u.name}` });
+      UI.openModal(userEditModal(u, this.units, { canEditUnits: canUnit, org: this.org, canEditOrg: canUnit, canDelete: u.id !== this.user().id, isSelf: u.id === this.user().id, canEdit, grantsHtml, delegationsHtml, accessHtml, canAudit: this.access.can(this.user(), 'audit.view') }), { label: `${canEdit ? '編輯' : '查看'} ${u.name}` });
       if (!canEdit) return;
       $('#user-edit-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -6634,7 +8330,7 @@ export function createApp(ds, config) {
     _grantsHtml(data, { open = false } = {}) {
       const me = this.user();
       const myPerms = me.role === 'admin' ? [...PERMISSION_KEYS] : (this.session?.permissions || []);
-      return grantsSection({ ...data, myPerms, me, canGrant: this.access.can(me, 'permission.grant'), open });
+      return grantsSection({ ...data, myPerms, me, canGrant: this.access.can(me, 'permission.grant'), open, permLink: !!this._allowed?.permissions });
     },
     async _refreshGrants(userId, opts) {
       const box = $('#ue-grants');
@@ -6700,15 +8396,17 @@ export function createApp(ds, config) {
       });
     },
 
-    /** 系統管理員開關（權限其他部分跟著位階走） */
-    async setAdmin(id, on) {
+    /** 系統管理員開關（權限其他部分跟著層級走） */
+    /** el：人員視窗裡的勾選（取消或失敗時改回原值） */
+    async setAdmin(id, on, el = null) {
       const u = this.admin.users.find((x) => x.id === id);
-      if (on && !confirm(`讓 ${u?.name} 成為系統管理員？系統管理員擁有全部權限。`)) { await this.render(); return; }
+      if (on && !confirm(`讓 ${u?.name} 成為系統管理員？系統管理員擁有全部權限。`)) { if (el) el.checked = !on; await this.render(); return; }
       await this.run(async () => {
         await ds.users.update(id, { role: on ? 'admin' : 'staff' });
-        UI.toast(on ? `已將 ${u?.name} 設為系統管理員` : `${u?.name} 不再是系統管理員（權限改依位階）`, 'success');
+        UI.toast(on ? `已將 ${u?.name} 設為系統管理員` : `${u?.name} 不再是系統管理員（權限改依層級）`, 'success');
       });
       await this.render(); // 失敗時也重繪，讓勾選回到原值
+      if (el) el.checked = this.admin.users.find((x) => x.id === id)?.role === 'admin';
     },
 
     /** 刪除人員（人員設定視窗、人員清單）：不能刪自己、要留一位系統管理員 */
@@ -6933,14 +8631,33 @@ export function createApp(ds, config) {
       });
     },
 
-    /** 🔑 功能權限：這個權限從哪個位階以上開始有（'' = 只有系統管理員） */
+    /** 🔑 功能權限：這個權限從哪一層以上開始有（'' = 只有系統管理員）；原本是 👤 指定人員的，改成依層級 */
     async setRankPermission(key, rankId) {
+      const label = PERMISSION_DEFS.find((p) => p.key === key)?.short || key;
+      const wasPeople = !!this.rankPermissions?.['@people']?.[key]?.length;
+      await this.setPermConfig(key, { rankId },
+        `「${label}」：${rankId ? `🪜 ${this.org.rankName(rankId)}以上` : '📥 還沒設定（只有系統管理員）'}${wasPeople ? '（原本指定的人已拿掉）' : ''}`);
+    },
+    /**
+     * 🔑 設定一個權限誰可以用（兩種只能一種）：{ rankId } 依層級、{ people: slots } 指定人員；都沒有＝還沒設定
+     *   存好跳提示＋↩ 復原（整份設定放回改之前）
+     */
+    async setPermConfig(key, { rankId = '', people = [] } = {}, text = '') {
       this.permSel = '';
-      if ((this.rankPermissions?.[key] || '') === rankId) { await this.render(); return; }
+      const prev = this.rankPermissions || await ds.permissions.get();
+      const before = JSON.stringify([prev[key] || '', prev['@people']?.[key] || []]);
+      const next = { ...prev, [key]: people.length ? '' : rankId, '@people': { ...(prev['@people'] || {}) } };
+      if (people.length) next['@people'][key] = people;
+      else delete next['@people'][key];
+      if (JSON.stringify([next[key], next['@people'][key] || []]) === before) { await this.render(); return; }
       await this.run(async () => {
-        await ds.permissions.save({ ...this.rankPermissions, [key]: rankId });
-        const label = PERMISSION_DEFS.find((p) => p.key === key)?.short || key;
-        UI.toast(`「${label}」：${rankId ? `${this.org.rankName(rankId)}以上` : '只有系統管理員'}`, 'success');
+        await ds.permissions.save(next);
+        const undo = { label: '↩ 復原', onClick: () => this.run(async () => {
+          await ds.permissions.save(prev);
+          UI.toast('↩ 已復原', 'success');
+          await this._render();
+        }) };
+        UI.toast(text || '已儲存', 'success', { actions: [undo], duration: 6000 });
       });
       await this.render();
     },
@@ -6967,6 +8684,8 @@ export function createApp(ds, config) {
       if (!key) return;
       ev.preventDefault();
       this.permDragEnd();
+      // 拖到「👤 指定人員」：打開視窗選誰可以用（選好、儲存才算）
+      if (rankId === '@people') { this.openPermission(key, 'people'); return; }
       this.setRankPermission(key, rankId);
     },
     permSelect(key) {
@@ -7201,11 +8920,43 @@ export function createApp(ds, config) {
       this._ppOpen = userId;
       this.go('permissions');
     },
-    /** 🔑 功能權限：🪜 依層級／👤 依人員 */
+    /** 🔑 功能權限：🪜 依層級／🗺️ 組織圖／👤 依人員 */
     permMode(mode) {
-      localStorage.setItem('wfproto.permMode', mode === 'people' ? 'people' : 'level');
+      localStorage.setItem('wfproto.permMode', ['people', 'org'].includes(mode) ? mode : 'level');
       this.permSel = '';
       this.run(() => this._render());
+    },
+    /** 點層級名稱：切到 🗺️ 組織圖，捲到那一層 */
+    permOrgAt(rankId) {
+      this._permFocusRank = rankId;
+      this.permMode('org');
+    },
+    /** 🔍 找有某些權限的人：加／拿掉一個條件 */
+    permFilterKey(key, on) {
+      if (!key) return;
+      this.permF ||= { keys: [], match: 'all', only: false };
+      const keys = this.permF.keys.filter((k) => k !== key);
+      this.permF = { ...this.permF, keys: on ? [...keys, key] : keys };
+      this.run(() => this._render());
+    },
+    /** 🔍 全部都有／有任一個（match）、只顯示符合的人（only） */
+    permFilterSet(k, v) {
+      this.permF = { ...(this.permF || { keys: [], match: 'all', only: false }), [k]: v };
+      this.run(() => this._render());
+    },
+    permFilterClear() {
+      this.permF = { keys: [], match: 'all', only: !!this.permF?.only };
+      this.run(() => this._render());
+    },
+    /** 🗺️ 組織圖：顯示層級預設的權限（全部列出）／只看特殊的 */
+    permShowDefault(on) {
+      localStorage.setItem('wfproto.permShowDefault', on ? '1' : '0');
+      this.run(() => this._render());
+    },
+    /** 權限視窗：🪜 依層級／👤 指定人員／📥 先不設定 —— 只顯示選的那一種 */
+    permModeSec(v) {
+      document.querySelectorAll('[data-perm-sec]').forEach((el) => el.classList.toggle('hidden', el.dataset.permSec !== v));
+      $('#perm-err')?.classList.add('hidden');
     },
     /** 👤 依人員的篩選：只重畫表（搜尋框打字不會中斷） */
     ppSet(key, value) {
@@ -7218,7 +8969,10 @@ export function createApp(ds, config) {
     /** 改完：重新拿「另外開的權限」，重畫表（捲動位置留著） */
     async _ppReload() {
       if (!this._pp) return;
+      // 🗺️ 組織圖／🪜 依層級：整頁重畫
+      if (!$('#pp-people')) { await this._render(); return; }
       this._pp.grants = await ds.grants.list({ status: 'active' }).catch(() => this._pp.grants);
+      this._pp.rankPermissions = this.rankPermissions = await ds.permissions.get().catch(() => this._pp.rankPermissions);
       const box = document.querySelector('[data-keep-scroll="perm-people"]');
       const pos = box ? [box.scrollLeft, box.scrollTop] : null;
       if ($('#pp-people')) $('#pp-people').innerHTML = permPeopleBody({ ...this._pp, f: this.ppF });
@@ -7249,6 +9003,7 @@ export function createApp(ds, config) {
     /** 改完的提示＋↩ 復原（新開的收回、收回的照原本的再開；已經到期的就不再開） */
     _ppDone(text, log) {
       const undo = { label: '↩ 復原', onClick: () => this.run(async () => {
+        if (log.perm) await ds.permissions.save(log.perm); // 👤 指定人員放回改之前
         for (const g of log.created) await ds.grants.revoke(g.id).catch(() => {});
         for (const g of log.revoked) {
           if (!g.until || Date.parse(g.until) > Date.now()) await ds.grants.create({ ...(g.unitId ? { unitId: g.unitId } : { userId: g.userId }), perms: g.perms, until: g.until, reason: g.reason });
@@ -7291,11 +9046,36 @@ export function createApp(ds, config) {
       d.grants.filter((g) => g.status === 'active' && g.userId === userId).forEach((g) => g.perms.forEach((k) => { if (!temp.has(k)) temp.set(k, g); }));
       this._invForm(permPersonModal({ ...d, user, focus }), `${user.name} 的功能權限`, async (show) => {
         const ch = this._ppReadRows((k) => temp.get(k));
-        if (!ch.on.length && !ch.off.length) return '';
+        // 👤 指定人員的權限：把他加進／拿出指定的人
+        const pc = [...document.querySelectorAll('#inv-form [data-pp-people]')]
+          .map((box) => ({ key: box.dataset.ppPeople, v: box.querySelector('input[type="radio"]:checked')?.value, orig: box.dataset.orig }))
+          .filter((x) => x.v && x.v !== x.orig);
+        if (!ch.on.length && !ch.off.length && !pc.length) return '';
         const dur = ch.on.length ? this._ppReadDur(show) : { until: '', reason: '' };
         if (!dur) return false;
-        const log = await this._ppApply({ userId }, { ...ch, ...dur });
-        this._ppDone(this._ppText(user.name, ch, dur.until), log);
+        let perm = null;
+        const back = [];
+        if (pc.length) {
+          perm = await ds.permissions.get();
+          const next = { ...perm, '@people': { ...(perm['@people'] || {}) } };
+          pc.forEach(({ key, v }) => {
+            const list = (next['@people'][key] || []).filter((x) => x !== `user:${userId}`);
+            if (v === 'on') list.push(`user:${userId}`);
+            if (list.length) next['@people'][key] = list;
+            else { delete next['@people'][key]; next[key] = ''; back.push(key); } // 沒有指定的人了 → 放回 📥 還沒設定
+          });
+          await ds.permissions.save(next);
+        }
+        const log = ch.on.length || ch.off.length ? await this._ppApply({ userId }, { ...ch, ...dur }) : { created: [], revoked: [] };
+        const short = (k) => PERMISSION_DEFS.find((p) => p.key === k)?.short || k;
+        const pOn = pc.filter((x) => x.v === 'on').map((x) => short(x.key));
+        const pOff = pc.filter((x) => x.v !== 'on').map((x) => short(x.key));
+        const pText = [
+          pOn.length && `👤 指定給他「${pOn.join('、')}」`,
+          pOff.length && `👤 從「${pOff.join('、')}」的指定人員拿掉`,
+        ].filter(Boolean).join('；') + (back.length ? `（「${back.map(short).join('、')}」沒有指定的人了，放回 📥 還沒設定）` : '');
+        const text = ch.on.length || ch.off.length ? [this._ppText(user.name, ch, dur.until), pText].filter(Boolean).join('；') : `🔑 ${user.name}：${pText}`;
+        this._ppDone(text, { ...log, perm });
         await this._ppReload();
         return '';
       }, { wide: true });
@@ -7367,10 +9147,12 @@ export function createApp(ds, config) {
       }, `現在和以後在${unit.name}的人都有`);
     },
     permMoveTo(rankId) {
-      if (this.permSel) this.setRankPermission(this.permSel, rankId);
+      if (!this.permSel) return;
+      if (rankId === '@people') { this.openPermission(this.permSel, 'people'); return; }
+      this.setRankPermission(this.permSel, rankId);
     },
-    /** 點方塊：說明、目前有誰、改層級 */
-    async openPermission(key) {
+    /** 點方塊：說明、目前有誰、誰可以用（🪜 依層級／👤 指定人員／📥 先不設定）；tab＝一打開選哪一種 */
+    async openPermission(key, tab = '') {
       const def = PERMISSION_DEFS.find((p) => p.key === key);
       if (!def) return;
       await this.run(async () => {
@@ -7378,8 +9160,9 @@ export function createApp(ds, config) {
         this.rankPermissions = rankPermissions;
         const dest = this._permDest(key);
         UI.openModal(permissionModal(key, {
-          rankPermissions, org: this.org, users, canEdit: this.access.can(this.user(), 'user.manage'), goLabel: dest ? destLabel(dest) : '', grants,
+          rankPermissions, org: this.org, users, canEdit: this.access.can(this.user(), 'user.manage'), goLabel: dest ? destLabel(dest) : '', grants, tab,
         }), { label: def.short });
+        this._permUsers = users;
       });
     },
 
@@ -7388,6 +9171,7 @@ export function createApp(ds, config) {
       const dest = PERM_DEST[key];
       if (!dest) return null;
       if (dest.action === 'reset') return this.access.can(this.user(), 'system.reset') ? dest : null;
+      if (dest.action === 'quicknotify') return this.access.can(this.user(), 'notify.quick') ? dest : null;
       return this._allowed?.[dest.view] ? dest : null;
     },
     /**
@@ -7425,8 +9209,24 @@ export function createApp(ds, config) {
       this._myJump = { icon: '', title: def.short, desc: def.label, dest };
       this.doMyJump();
     },
-    async savePermissionLevel(key) {
-      const rankId = $('#perm-level')?.value ?? '';
+    /** 權限視窗的「儲存」：兩種只能選一種 */
+    async savePermissionConfig(key) {
+      const mode = document.querySelector('input[name="perm-mode"]:checked')?.value || 'rank';
+      if (mode === 'people') {
+        const people = this._readPicker('perm-people');
+        if (!people.length) {
+          const err = $('#perm-err');
+          if (err) { err.textContent = '請至少勾一個人、單位或職稱（或改選「🪜 依層級」）'; err.classList.remove('hidden'); }
+          return;
+        }
+        const label = PERMISSION_DEFS.find((p) => p.key === key)?.short || key;
+        const names = { ...namesOf(this._permUsers || []), ...orgNames(this.org) };
+        const text = people.map((x) => slotLabel(x, names));
+        UI.closeModal();
+        await this.setPermConfig(key, { people }, `「${label}」：👤 指定 ${text.slice(0, 6).join('、')}${text.length > 6 ? ` 等 ${text.length} 個` : ''}`);
+        return;
+      }
+      const rankId = mode === 'rank' ? ($('#perm-level')?.value || '') : '';
       UI.closeModal();
       await this.setRankPermission(key, rankId);
     },

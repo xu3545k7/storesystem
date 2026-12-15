@@ -40,6 +40,7 @@
  *
  * 單據建立時會存一份「流程快照」（record.snapshot），之後修改配方不影響進行中的單據。
  */
+import { calcText } from './calc.js';
 import { displayName } from './constants.js';
 import { parseSlot, WAREHOUSE_MANAGERS } from './assignees.js';
 import { orgNames } from './org.js';
@@ -168,7 +169,7 @@ export function snapshotOf(wf, users = [], org = null) {
     const u = users.find((x) => x.id === id);
     if (u) people[id] = displayName(u);
   });
-  // 依單位／位階指定的對象：記下單位、位階名稱（顯示「「一堂」主管以上」用）
+  // 依單位／層級指定的對象：記下單位、層級名稱（顯示「「一堂」主管以上」用）
   Object.assign(people, orgNames(org));
   return clone({
     name: wf.name, icon: wf.icon, prefix: wf.prefix, version: wf.version ?? 1,
@@ -244,6 +245,27 @@ export const namesOnRecord = (rec) => ({ ...(rec.snapshot?.people || {}), ...(re
 
 export const findTask = (rec, taskId) => allTasks(rec?.snapshot).find((t) => t.id === taskId) || null;
 
+/**
+ * ↩ 退回：這一步可以退回給誰（前後端共用：畫面列選項、引擎檢查）
+ *   applicant：退回申請人補正（改好重新送出，從第一關重跑）；東西已經出庫／入庫就不行
+ *   steps：前面階段「實際做過」的審核／處理／確認（不含被略過的、系統補扣帳）；那一步重新處理，後面照流程再走一次
+ *          已經出庫的話，只能退回到扣庫存那一步之後的步驟
+ * @returns {{ applicant: boolean, steps: { id: string, label: string, type: string, stageIndex: number, by: string }[] }}
+ */
+export function returnTargets(rec, taskId) {
+  const def = findTask(rec, taskId);
+  if (!def || !['APPROVE', 'EXECUTE'].includes(def.type)) return { applicant: false, steps: [] };
+  const deductAt = rec.stockOut ? (findTask(rec, deductTaskOf(rec.snapshot))?.stageIndex ?? Infinity) : -1;
+  const steps = allTasks(rec.snapshot)
+    .filter((t) => t.stageIndex < def.stageIndex && t.stageIndex > deductAt && ['APPROVE', 'EXECUTE', 'CONFIRM'].includes(t.type) && t.id !== 'stock_fix')
+    .filter((t) => rec.tasks?.[t.id]?.status === 'done' && !rec.tasks[t.id].skipped)
+    .map((t) => {
+      const by = [...new Set((rec.history || []).filter((h) => h.taskId === t.id && ['approve', 'execute', 'confirm', 'reject'].includes(h.action) && h.actorId !== 'system').map((h) => h.actorName))];
+      return { id: t.id, label: t.label, type: t.type, stageIndex: t.stageIndex, by: by.slice(-3).join('、') };
+    });
+  return { applicant: !rec.stockOut, steps };
+}
+
 /** 正在進行中的步驟 [{ def, state }] */
 export const activeTasks = (rec) => allTasks(rec?.snapshot)
   .filter((t) => rec.tasks?.[t.id]?.status === 'active')
@@ -274,6 +296,7 @@ export function summarize(flow, data = {}) {
     const v = data[key];
     if (!f || v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length)) continue;
     if (isItemList(f)) s += `${s ? '：' : ''}${linesShort(v)}`; // 一張單好幾樣：「原子筆 × 2、膠帶 × 1 等 5 樣」
+    else if (f.type === 'calc') s += `${s ? '・' : ''}${f.label} ${calcText(f, v)}`; // 🧮「總額 15,000 元」
     else s += f.type === 'stepper' ? ` × ${v}` : `${s ? '：' : ''}${v}`;
   }
   return s.trim();

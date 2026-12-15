@@ -39,7 +39,7 @@
  *
  * @typedef {Object} Session
  * @property {User}     user
- * @property {string[]} permissions           此使用者擁有的權限：位階給的＋臨時開啟還沒到期的（見 domain/permissions.js）
+ * @property {string[]} permissions           此使用者擁有的權限：層級給的＋臨時開啟還沒到期的（見 domain/permissions.js）
  *
  * @typedef {Object} MyAccess                 我的職權（只算自己的）
  * @property {boolean}  isAdmin
@@ -49,7 +49,10 @@
  * @property {{id, name, icon, active, manage: boolean, view: boolean}[]} warehouses 看得到的倉庫（manage = 可以管理）
  * @property {{id, name}[]} supervisorOf      是哪些單位的主管
  * @property {{workflowId, workflowName, icon, taskId, label, type}[]} steps 流程裡可能輪到自己的審核／處理步驟
- * @property {Record<string, {until: string, reason: string, grantedByName: string, unitName?: string}>} temporary 另外開給自己的權限（位階本來就有的不列；until '' = 永久；unitName＝開給整個單位的）
+ * @property {Record<string, {until: string, reason: string, grantedByName: string, unitName?: string}>} temporary 另外開給自己的權限（層級本來就有的不列；until '' = 永久；unitName＝開給整個單位的）
+ * @property {string[]} assigned              👤 指定給他的權限（不是看層級）
+ * @property {Record<string, string>} rankOf  🪜 層級給的權限 → 從哪一層開始有（層級名稱）
+ * @property {{id, name, icon, startBy: string[]}[]} cannotStart 不能申請的業務＋「誰可以申請」
  *
  * @typedef {Object} PermissionGrant          資料表 permission_grants（另外開給某個人、或整個單位的權限）
  * @property {string}   id
@@ -141,7 +144,7 @@
  * @property {string}  applicantId
  * @property {string}  applicantName          申請人顯示名稱（後端帶出，UI 不需要成員名單）
  * @property {Object}  data                   依 fields 的表單內容
- * @property {'PENDING'|'IN_PROGRESS'|'COMPLETED'|'REJECTED'|'WITHDRAWN'|'RETURNED'} status  WITHDRAWN = 申請人撤回；RETURNED = 退回補正（申請人修改後 resubmit，從第一關重跑）
+ * @property {'PENDING'|'IN_PROGRESS'|'COMPLETED'|'REJECTED'|'WITHDRAWN'|'RETURNED'|'VOIDED'} status  WITHDRAWN = 申請人撤回；RETURNED = 退回補正（申請人修改後 resubmit，從第一關重跑）；VOIDED = 作廢（record.void）
  * @property {number}  stageIndex             目前在第幾個階段
  * @property {Record<string, TaskState>} tasks 已啟動步驟的進度
  * @property {string[]} watchers              被通知或被指派過的人（可檢視此單據）
@@ -240,6 +243,8 @@
  * @property {() => Promise<Session|null>}                             auth.me      GET  /api/auth/me（未登入回傳 null；user.mustChangePassword = 用暫時密碼登入，要先改密碼）
  * @property {(i: {currentPassword?: string, account?: string, password?: string, ext?: string}) => Promise<Session>} auth.updateMe PATCH /api/auth/me（改自己的帳號、密碼；只送 { ext } ＝改自己的分機，不用密碼）
  * @property {(i: {who: string, note?: string}) => Promise<{ok: true}>} auth.forgotPassword POST /api/auth/forgot-password（不用登入；通知系統管理員）
+ * @property {() => Promise<{units: {id, name, titles: string[]}[]}>}   auth.signupOptions GET /api/auth/signup-options（不用登入；申請帳號可以選的單位、最低層職稱）
+ * @property {(i: {name, unitId, title?, ext?, account, password, note?}) => Promise<{ok: true}>} auth.requestAccount POST /api/auth/signup（不用登入；通知系統管理員審核）
  * @property {() => Promise<MyAccess>}                                 auth.myAccess GET /api/auth/me/access（我的職權）
  *
  * @property {Object} passwordResets（需 user.manage）
@@ -258,9 +263,9 @@
  * @property {(t: {id?: string, name: string, icon?: string, desc?: string, flow?: Object}) => Promise<Object>} workflowTemplates.save POST /api/workflow-templates／PUT /api/workflow-templates/:id（修改時沒給的欄位沿用原本的：沒給 flow = 只改名稱、圖示、說明；只給 { id, flow } = 只換內容）
  *                                                                     workflowTemplates.remove／deleted／restore：同下面「刪除與恢復」
  *
- * @property {Object} org                                             位階與各單位職稱
- * @property {() => Promise<{ranks: {id, name}[], units: {id, name, active, titles: {title, rankId}[]}[]}>} org.get GET /api/org（所有人；位階由低到高）
- * @property {(o: {ranks: {id?, name}[], units: {id, titles}[], unitOrder?: string[]}) => Promise<Object>} org.save PUT /api/org（需 unit.manage；位階表與職稱一起儲存；titles 順序＝格子裡由上到下，unitOrder＝單位由左到右）
+ * @property {Object} org                                             層級與各單位職稱
+ * @property {() => Promise<{ranks: {id, name}[], units: {id, name, active, titles: {title, rankId}[]}[]}>} org.get GET /api/org（所有人；層級由低到高）
+ * @property {(o: {ranks: {id?, name}[], units: {id, titles}[], unitOrder?: string[]}) => Promise<Object>} org.save PUT /api/org（需 unit.manage；層級表與職稱一起儲存；titles 順序＝格子裡由上到下，unitOrder＝單位由左到右）
  *
  * @property {Object} support
  * @property {(r: {topic?: 'help'|'restock', message?: string, page?: string, warehouseId?: string, item?: string, qty?: number}) => Promise<{sentTo: string[]}>} support.request POST /api/support/requests（送通知給系統管理員；restock 另送該倉庫的管理人員）
@@ -275,6 +280,8 @@
  * @property {(map: Record<string,string>) => Promise<Record<string,string>>} settings.saveTerms PUT /api/settings/terms（需 settings.manage）
  * @property {() => Promise<{pending: boolean, people?: number, warehouses?: number, items?: number}>} settings.setup GET /api/settings/setup（🚀 剛架好的系統：管理員要先匯入人員、領物）
  * @property {() => Promise<{pending: false}>} settings.finishSetup POST /api/settings/setup/finish（需要 user.manage）
+ * @property {() => Promise<{maxDays: number, options: number[]}>}   settings.announce   GET /api/settings/announce（⏳ 公告最長顯示幾天；0 = 不限制）
+ * @property {(b: {maxDays: number}) => Promise<{maxDays: number, options: number[]}>} settings.saveAnnounce PUT /api/settings/announce（需 announcement.policy）
  * @property {() => Promise<{title: string, defaultTitle: string}>}    settings.stocktake  GET /api/settings/stocktake（📋 盤存表的標題）
  * @property {(b: {title: string}) => Promise<{title: string, defaultTitle: string}>} settings.saveStocktake PUT /api/settings/stocktake（能管理任何一個倉庫）
  *
@@ -298,8 +305,13 @@
  * @property {(id: string) => Promise<WorkflowRecord>}                 records.get     GET  /api/records/:id
  * @property {(workflowId: string, data: Object, extra?: {quotaReason?: string}) => Promise<MutationResult>} records.create POST /api/records（超量時 quotaReason 必填）
  * @property {(id: string, action: {taskId: string, decision: 'approve'|'reject'|'execute'|'confirm'|'problem'|'return', note?: string}) => Promise<MutationResult>} records.act POST /api/records/:id/actions（return＝退回補正，note 必填；已出庫不能退回）
+ *   核准的結果多一個 undo: true＝10 分鐘內可以收回（沒扣庫存、沒登記歸檔、流程還沒結束）
+ * @property {(id: string) => Promise<MutationResult>} records.undo POST /api/records/:id/undo（收回自己剛剛的核准；之後有人動過、超過 10 分鐘 → 409）
  * @property {(id: string, data: Object, extra?: {quotaReason?: string}) => Promise<MutationResult>} records.resubmit POST /api/records/:id/resubmit（只有申請人；RETURNED 才行；同單號從第一關重跑）
  * @property {(id: string, action: {taskId: string, note?: string}) => Promise<MutationResult>} records.remind POST /api/records/:id/remind（提醒還沒確認的人；10 分鐘一次）
+ * @property {(id: string, taskId: string) => Promise<{id, name, unitName}[]>} records.signerOptions GET /api/records/:id/signers?taskId=（臨時加簽／會簽可以請誰）
+ * @property {(id: string, action: {taskId, userId, kind: 'cosign'|'after', note?}) => Promise<MutationResult>} records.addSigner POST /api/records/:id/signers（臨時加簽／會簽）
+ * @property {(id: string, action: {taskId, userId}) => Promise<MutationResult>} records.removeSigner POST /api/records/:id/signers/remove（取消還沒簽的）
  *
  * @property {Object} quota
  * @property {(workflowId: string, data: Object) => Promise<Object>} quota.check   POST /api/quota/check（填單時即時檢查本單位上限）
@@ -336,6 +348,7 @@
  * @property {Object} notifications
  * @property {() => Promise<Notification[]>}                           notifications.list      GET  /api/notifications
  * @property {(ids?: string[]|null) => Promise<void>}                  notifications.markRead  POST /api/notifications/read（null = 全部）
+ * @property {(b: {targets: string[], message: string, important?: boolean}) => Promise<{count: number, names: string[]}>} notifications.quick POST /api/notifications/quick（📣 快速通知，需 notify.quick）
  *
  * @property {Object} realtime
  * @property {(onChange: () => void) => (() => void)}                  realtime.subscribe  資料可能有變動時呼叫 onChange；回傳取消訂閱函式
@@ -343,13 +356,14 @@
  *
  * @property {Object} users                                            需要 user.manage（list 也接受 workflow.manage）
  * @property {() => Promise<User[]>}                                   users.list    GET   /api/users
+ * @property {(id: string) => Promise<MyAccess>}                       users.access  GET   /api/users/:id/access（人員視窗的「🧾 他能做什麼」）
  * @property {(ids: string[]) => Promise<{count: number}>}            users.reorder PUT   /api/users/order（需 user.manage；組織圖拖曳改人員順序）
  * @property {(input: {name: string, account: string, password: string, role: Role, ext?: string}) => Promise<User>} users.create POST /api/users
  * @property {(input: {ids: string[], tempDays?: number}) => Promise<{expiresAt: string, rows: Object[], skipped: Object[], urls?: string[]}>} users.reissueTemp POST /api/users/temp-passwords（還沒登入設定的人重新產生暫時密碼，一次最多 20 人）
  * @property {(id: string, patch: {name?: string, title?: string, ext?: string, unitId?: string, role?: Role, active?: boolean, password?: string}) => Promise<User>} users.update PATCH /api/users/:id
  * @property {(id: string) => Promise<{pending: number}>}             users.remove  DELETE /api/users/:id（不能刪自己、要留一位系統管理員；以前的單據保留姓名）
  *
- * @property {Object} permissions                                     權限綁位階：{ 權限: 位階 id }（'' = 只有系統管理員）
+ * @property {Object} permissions                                     權限綁層級：{ 權限: 層級 id }（'' = 只有系統管理員）
  * @property {() => Promise<Object>}                                   permissions.get   GET /api/permissions（需 user.manage / access.manage / unit.manage）
  * @property {(map: Object) => Promise<Object>}                        permissions.save  PUT /api/permissions（需 user.manage）
  *
@@ -384,13 +398,14 @@
  */
 /** 介面方法清單：用於啟動時檢查實作是否完整 */
 export const DATA_SOURCE_CONTRACT = {
-  auth: ['login', 'logout', 'me', 'updateMe', 'forgotPassword', 'myAccess'],
+  auth: ['login', 'logout', 'me', 'updateMe', 'forgotPassword', 'signupOptions', 'requestAccount', 'myAccess'],
+  signups: ['list', 'approve', 'reject'],
   passwordResets: ['list', 'approve', 'reject'],
   workflows: ['list', 'save', 'setViewers', 'setStartBy', 'remove', 'deleted', 'restore', 'purge'],
   workflowTemplates: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
   warehouses: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
   announcements: ['list', 'save', 'remove', 'deleted', 'restore', 'purge'],
-  settings: ['terms', 'saveTerms', 'trash', 'saveTrash', 'stocktake', 'saveStocktake'],
+  settings: ['terms', 'saveTerms', 'trash', 'saveTrash', 'announce', 'saveAnnounce', 'stocktake', 'saveStocktake'],
   support: ['request'],
   org: ['get', 'save'],
   archives: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'board', 'assign', 'place', 'saveLocation', 'removeLocation'],
@@ -401,16 +416,18 @@ export const DATA_SOURCE_CONTRACT = {
   inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
-  records: ['search', 'list', 'get', 'create', 'act', 'withdraw', 'remind', 'resubmit'],
-  notifications: ['list', 'markRead'],
+  records: ['search', 'list', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
+  notifications: ['list', 'markRead', 'quick'],
   realtime: ['subscribe'],
-  users: ['list', 'reorder', 'create', 'importMany', 'reissueTemp', 'update', 'remove', 'deleted', 'restore', 'purge'],
+  users: ['list', 'access', 'reorder', 'create', 'importMany', 'reissueTemp', 'update', 'remove', 'deleted', 'restore', 'purge'],
   permissions: ['get', 'save'],
   grants: ['list', 'forUser', 'create', 'revoke'],
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
   registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'removeRow', 'restoreRow'],
+  // 📎 附件：upload(File) → { id, name, size, type }；src(id) → 下載／顯示用的網址（同步）
+  files: ['upload', 'src'],
   system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],
 };
 

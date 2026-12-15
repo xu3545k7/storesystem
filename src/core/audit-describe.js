@@ -32,7 +32,7 @@ const RULES = [
   ['POST', '/users/:id/restore', 'people', (p, e, N) => `恢復人員「${N(p.id)}」`],
   ['POST', '/users/:id/purge', 'people', (p, e, N) => `永久刪除人員「${N(p.id)}」`],
   ['PUT', '/users/order', 'people', () => '調整人員的排列順序'],
-  ['PUT', '/org', 'people', () => '儲存組織圖（位階、職稱、單位順序）'],
+  ['PUT', '/org', 'people', () => '儲存組織圖（層級、職稱、單位順序）'],
   ['POST', '/units', 'people', (p, e, N) => `新增單位${e.ref ? `「${N(e.ref)}」` : ''}`],
   ['PUT', '/units/:id', 'people', (p, e, N) => `修改單位「${N(p.id)}」（名稱、主管、領用上限…）`],
   ['DELETE', '/units/:id', 'people', (p, e, N) => `刪除單位「${N(p.id)}」`],
@@ -130,7 +130,7 @@ const RULES = [
   ['POST', '/archive-locations', 'settings', () => '新增紙本存放地點'],
   ['PUT', '/archive-locations', 'settings', () => '修改紙本存放地點名稱'],
   ['POST', '/archive-locations/remove', 'settings', () => '刪除紙本存放地點'],
-  ['PUT', '/permissions', 'settings', () => '修改權限（依位階）'],
+  ['PUT', '/permissions', 'settings', () => '修改權限（依層級）'],
   ['PUT', '/settings/terms', 'settings', () => '修改用詞'],
   ['PUT', '/settings/trash', 'settings', () => '設定已刪除資料保留幾天'],
 

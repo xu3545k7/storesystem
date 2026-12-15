@@ -1,5 +1,5 @@
 /**
- * 「誰」的勾選器：所有人 / 各單位（整個單位、單位的職稱、單位的人）/ 依單位與位階（用在倉庫的查看、管理，業務的查看全部單據）
+ * 「誰」的勾選器：所有人 / 各單位（整個單位、單位的職稱、單位的人）/ 依單位與層級（用在倉庫的查看、管理，業務的查看全部單據）
  * 職稱是單位底下的（「保健組主任」），所以跟人一起放在那個單位裡，不另外集中成一區
  * 勾上面的（整個單位、職稱）→ 下面相關的一起打勾並標「符合職稱」；改了下面任何一個就拆開（ui/access-tree.js）
  * 勾選結果是 slot 陣列（domain/assignees.js），App 用 readAccessPicker 讀回
@@ -17,7 +17,7 @@ const row = 'flex items-center gap-3 min-h-[44px] px-2 rounded-lg hover:bg-slate
  * @param {string} name 這組勾選框的名稱（同一個視窗有兩組時區分用）
  * @param {string[]} slots 目前的設定
  * @param {{ users: object[], legend: string, hint?: string, allowEveryone?: boolean, org?: object|null }} opts
- *   org：有的話可以「依單位與位階」指定（例如「秘書室 組長以上」）
+ *   org：有的話可以「依單位與層級」指定（例如「秘書室 組長以上」）
  */
 export function accessPicker(name, slots = [], { users, legend, hint = '', allowEveryone = false, org = null }) {
   const chosen = new Set(slots);
@@ -66,23 +66,23 @@ export function accessPicker(name, slots = [], { users, legend, hint = '', allow
         ${g.people.length ? `<div class="grid sm:grid-cols-2 ${whole || titles ? 'mt-1 border-t border-slate-200 pt-1' : ''}">${g.people.map((u) => treeCheck({
           node: 'p', slot: `user:${u.id}`, label: esc(displayName(u)), title: titleNames.has(u.title) ? u.title : '', by: personBy(u),
         })).join('')}</div>` : ''}`;
-    // 目前沒有人的單位：收起來（點開還是可以先勾職稱）；裡面有勾的就打開
-    if (!g.people.length && !g.titles.some((t) => chosen.has(`pos:${g.id}:${t.title}`))) {
-      return `
-      <details data-ap-group class="group mt-2 rounded-xl border border-slate-200 p-2">
-        <summary class="cursor-pointer min-h-[40px] flex items-center text-sm font-bold text-slate-600">👥 ${esc(g.label)}<span class="ml-1 font-normal">（目前沒有人・${g.titles.length} 個職稱）</span><span class="ml-auto text-sm font-semibold text-blue-800 group-open:hidden" aria-hidden="true">展開 ▾</span><span class="ml-auto text-sm font-semibold text-blue-800 hidden group-open:inline" aria-hidden="true">收起 ▴</span></summary>
+    // 📂 每個單位先收起來，點開才列；裡面有勾的就打開。標題旁顯示「已勾 N」（access-tree.js 勾了會更新）
+    const picked = (unitOn ? 1 : 0) + g.titles.filter((t) => titleOn(t.title) || byUnit).length
+      + g.people.filter((u) => chosen.has(`user:${u.id}`) || personBy(u)).length;
+    const size = g.people.length ? `${g.people.length} 人` : '目前沒有人';
+    return `
+      <details data-ap-group class="group mt-2 rounded-xl border border-slate-200 p-2" ${picked ? 'open' : ''}>
+        <summary class="cursor-pointer list-none [&::-webkit-details-marker]:hidden min-h-[44px] flex items-center gap-2 font-bold text-slate-700">
+          <span class="text-slate-500 group-open:rotate-90 transition-transform" aria-hidden="true">▸</span>
+          <span class="flex-1 min-w-0">👥 ${esc(g.label)}<span class="ml-1 text-sm font-normal text-slate-600">（${size}${g.titles.length ? `・${g.titles.length} 個職稱` : ''}）</span></span>
+          <span data-ap-count class="${picked ? '' : 'hidden'} shrink-0 rounded-full bg-blue-50 border border-blue-300 px-2 text-sm font-semibold text-blue-800">已勾 ${picked}</span>
+        </summary>
         ${inner}
       </details>`;
-    }
-    return `
-      <div data-ap-group class="mt-2 rounded-xl border border-slate-200 p-2">
-        <p class="text-sm font-bold text-slate-700">👥 ${esc(g.label)}</p>
-        ${inner}
-      </div>`;
   };
   // 已經不在名單上的設定（例如帳號已刪除）也列出來，才能取消
   const orphan = slots.filter((s) => s.startsWith('user:') && !active.some((u) => `user:${u.id}` === s));
-  // 「依單位與位階」：整個單位（不限位階）已經放在各單位底下，這裡只列其他的（例如「一堂 組長以上」）
+  // 「依單位與層級」：整個單位（不限層級）已經放在各單位底下，這裡只列其他的（例如「一堂 組長以上」）
   const inUnit = (s) => /^unit:[^:]+$/.test(s) && known.has(s.slice(5)) && groups.some((g) => g.id === s.slice(5) && g.people.length);
   return `
     <fieldset class="rounded-xl border-2 border-slate-300 p-3">
@@ -93,9 +93,14 @@ export function accessPicker(name, slots = [], { users, legend, hint = '', allow
       ${legacyTitles.length ? `<p class="mt-2 text-sm font-bold text-slate-600">職稱（所有單位，舊設定）</p>
         <div class="grid sm:grid-cols-2">${legacyTitles.map((s) => check(s, esc(slotLabel(s, {})))).join('')}</div>` : ''}
       ${orphan.length ? `<p class="mt-2 text-sm font-bold text-red-700">已刪除的帳號</p>${orphan.map((s) => check(s, esc(slotLabel(s, namesOf(users))))).join('')}` : ''}
-      ${org ? `<p class="mt-2 text-sm font-bold text-slate-600">依單位與位階（之後符合的人也適用）</p>
+      ${org ? `<details class="group mt-2 rounded-xl border border-slate-200 p-2" ${slots.some((s) => isOrgSlot(s) && !inUnit(s)) ? 'open' : ''}>
+        <summary class="cursor-pointer list-none [&::-webkit-details-marker]:hidden min-h-[44px] flex items-center gap-2 font-bold text-slate-700">
+          <span class="text-slate-500 group-open:rotate-90 transition-transform" aria-hidden="true">▸</span>
+          <span class="flex-1 min-w-0">🪜 依單位與層級<span class="ml-1 text-sm font-normal text-slate-600">（例如「一堂 主管以上」，之後符合的人也適用）</span></span>
+        </summary>
         <div id="${esc(name)}-org-list" class="grid sm:grid-cols-2">${slots.filter((s) => isOrgSlot(s) && !inUnit(s)).map((s) => check(s, esc(slotLabel(s, orgNames(org))))).join('')}</div>
-        ${orgPickRow(`${name}-op`, org, { onAdd: `App.pickerAddOrg('${esc(name)}')` })}` : ''}
+        ${orgPickRow(`${name}-op`, org, { onAdd: `App.pickerAddOrg('${esc(name)}')`, bare: true })}
+      </details>` : ''}
     </fieldset>`;
 }
 

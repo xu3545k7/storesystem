@@ -5,6 +5,7 @@
  * 端點規格：docs/api.md；資料表：db/schema.sql。
  */
 import { createHttp, toQueryString } from './http.js';
+import { AppError } from '../../shared/errors.js';
 
 /** @returns {import('../contracts.js').DataSource} */
 export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
@@ -21,9 +22,16 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       },
       updateMe: (input) => http.patch('/auth/me', input),
       forgotPassword: (input) => http.post('/auth/forgot-password', input),
+      signupOptions: () => http.get('/auth/signup-options'),
+      requestAccount: (input) => http.post('/auth/signup', input),
       myAccess: () => http.get('/auth/me/access'),
     },
 
+    signups: {
+      list: () => http.get('/signups'),
+      approve: (id, edits = {}) => http.post(`/signups/${enc(id)}/approve`, edits),
+      reject: (id) => http.post(`/signups/${enc(id)}/reject`, {}),
+    },
     passwordResets: {
       list: () => http.get('/password-resets'),
       approve: (id, { userId = '' } = {}) => http.post(`/password-resets/${enc(id)}/approve`, { userId }),
@@ -66,6 +74,8 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
     settings: {
       terms: () => http.get('/settings/terms'),
       saveTerms: (map) => http.put('/settings/terms', map),
+      announce: () => http.get('/settings/announce'),
+      saveAnnounce: (body) => http.put('/settings/announce', body),
       trash: () => http.get('/settings/trash'),
       saveTrash: (body) => http.put('/settings/trash', body),
       setup: () => http.get('/settings/setup'),
@@ -74,6 +84,11 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       saveStocktake: (body) => http.put('/settings/stocktake', body),
     },
 
+    drafts: {
+      list: () => http.get('/drafts'),
+      save: (workflowId, input) => http.put(`/drafts/${enc(workflowId)}`, input),
+      remove: (workflowId) => http.del(`/drafts/${enc(workflowId)}`),
+    },
     announcements: {
       list: ({ all = false } = {}) => http.get(`/announcements${all ? '?all=1' : ''}`),
       save: (a) => (a.id ? http.put(`/announcements/${enc(a.id)}`, a) : http.post('/announcements', a)),
@@ -110,10 +125,16 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       search: (query = {}) => http.get(`/records/search${toQueryString(query)}`),
       list: (query = {}) => http.get(`/records${toQueryString(query)}`),
       get: (id) => http.get(`/records/${enc(id)}`),
-      create: (workflowId, data, { quotaReason = '', warehouseId = '' } = {}) => http.post('/records', { workflowId, data, quotaReason, warehouseId }),
-      act: (id, { taskId, decision, note = '' }) => http.post(`/records/${enc(id)}/actions`, { taskId, decision, note }),
+      create: (workflowId, data, { quotaReason = '', warehouseId = '', onBehalfOf = '' } = {}) => http.post('/records', { workflowId, data, quotaReason, warehouseId, onBehalfOf }),
+      onBehalfOptions: (workflowId) => http.get(`/records/on-behalf?workflowId=${enc(workflowId)}`),
+      act: (id, { taskId, decision, note = '', data = null, deadlines = null, to = '' }) => http.post(`/records/${enc(id)}/actions`, { taskId, decision, note, ...(data ? { data } : {}), ...(deadlines ? { deadlines } : {}), ...(to ? { to } : {}) }),
       withdraw: (id, { note = '' } = {}) => http.post(`/records/${enc(id)}/withdraw`, { note }),
+      void: (id, { note = '' } = {}) => http.post(`/records/${enc(id)}/void`, { note }),
+      undo: (id) => http.post(`/records/${enc(id)}/undo`, {}),
       remind: (id, { taskId, note = '' } = {}) => http.post(`/records/${enc(id)}/remind`, { taskId, note }),
+      signerOptions: (id, taskId) => http.get(`/records/${enc(id)}/signers?taskId=${enc(taskId)}`),
+      addSigner: (id, action) => http.post(`/records/${enc(id)}/signers`, action),
+      removeSigner: (id, action) => http.post(`/records/${enc(id)}/signers/remove`, action),
       resubmit: (id, data, { quotaReason = '', warehouseId = '' } = {}) => http.post(`/records/${enc(id)}/resubmit`, { data, quotaReason, warehouseId }),
     },
 
@@ -128,7 +149,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       list: (q = {}) => http.get(`/audit?from=${enc(q.from || '')}&to=${enc(q.to || '')}`),
     },
     quota: {
-      check: (workflowId, data, { warehouseId = '' } = {}) => http.post('/quota/check', { workflowId, data, warehouseId }),
+      check: (workflowId, data, { warehouseId = '', onBehalfOf = '' } = {}) => http.post('/quota/check', { workflowId, data, warehouseId, onBehalfOf }),
       items: (workflowId) => http.get(`/quota/items?workflowId=${enc(workflowId)}`),
     },
 
@@ -199,6 +220,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
     notifications: {
       list: () => http.get('/notifications'),
       markRead: (ids = null) => http.post('/notifications/read', { ids }),
+      quick: (body) => http.post('/notifications/quick', body),
     },
 
     /**
@@ -218,6 +240,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
 
     users: {
       list: () => http.get('/users'),
+      access: (id) => http.get(`/users/${enc(id)}/access`),
       reorder: (ids) => http.put('/users/order', { ids }),
       create: (input) => http.post('/users', input),
       reissueTemp: (input) => http.post('/users/temp-passwords', input),
@@ -257,6 +280,27 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       autoBackups: () => http.get('/admin/backups'),
       restoreAutoBackup: (name) => http.post('/admin/backups/restore', { name }),
       purgeNotifications: (opts = {}) => http.post('/admin/notifications/purge', opts),
+    },
+
+    /** 📎 附件：檔案直接送（不是 JSON），回傳 { id, name, size, type } */
+    files: {
+      async upload(file) {
+        let res;
+        try {
+          res = await fetch(`${baseUrl}/files`, {
+            method: 'POST', credentials: 'include',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream', 'X-File-Name': enc(file.name || '附件'), 'X-File-Type': file.type || 'application/octet-stream' },
+            body: file,
+          });
+        } catch { throw new AppError('無法連線到伺服器，請檢查網路後再試', 0, 'NETWORK_ERROR'); }
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) { const e = payload?.error || {}; throw new AppError(e.message || `上傳失敗（${res.status}）`, res.status, e.code || 'HTTP_ERROR'); }
+        return payload;
+      },
+      /** 下載／顯示用的網址（看不到的人會拿到 403） */
+      src: (id) => `${baseUrl}/files/${enc(id)}`,
+      /** 圖片縮圖可以直接用網址 */
+      thumbs: true,
     },
 
     registers: {

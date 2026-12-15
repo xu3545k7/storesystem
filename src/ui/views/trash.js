@@ -6,6 +6,7 @@
  * 刪除後跳出的訊息也有「↩ 復原」可以馬上反悔（見 App.deleteThing / App.restoreThing / App.purgeThing）
  */
 import { esc } from '../../shared/html.js';
+import { advancedOptions } from './page-help.js';
 import { fmtTime } from '../../shared/time.js';
 import { purgeLeftText, trashDaysLabel, TRASH_DAY_OPTIONS, TRASH_DEFAULT_DAYS } from '../../domain/trash.js';
 
@@ -71,7 +72,8 @@ export function trashView({ days, canSet, sections = [], now = Date.now() }) {
   return `
     <section class="space-y-4">
       <h2 class="text-2xl font-extrabold">🗑 已刪除的資料</h2>
-      <div class="rounded-2xl border-2 border-slate-300 bg-white p-4 space-y-2">
+      <p class="text-slate-700">刪除的東西先放這裡，保留期間可以恢復原狀；以前的單據、進出紀錄上的名字照樣顯示。</p>
+      ${advancedOptions('trash', [`保留 ${trashDaysLabel(days)}`], `<div class="space-y-2">
         <label for="trash-days" class="block font-bold">刪除後保留幾天</label>
         <div class="flex flex-wrap items-center gap-2">
           <select id="trash-days" ${canSet ? '' : 'disabled'} onchange="App.saveTrashDays(this.value)"
@@ -80,9 +82,8 @@ export function trashView({ days, canSet, sections = [], now = Date.now() }) {
           </select>
           <span class="text-slate-700">${days ? `之後自動永久刪除（不能再恢復）` : '只能手動按「永久刪除」'}</span>
         </div>
-        <p class="text-sm text-slate-600">刪除的倉庫、品項、申請業務、人員…先放在「已刪除」，保留期間可以恢復原狀；過了就自動永久刪除。以前的單據、進出紀錄上的名字照樣顯示。刪除時會提醒什麼時候永久刪除。</p>
         ${canSet ? '' : '<p class="text-sm text-slate-600">要改天數需要「設定保留天數」權限（在「🔑 功能權限」依層級設定）。</p>'}
-      </div>
+            </div>`, { cls: '' })}
       ${total ? sections.map((s) => deletedSection({ ...s, open: true, now })).join('')
         : '<p class="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-6 text-center text-slate-600">目前沒有已刪除的資料。</p>'}
     </section>`;

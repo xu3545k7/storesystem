@@ -1,6 +1,8 @@
 /**
  * 📒 登記表：自己設計欄位的紀錄表（例如「訪客登記」「鑰匙借用」「冰箱溫度」）
- *   登記表：{ id, name, icon, desc, fields: [{ key, label, type, required, options?, hint? }], add_by, view_by, managers, active }
+ *   登記表：{ id, name, icon, desc, fields: [{ key, label, type, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, active }
+ *     🧮 計算欄位（type: 'calc'）：每一列自己算，例如「數量 × 單價」（規則見 domain/calc.js；值一律由系統算，不能手填）
+ *     📊 統計：數字、計算欄位預設在表格最下面算總和（agg: 'sum'｜'avg'｜'none'）；另外一律算筆數；有搜尋／篩選時只算符合的列（見 regTotals）
  *     add_by：誰可以登記（預設所有人）；view_by：誰看得到全部的列（自己登記的一定看得到）；managers：誰可以改欄位、改／刪任何一列
  *     sort：預設排序 { key: 欄位 key | '@createdAt' | '@by', dir: 'asc'|'desc' }（大家打開時、存成的 Excel 都照這個排；見 sortRows）
  *     places：紙本放哪（跟 🗄️ 歸檔目標一樣；空的＝💾 只做電子）；💽 存成檔案打開時，電子檔在 登記表/<名稱>.xlsx（registerFilePath）
@@ -10,6 +12,8 @@
 import { fieldText } from './item-lines.js';
 import { safeFileName } from './archives.js';
 
+import { cleanFiles, filesText, FILE_LIMITS } from './attachments.js';
+import { applyCalcs, calcText, cleanCalc, aggregate, aggOf, AGG_KINDS, numText } from './calc.js';
 export const REG_FIELD_TYPES = {
   text: { label: '一行文字', icon: '🔤' },
   textarea: { label: '多行文字', icon: '📝' },
@@ -21,7 +25,11 @@ export const REG_FIELD_TYPES = {
   phone: { label: '電話', icon: '📞' },
   select: { label: '下拉選單', icon: '🔽' },
   check: { label: '是／否', icon: '☑️' },
+  file: { label: '附件', icon: '📎' },
+  calc: { label: '自動計算', icon: '🧮' },
 };
+/** 可以統計（總和／平均）的欄位 */
+export const isNumeric = (f) => f?.type === 'number' || f?.type === 'calc';
 export const REG_LIMITS = { places: 5, place: 40, name: 20, fields: 30, label: 20, options: 50, option: 30, hint: 60, text: 200, textarea: 2000 };
 export const REG_ICONS = ['📒', '🔑', '🚪', '🌡️', '🧯', '🚗', '📞', '🧾', '🩺', '🧹', '📦', '🗒️'];
 
@@ -78,7 +86,8 @@ export function validateRegister(input = {}, { others = [], cleanSlots = (s) => 
   if (raw.length > REG_LIMITS.fields) errors.push(`欄位最多 ${REG_LIMITS.fields} 個`);
   const keys = new Set();
   const labels = new Set();
-  const fields = raw.slice(0, REG_LIMITS.fields).map((f, i) => {
+  const fields = [];
+  raw.slice(0, REG_LIMITS.fields).forEach((f, i) => {
     const where = `第 ${i + 1} 個欄位`;
     let key = str(f?.key).replace(/[^\w]/g, '').slice(0, 20);
     if (!key || keys.has(key)) key = nextFieldKey([...keys].map((k) => ({ key: k })));
@@ -89,15 +98,21 @@ export function validateRegister(input = {}, { others = [], cleanSlots = (s) => 
     else if (labels.has(label)) errors.push(`欄位名稱「${label}」重複了`);
     labels.add(label);
     const type = REG_FIELD_TYPES[f?.type] ? f.type : 'text';
-    const out = { key, label, type, required: !!f?.required };
+    const out = { key, label, type, required: type === 'calc' ? false : !!f?.required };
     const hint = str(f?.hint).slice(0, REG_LIMITS.hint);
     if (hint) out.hint = hint;
+    if (type === 'calc') {
+      const c = cleanCalc(f, fields);
+      if (c.error) errors.push(`${where}「${label || '計算'}」：${c.error}`);
+      Object.assign(out, c.out);
+    }
+    if (isNumeric(out) && aggOf(f) !== 'sum') out.agg = aggOf(f);
     if (type === 'select') {
       const opts = [...new Set((Array.isArray(f.options) ? f.options : String(f.options ?? '').split(/[,，、\n]/)).map((o) => str(o).slice(0, REG_LIMITS.option)).filter(Boolean))];
       if (!opts.length) errors.push(`${where}「${label}」：下拉選單至少要有一個選項`);
       out.options = opts.slice(0, REG_LIMITS.options);
     }
-    return out;
+    fields.push(out);
   });
   const value = {
     name, icon, desc: str(input.desc).slice(0, 60), fields,
@@ -127,9 +142,18 @@ export function validateRow(reg, input = {}, { partial = false } = {}) {
   const value = {};
   (reg.fields || []).forEach((f) => {
     let v = input[f.key];
+    if (f.type === 'calc') return; // 🧮 系統算（下面）
     if (f.type === 'check') {
       value[f.key] = yes(v);
       if (f.required && !value[f.key] && !partial) errors[f.key] = '請勾選';
+      return;
+    }
+    if (f.type === 'file') {
+      // 📎 附件：[{ id, name, size, type }]（後端另外檢查是不是自己上傳的）
+      const files = cleanFiles(v);
+      if (files.length) value[f.key] = files.slice(0, FILE_LIMITS.perField);
+      else if (f.required) { missing.push(f.label); if (!partial) errors[f.key] = '請附上檔案'; }
+      if (files.length > FILE_LIMITS.perField && !partial) errors[f.key] = `最多 ${FILE_LIMITS.perField} 個檔案`;
       return;
     }
     v = str(v);
@@ -148,18 +172,32 @@ export function validateRow(reg, input = {}, { partial = false } = {}) {
     if (f.type === 'select' && !(f.options || []).includes(v) && !partial) { errors[f.key] = '請從選項裡選'; return; }
     value[f.key] = v.slice(0, f.type === 'textarea' ? REG_LIMITS.textarea : REG_LIMITS.text);
   });
+  withCalcs(reg, value);
   return { ok: !Object.keys(errors).length, value, errors, missing };
 }
 
+/** 🧮 算出這一列的計算欄位（直接改 data；算不出來＝不存）；欄位、公式改了之後舊的列也照新的算 */
+export function withCalcs(reg, data = {}) {
+  const fields = reg?.fields || [];
+  if (!fields.some((f) => f.type === 'calc')) return data;
+  applyCalcs(fields, data);
+  fields.forEach((f) => { if (f.type === 'calc' && data[f.key] === '') delete data[f.key]; });
+  return data;
+}
+/** 一批列：計算欄位都照現在的公式重算（不改原本的） */
+export const rowsWithCalcs = (reg, rows = []) => ((reg?.fields || []).some((f) => f.type === 'calc') ? rows.map((r) => ({ ...r, data: withCalcs(reg, { ...(r.data || {}) }) })) : rows);
+
 /** 一格的顯示文字 */
 export function cellText(f, v) {
+  if (f.type === 'calc') return calcText(f, v);
   if (f.type === 'check') return v === undefined || v === '' ? '' : yes(v) ? '是' : '否';
+  if (f.type === 'file') return filesText(v);
   if (v === undefined || v === null) return '';
   return String(v);
 }
 
 /** 一列有沒有缺必填（流程帶進來、還沒補的） */
-export const rowMissing = (reg, row) => (reg.fields || []).filter((f) => f.required && f.type !== 'check' && str(row.data?.[f.key]) === '').map((f) => f.label);
+export const rowMissing = (reg, row) => (reg.fields || []).filter((f) => f.required && f.type !== 'check' && (f.type === 'file' ? !cleanFiles(row.data?.[f.key]).length : str(row.data?.[f.key]) === '')).map((f) => f.label);
 
 /** 搜尋：任何一格、登記人、來源單號 */
 export function rowMatches(reg, row, q) {
@@ -175,7 +213,7 @@ export function rowMatches(reg, row, q) {
  *   下拉選單：等於這個選項；是／否：是或否。另外可以依登記人找（@by）
  * filters：{ 欄位 key: 字串 | { from, to } | { min, max } }
  * ====================================================================== */
-export const FILTER_KIND = { text: 'text', textarea: 'text', person: 'text', unit: 'text', phone: 'text', number: 'range', date: 'range', time: 'range', select: 'pick', check: 'yesno' };
+export const FILTER_KIND = { text: 'text', textarea: 'text', person: 'text', unit: 'text', phone: 'text', number: 'range', date: 'range', time: 'range', select: 'pick', check: 'yesno', file: 'text', calc: 'range' };
 
 /** 這個篩選有沒有填東西 */
 export const filterOn = (v) => (v && typeof v === 'object' ? Object.values(v).some((x) => str(x) !== '') : str(v) !== '');
@@ -194,7 +232,7 @@ export function rowFilterMatch(reg, row, filters = {}) {
       case 'pick': return str(v) === str(want);
       case 'range': {
         if (str(v) === '') return false;
-        if (f.type === 'number') {
+        if (isNumeric(f)) {
           const n = Number(v);
           const lo = str(want.min) === '' ? -Infinity : Number(want.min);
           const hi = str(want.max) === '' ? Infinity : Number(want.max);
@@ -271,9 +309,10 @@ export function importPlan(reg, sheetRows = [], { map = null, existing = [] } = 
   const usedCols = new Set(Object.values(use).filter((c) => c >= 0));
   const unused = headers.filter((h, i) => h && !usedCols.has(i) && !IMPORT_EXTRA_HEADERS.includes(h));
   const seen = new Set(existing.map((r) => rowSignature(reg, r.data)));
-  const cols = (reg.fields || []).filter((f) => use[f.key] >= 0);
+  const cols = (reg.fields || []).filter((f) => f.type !== 'calc' && use[f.key] >= 0);
   const body = sheetRows.slice(head.index + 1)
     .map((cells, i) => ({ line: head.index + 2 + i, cells: cells || [] }))
+    .filter(({ cells }) => !cells.some((c) => TOTAL_ROW_RE.test(str(c)))) // 匯出時加的「合計」那一列
     .filter(({ cells }) => cols.some((f) => str(cells[use[f.key]]) !== ''));
   const rows = body.slice(0, IMPORT_MAX).map(({ line, cells }) => {
     const input = {};
@@ -293,10 +332,10 @@ export function importPlan(reg, sheetRows = [], { map = null, existing = [] } = 
 /** ⬇ 空白範本：第 1 列標題（怎麼填）、第 2 列欄名，從第 3 列開始填 */
 export function registerTemplate(reg) {
   const how = (f) => ({ date: '2026/12/01', time: '09:30', check: '是／空白', select: (f.options || []).slice(0, 3).join('／') }[f.type] || '');
-  const tips = (reg.fields || []).filter((f) => how(f)).map((f) => `${f.label}：${how(f)}`).join('；');
+  const tips = (reg.fields || []).filter((f) => f.type !== 'calc' && how(f)).map((f) => `${f.label}：${how(f)}`).join('；');
   return {
     title: `${reg.icon || '📒'} ${reg.name}（從第 3 列開始填${tips ? `；${tips}` : ''}）`,
-    headers: (reg.fields || []).map((f) => f.label),
+    headers: (reg.fields || []).filter((f) => f.type !== 'calc').map((f) => f.label),
     rows: [],
   };
 }
@@ -315,7 +354,7 @@ export function cleanSort(sort, fields = []) {
 }
 
 /** 這個排序鍵是什麼類型（決定怎麼比、方向怎麼說） */
-export const sortType = (reg, key) => SORT_EXTRA[key]?.type || (reg.fields || []).find((f) => f.key === key)?.type || 'text';
+export const sortType = (reg, key) => { const t = SORT_EXTRA[key]?.type || (reg.fields || []).find((f) => f.key === key)?.type || 'text'; return t === 'calc' ? 'number' : t; };
 export const sortLabel = (reg, key) => SORT_EXTRA[key]?.label || (reg.fields || []).find((f) => f.key === key)?.label || '';
 
 /** 方向的說法：日期「舊→新」、數字「小→大」、是／否「是在前」… */
@@ -334,7 +373,7 @@ function sortValue(reg, row, key) {
   const v = row.data?.[key];
   if (!f) return '';
   if (f.type === 'check') return v === undefined || v === '' ? '' : yes(v) ? 1 : 0;
-  if (f.type === 'number') { const n = Number(v); return str(v) === '' || !Number.isFinite(n) ? '' : n; }
+  if (isNumeric(f)) { const n = Number(v); return str(v) === '' || !Number.isFinite(n) ? '' : n; }
   if (f.type === 'select') { const i = (f.options || []).indexOf(str(v)); return str(v) === '' ? '' : i >= 0 ? i : 1000; } // 照選項的順序（不在選項裡的排在後面）
   return str(v);
 }
@@ -370,6 +409,8 @@ export const RECORD_SOURCES = {
   '@note': '最後的處理備註',
   '@handler': '最後處理的人',
 };
+/** 📎 附件欄位專用：單據上所有附件（申請時附的＋途中附的）全部帶過去 */
+export const ALL_FILES = '@files';
 const day = (iso) => (iso ? String(iso).slice(0, 10) : '');
 const hm = (iso) => {
   if (!iso) return '';
@@ -378,10 +419,14 @@ const hm = (iso) => {
 };
 
 /** 可以帶入的來源：單據資訊＋流程的欄位 */
-export function sourceOptions(wfFields = []) {
+export function sourceOptions(wfFields = [], type = '') {
+  const files = wfFields.filter((f) => f.type === 'file');
+  if (type === 'file') { // 附件欄位只能放單據的附件
+    return files.length ? [{ v: ALL_FILES, label: '📎 全部附件' }, ...files.map((f) => ({ v: f.key, label: `📎 ${f.label || f.key}` }))] : [];
+  }
   return [
     ...Object.entries(RECORD_SOURCES).map(([v, label]) => ({ v, label: `🧾 ${label}` })),
-    ...wfFields.map((f) => ({ v: f.key, label: `✏️ ${f.label || f.key}` })),
+    ...wfFields.filter((f) => f.type !== 'file').map((f) => ({ v: f.key, label: `✏️ ${f.label || f.key}` })),
   ];
 }
 
@@ -393,9 +438,12 @@ export function autoMap(reg, wfFields = []) {
   const map = {};
   const norm = (s) => str(s).replace(/[\s（）()：:]/g, '');
   const alias = { 單號: '@id', 申請單號: '@id', 申請人: '@applicant', 登記人: '@applicant', 姓名: '@applicant', 單位: '@unit', 申請單位: '@unit', 業務: '@workflow', 申請業務: '@workflow', 歸檔編號: '@archiveNo', 結果: '@status', 申請日期: '@createdAt', 處理結果: '@note', 處理說明: '@note', 處理備註: '@note', 處理人: '@handler', 承辦人: '@handler', 日期: '@archivedAt', 歸檔日期: '@archivedAt', 時間: '@archivedAt' };
-  (reg?.fields || []).forEach((f) => {
-    const w = wfFields.find((x) => norm(x.label) === norm(f.label));
+  const hasFiles = wfFields.some((x) => x.type === 'file');
+  (reg?.fields || []).filter((f) => f.type !== 'calc').forEach((f) => {
+    const isFile = f.type === 'file';
+    const w = wfFields.find((x) => (x.type === 'file') === isFile && norm(x.label) === norm(f.label));
     if (w) map[f.key] = w.key;
+    else if (isFile) { if (hasFiles) map[f.key] = ALL_FILES; } // 附件欄位：名稱對不上就整張單的附件都帶過去
     else if (alias[norm(f.label)]) map[f.key] = alias[norm(f.label)];
   });
   return map;
@@ -437,8 +485,15 @@ export function recordToRow(reg, rec, map = {}) {
   const auto = autoMap(reg, rec.snapshot?.fields || []);
   const data = {};
   (reg.fields || []).forEach((f) => {
+    if (f.type === 'calc') return; // 🧮 登記時系統算
     const src = map[f.key] !== undefined ? map[f.key] : auto[f.key];
     if (!src) return;
+    if (f.type === 'file') { // 📎 附件：單據上的附件直接帶過來（同一個檔案，不另存一份）
+      const keys = src === ALL_FILES ? (rec.snapshot?.fields || []).filter((x) => x.type === 'file').map((x) => x.key) : [src];
+      const files = cleanFiles(keys.flatMap((k) => rec.data?.[k] || []));
+      if (files.length) data[f.key] = files;
+      return;
+    }
     let v = sourceValue(src, rec, f);
     if (f.type === 'check') v = v && v !== '否' && v !== '0' ? true : '';
     if (f.type === 'number') { const n = Number(String(v).replace(/[^\d.-]/g, '')); v = String(v).trim() && Number.isFinite(n) ? n : v; }
@@ -448,15 +503,42 @@ export function recordToRow(reg, rec, map = {}) {
   return data;
 }
 
-/** 匯出／預覽用的表：欄位＋登記人、登記時間、來源單號 */
+/* ======================================================================
+ * 📊 統計：筆數（一定有）＋數字、計算欄位的總和／平均；傳進來的是「現在看到的列」（有搜尋、篩選就只算符合的）
+ * ====================================================================== */
+/** @returns {{ count: number, cols: { key, label, agg, value, text }[] }} */
+export function regTotals(reg, rows = []) {
+  const cols = (reg?.fields || []).filter((f) => isNumeric(f) && aggOf(f) !== 'none').map((f) => {
+    const a = aggregate(f, rows.map((r) => r.data?.[f.key]));
+    return { key: f.key, label: f.label, agg: a.agg, value: a.value, text: a.value === null ? '' : numText(a.value, f.suffix) };
+  });
+  return { count: rows.length, cols };
+}
+export { AGG_KINDS, aggOf };
+/** 匯出的「合計」列第一格：「合計（共 12 筆）」；匯入時認得這一列、略過 */
+export const totalLabel = (n) => `合計（共 ${n} 筆）`;
+const TOTAL_ROW_RE = /^合計（共 \d+ 筆）$/;
+
+/** 匯出／預覽用的表：欄位＋登記人、登記時間、來源單號；最後一列是合計（筆數、總和／平均） */
 export function registerSheet(reg, rows) {
   const fmt = (iso) => (iso ? new Date(iso).toLocaleString('zh-TW', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
   const fields = reg.fields || [];
+  const list = rowsWithCalcs(reg, rows);
+  const t = regTotals(reg, list);
+  const first = fields.findIndex((f) => !isNumeric(f));
+  const labelAt = first >= 0 ? first : fields.length; // 「合計（共 N 筆）」放在第一個不是數字的欄（都是數字就放「登記人」那一欄）
+  const footer = [...fields.map((f, i) => {
+    if (i === labelAt) return totalLabel(t.count);
+    const c = t.cols.find((x) => x.key === f.key);
+    if (!c || c.value === null) return '';
+    return c.agg === 'avg' ? `平均 ${c.text}` : c.value;
+  }), labelAt === fields.length ? totalLabel(t.count) : '', '', ''];
   return {
     title: `${reg.icon || '📒'} ${reg.name}`,
     sub: `存放：${regPlaceText(reg)}`,
     headers: [...fields.map((f) => f.label), '登記人', '登記時間', '來源單號'],
-    rows: rows.map((r) => [...fields.map((f) => (f.type === 'number' && typeof r.data?.[f.key] === 'number' ? r.data[f.key] : cellText(f, r.data?.[f.key]))), r.createdByName || '', fmt(r.createdAt), r.source?.recordId || '']),
-    numeric: fields.map((f, i) => (f.type === 'number' ? i : -1)).filter((i) => i >= 0),
+    rows: list.map((r) => [...fields.map((f) => (isNumeric(f) && typeof r.data?.[f.key] === 'number' ? r.data[f.key] : cellText(f, r.data?.[f.key]))), r.createdByName || '', fmt(r.createdAt), r.source?.recordId || '']),
+    numeric: fields.map((f, i) => (isNumeric(f) ? i : -1)).filter((i) => i >= 0),
+    footer,
   };
 }

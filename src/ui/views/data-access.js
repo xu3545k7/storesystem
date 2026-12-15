@@ -5,10 +5,11 @@
  *   - 👤 依人員：每個人實際看得到什麼 —— 一張表：一列一個人、一欄一個倉庫／業務（東西再多也看得懂）
  *     上方切換「📦 依資料」／「👤 依人員」，會記住；依人員也可以直接改：點格子或人名 → 這個人看得到什麼；🏢 單位那一列 → 整個單位（格子直接改，單位名稱旁的 ＋ 一次改）
  */
+import { pageHelp } from './page-help.js';
 import { esc } from '../../shared/html.js';
 import { displayName, titleLabel } from '../../domain/constants.js';
 import { EVERYONE, namesOf, parseSlot, slotLabel, slotMatches } from '../../domain/assignees.js';
-import { PERMISSION_DEFS, permissionsFor } from '../../domain/permissions.js';
+import { PERMISSION_DEFS, permissionsFor, permPeople } from '../../domain/permissions.js';
 import { createAccess } from '../../core/access.js';
 import { slotChips, accessPicker, START_BY_HINT } from './access-picker.js';
 import { orgNames } from '../../domain/org.js';
@@ -32,27 +33,30 @@ const modeSwitch = (mode) => {
 };
 
 export function dataAccessView({ warehouses = [], workflows = [], users = [], rankPermissions = {}, caps = {}, org = null, grants = [], units = [], mode = 'data', f = {} }) {
-  const head = (text) => `
+  const head = (text, more = '') => `
     <div class="flex flex-wrap items-center gap-2 mb-1">
       <h2 class="flex-1 text-xl font-extrabold">🔐 資料權限</h2>
       ${modeSwitch(mode)}
     </div>
-    <p class="text-slate-700 mb-4">${text}</p>`;
+    <div class="mb-1">${pageHelp(`data-access-${mode}`, text, more)}</div>`;
   if (mode === 'people') {
-    return `${head('每個人<b>可以申請哪些業務、看得到哪些倉庫和業務的全部單據</b>。點倉庫、業務的名稱可以直接設定。自己申請、審核、處理過的單本來就看得到，這裡不列。')}
+    return `${head('每個人<b>可以申請哪些業務、看得到哪些倉庫和業務的全部單據</b>。', '<p>點倉庫、業務的名稱可以直接設定。</p><p>自己申請、審核、處理過的單本來就看得到，這裡不列。</p>')}
       ${dataAccessPeopleFilters({ users, units, f })}
       <div id="da-people">${dataAccessPeopleBody({ warehouses, workflows, users, rankPermissions, org, grants, units, f })}</div>`;
   }
   const names = { ...namesOf(users), ...orgNames(org) };
-  // 誰看得到：位階給的＋臨時開啟還沒到期的
-  // 位階權限裡「全部」那幾項：從哪個位階以上開始有
-  const globalRoles = GLOBAL_PERMS.filter((p) => rankPermissions[p])
-    .map((p) => ({ label: `${org?.rankName(rankPermissions[p]) || '?'}以上`, perms: [p] }));
+  // 誰看得到：層級給的＋臨時開啟還沒到期的
+  // 層級權限裡「全部」那幾項：從哪一層以上開始有
+  // 👤 指定人員的權限：列出指定了誰
+  const globalRoles = GLOBAL_PERMS.filter((p) => rankPermissions[p] || permPeople(rankPermissions, p).length)
+    .map((p) => ({ label: permPeople(rankPermissions, p).length ? `👤 ${permPeople(rankPermissions, p).map((x) => slotLabel(x, names)).join('、')}` : `${org?.rankName(rankPermissions[p]) || '?'}以上`, perms: [p] }));
+  const viewExtra = permPeople(rankPermissions, 'inventory.view').length ? permPeople(rankPermissions, 'inventory.view').map((x) => slotLabel(x, names)).join('、')
+    : rankPermissions['inventory.view'] ? `${org?.rankName(rankPermissions['inventory.view']) || ''}以上` : '';
   const permLabel = (k) => ({ 'record.view_all': '全部業務的單據', 'inventory.view': '查看庫存（所有倉庫）', 'inventory.manage': '管理庫存（所有倉庫）' }[k]
     || PERMISSION_DEFS.find((p) => p.key === k)?.label || k);
 
   return `
-    ${head('設定<b>誰可以申請、哪些資料哪些人看得到</b>。申請人、審核人、處理人、被通知的人，本來就看得到自己相關的單，不用在這裡設定。要看「某個人看得到什麼」，切到右上角「👤 依人員」。')}
+    ${head('設定<b>誰可以申請、哪些資料哪些人看得到</b>。', '<p>申請人、審核人、處理人、被通知的人，本來就看得到自己相關的單，不用在這裡設定。</p><p>要看「某個人看得到什麼」，切到右上角「👤 依人員」。</p>')}
 
     <section class="${BOX} mb-4" aria-labelledby="h-da-wh">
       <h3 id="h-da-wh" class="font-extrabold text-lg mb-2">📦 倉庫</h3>
@@ -63,7 +67,7 @@ export function dataAccessView({ warehouses = [], workflows = [], users = [], ra
             <div class="flex-1 min-w-[220px]">
               <p class="font-extrabold">${esc(w.name)}${w.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm">已停用</span>'}</p>
               <p class="mt-1"><span class="font-semibold">可以管理：</span>${slotChips(w.managers, names, '（只有系統管理員）')}</p>
-              <p class="mt-1"><span class="font-semibold">可以查看：</span>${slotChips(w.viewers, names, rankPermissions['inventory.view'] ? '（另外指定的：沒有）' : '（只有管理的人）')}${rankPermissions['inventory.view'] ? ` <span class="text-sm text-slate-600">＋ ${esc(org?.rankName(rankPermissions['inventory.view']) || '')}以上（🔑 查看庫存）</span>` : ''}</p>
+              <p class="mt-1"><span class="font-semibold">可以查看：</span>${slotChips(w.viewers, names, viewExtra ? '（另外指定的：沒有）' : '（只有管理的人）')}${viewExtra ? ` <span class="text-sm text-slate-600">＋ ${esc(viewExtra)}（🔑 查看庫存）</span>` : ''}</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="App.openWarehouseAccess('${esc(w.id)}')" class="${BTN}">設定</button>
@@ -95,7 +99,7 @@ export function dataAccessView({ warehouses = [], workflows = [], users = [], ra
 
     <section class="${BOX} mb-4" aria-labelledby="h-da-role">
       <h3 id="h-da-role" class="font-extrabold text-lg mb-1">🌐 看得到「全部」的權限</h3>
-      <div class="mb-2 flex flex-wrap items-center gap-2"><p class="flex-1 min-w-[200px] text-slate-700">系統管理員，以及下面這些位階以上的人，不管上面怎麼設定都看得到全部。要調整請到「🔑 功能權限」。</p>${caps.editUsers ? jumpLink('前往權限', "App.go('permissions')") : ''}</div>
+      <div class="mb-2 flex flex-wrap items-center gap-2"><p class="flex-1 min-w-[200px] text-slate-700">系統管理員，以及下面這些層級以上的人，不管上面怎麼設定都看得到全部。要調整請到「🔑 功能權限」。</p>${caps.editUsers ? jumpLink('前往權限', "App.go('permissions')") : ''}</div>
       <ul class="space-y-1">
         <li><b>系統管理員</b>：全部</li>
         ${globalRoles.map((r) => `<li><b>${esc(r.label)}</b>：${r.perms.map((p) => esc(permLabel(p))).join('、')}</li>`).join('')}
@@ -396,14 +400,15 @@ export function dataAccessPersonModal({ user, warehouses = [], workflows = [], u
   return `
     <form id="inv-form" class="p-5 space-y-4" novalidate>
       ${modalHead(`🔐 ${esc(user.name || displayName(user))} 可以申請、看得到什麼`)}
-      <p class="text-slate-700 -mt-2">${esc([titleLabel(user), unit].filter(Boolean).join('・'))}</p>
+      <p class="text-slate-700 -mt-2">${esc([titleLabel(user), unit].filter(Boolean).join('・'))}
+        <button type="button" onclick="App.openPerson('${esc(user.id)}')" class="ml-1 min-h-[36px] font-semibold text-blue-800 underline">👤 他的完整資料 ↗</button></p>
       <p class="text-slate-700">只改<b>這個人</b>。自己申請、審核、處理過的單本來就看得到，不用設定。
         ${global.length ? `<span class="block mt-1 rounded-lg bg-amber-50 border-2 border-amber-300 px-2 py-1 text-amber-950">🌐 他有 🔑「${esc(global.join('、'))}」，那幾格不能在這裡調低（要到 🔑 功能權限）。
           <button type="button" onclick="UI.closeModal(); App.daToPerm('${esc(user.id)}')" class="font-bold text-blue-800 underline">🔑 看他的功能權限 ↗</button></span>` : ''}</p>
       ${wfs.length ? `<section class="space-y-2"><h3 class="font-extrabold text-slate-700">📝 可以申請</h3>${apRows}</section>` : ''}
       ${whs.length ? `<section class="space-y-2"><h3 class="font-extrabold text-slate-700">📦 倉庫</h3>${whRows}</section>` : ''}
       ${wfs.length ? `<section class="space-y-2"><h3 class="font-extrabold text-slate-700">📋 業務的單據</h3>${wfRows}</section>` : ''}
-      <p class="text-sm text-slate-600">標「跟著…」、「開放所有人」的，只拿掉他時，那一組會拆開（「所有人」會改成其他每個單位＋同單位的其他人；儲存前會再問一次）。標「跟著…」的是跟著整個單位、職稱一起看得到的；只拿掉他時，那一組會改成逐一列出其他人（儲存前會再問一次）。</p>
+      <p class="text-sm text-slate-600">標「跟著…」「開放所有人」的是跟著整個單位、職稱或所有人一起有的；只拿掉他時，那一組會拆開逐一列出其他人（儲存前會再問一次）。</p>
       ${modalFoot}
     </form>`;
 }

@@ -15,6 +15,8 @@ export function defaultField(type = 'textarea') {
   if (['text', 'person', 'unit', 'phone'].includes(type)) return { ...base, placeholder: '' };
   if (['date', 'time'].includes(type)) return base;
   if (type === 'check') return { ...base, required: false };
+  if (type === 'file') return { ...base, required: false, maxFiles: 5 };
+  if (type === 'calc') return { ...base, required: false, formula: [], decimals: 0, suffix: '' };
   return { ...base, maxLength: 500, placeholder: '' };
 }
 

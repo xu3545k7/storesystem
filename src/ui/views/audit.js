@@ -6,6 +6,7 @@
  */
 import { esc } from '../../shared/html.js';
 import { AUDIT_CATS, describeAudit, auditFailText } from '../../core/audit-describe.js';
+import { pageHelp, advancedOptions } from './page-help.js';
 
 const INPUT = 'min-h-[44px] rounded-xl border-2 border-slate-400 px-3 bg-white';
 export const AUDIT_PERIODS = [
@@ -72,8 +73,7 @@ export function auditView({ data, f }) {
     <div class="space-y-3">
       <div>
         <h2 class="text-xl font-extrabold">📜 操作紀錄</h2>
-        <p class="text-slate-700">誰在什麼時候做了什麼。每一個寫入動作（登入、改人員與組織、送出與審核申請、進貨盤點…）伺服器都會記下來，<b>不能修改或刪除</b>。
-          點人名＝只看這個人；不記密碼、申請內容。</p>
+        ${pageHelp('audit', '誰在什麼時候做了什麼；<b>不能修改或刪除</b>。', '<p>每一個寫入動作（登入、改人員與組織、送出與審核申請、進貨盤點…）伺服器都會記下來。</p><p>點人名＝只看這個人；不記密碼、申請內容。</p><p>要看失敗的（沒有權限、登入失敗）或瑣碎的（看過通知、填單時的即時檢查），打開「⚙️ 進階選項」。</p>')}
       </div>
       <div class="rounded-2xl border-2 border-slate-200 bg-white p-3 space-y-2">
         <div class="flex flex-wrap items-center gap-2">
@@ -95,10 +95,11 @@ export function auditView({ data, f }) {
         <div class="flex flex-wrap items-center gap-2">
           ${chip('', '全部')}${AUDIT_CATS.map((c) => chip(c.key, c.label)).join('')}
         </div>
-        <div class="flex flex-wrap items-center gap-4 text-sm">
-          <label class="inline-flex items-center gap-2"><input type="checkbox" ${f.failed ? 'checked' : ''} onchange="App.auditSet('failed', this.checked)" class="w-5 h-5"> 只看失敗的（沒有權限、登入失敗…）</label>
-          <label class="inline-flex items-center gap-2"><input type="checkbox" ${f.trivial ? 'checked' : ''} onchange="App.auditSet('trivial', this.checked)" class="w-5 h-5"> 也顯示瑣碎的（看過通知、填單時的即時檢查）</label>
-        </div>
+        ${advancedOptions('audit', [f.failed && '只看失敗的', f.trivial && '也顯示瑣碎的'].filter(Boolean), `
+          <div class="flex flex-wrap items-center gap-4">
+            <label class="inline-flex items-center gap-2 min-h-[44px]"><input type="checkbox" ${f.failed ? 'checked' : ''} onchange="App.auditSet('failed', this.checked)" class="w-5 h-5"> 只看失敗的（沒有權限、登入失敗…）</label>
+            <label class="inline-flex items-center gap-2 min-h-[44px]"><input type="checkbox" ${f.trivial ? 'checked' : ''} onchange="App.auditSet('trivial', this.checked)" class="w-5 h-5"> 也顯示瑣碎的（看過通知、填單時的即時檢查）</label>
+          </div>`, { cls: '', hint: '失敗的、瑣碎的紀錄' })}
       </div>
       <p class="text-sm text-slate-600" role="status">共 ${rows.length} 筆${rows.length > shown.length ? `，先顯示 ${shown.length} 筆` : ''}${data?.truncated ? '（太多了，只列出最新的；請縮短期間）' : ''}</p>
       ${rows.length ? `

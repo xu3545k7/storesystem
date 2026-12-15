@@ -1,4 +1,5 @@
 /** 單位與領用上限（需 unit.manage） */
+import { pageHelp } from './page-help.js';
 import { esc } from '../../shared/html.js';
 import { jumpLink } from './links.js';
 import { displayName } from '../../domain/constants.js';
@@ -75,11 +76,8 @@ export function unitsView({ units, users, workflows, usage, canEditWorkflows = f
       <h2 class="text-xl font-extrabold">🏢 單位與領用上限</h2>
       <button onclick="App.openUnitForm()" class="min-h-[48px] px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">＋ 新增單位</button>
     </div>
-    <p class="text-slate-700 mb-4">
-      <button onclick="App.jumpTo('org')" class="mr-1 underline font-semibold text-blue-800">🪜 各單位的職稱與位階 ↗</button>
-      人員的單位在「🗺️ 組織圖」或「👥 人員清單」設定${canEditUsers ? `（<button onclick="App.jumpTo('access')" class="underline font-semibold text-blue-800">前往 ↗</button>）` : ''}。申請超過單位上限時，申請人要說明額外需求，並先由<b>單位主管</b>審核；不論核准或駁回都會永久記錄。
-      統計月份：<b>${esc(usage.month)}</b>（不含被駁回的單）。
-    </p>
+    ${pageHelp('units', `各單位的主管、上級單位、領用上限。統計月份：<b>${esc(usage.month)}</b>（不含被駁回的單）。<button onclick="App.jumpTo('org')" class="ml-1 underline font-semibold text-blue-800">🪜 各單位的職稱與層級 ↗</button>`,
+    `<p>人員的單位在「🗺️ 組織圖」或「👥 人員清單」設定${canEditUsers ? `（<button onclick="App.jumpTo('access')" class="underline font-semibold text-blue-800">前往 ↗</button>）` : ''}。</p><p>申請超過單位上限時，申請人要說明額外需求，並先由<b>單位主管</b>審核；不論核准或駁回都會永久記錄。</p>`)}
     ${quotaOffWorkflows(workflows).length ? `<div class="mb-4">${quotaOffNotice(workflows, canEditWorkflows)}</div>`
       : qwfs.length ? '' : `<div class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 mb-4 flex flex-wrap items-center gap-2"><span class="flex-1 min-w-[200px]">目前沒有流程啟用「數量管控」，請到「⚙️ 流程設定」的流程中開啟。</span>${canEditWorkflows ? jumpLink('前往流程設定', "App.jumpTo('settings')") : ''}</div>`}
     <div class="grid gap-3 lg:grid-cols-2">
@@ -106,6 +104,7 @@ export function unitsView({ units, users, workflows, usage, canEditWorkflows = f
               <div class="flex-1 min-w-[180px]">
                 <h3 class="text-lg font-extrabold">${esc(unit.name)}${unit.active ? '' : ' <span class="rounded-md bg-slate-200 px-2 py-0.5 text-sm text-slate-800">已停用</span>'}</h3>
                 <p class="text-slate-700">👤 單位主管（審核者）：${unit.supervisors.length ? esc(unit.supervisors.map(nameOf).join('、')) : '<span class="text-red-700">未設定</span>'}</p>
+                ${unit.parent_id && units.some((x) => x.id === unit.parent_id) ? `<p class="text-slate-700">⬆ 上級單位：${esc(units.find((x) => x.id === unit.parent_id).name)}</p>` : ''}
                 <p class="text-slate-700">👥 成員 ${members.length} 人${members.length ? `：<span class="text-sm">${esc(members.map((m) => m.name).join('、'))}</span>` : ''}</p>
                 ${unit.phone || unit.location ? `<p class="text-slate-700">${unit.phone ? `📞 ${esc(unit.phone)}` : ''}${unit.phone && unit.location ? '・' : ''}${unit.location ? `📍 ${esc(unit.location)}` : ''}</p>` : ''}
                 ${unit.note ? `<p class="text-sm text-slate-600">${esc(unit.note)}</p>` : ''}
@@ -127,8 +126,29 @@ export function unitsView({ units, users, workflows, usage, canEditWorkflows = f
     ${deletedSection({ kind: 'unit', title: '單位', rows: deleted, hint: '恢復後職稱、主管、領用上限都和刪除前一樣。' })}`;
 }
 
+/**
+ * ⬆ 上級單位：流程的「主管的主管」從這裡往上找；申請人自己就是主管時，「申請人的單位主管」也往這裡找
+ *   自己底下的單位不能選（會繞成一圈）
+ */
+function parentPicker(u, units) {
+  const list = units.filter((x) => x.active !== false && !x.deleted && x.id !== u.id);
+  const below = new Set();
+  if (u.id) { let grow = true; while (grow) { grow = false; list.forEach((x) => { if ((x.parent_id === u.id || below.has(x.parent_id)) && !below.has(x.id)) { below.add(x.id); grow = true; } }); } }
+  const chain = [];
+  for (let p = list.find((x) => x.id === u.parent_id), seen = new Set(); p && !seen.has(p.id); p = list.find((x) => x.id === p.parent_id)) { seen.add(p.id); chain.push(p.name); }
+  return `
+    <div>
+      <label for="un-parent" class="block font-bold mb-1">⬆ 上級單位（選填）</label>
+      <select id="un-parent" class="${INPUT}">
+        <option value="">（沒有，最上層）</option>
+        ${list.filter((x) => !below.has(x.id)).map((x) => `<option value="${esc(x.id)}" ${x.id === u.parent_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+      </select>
+      <p class="text-sm text-slate-600 mt-1">流程裡的「主管的主管」從這裡往上找；這個單位的人自己就是主管時，「申請人的單位主管」也交給上級單位的主管。${chain.length ? `目前往上：${esc([u.name || '這個單位', ...chain].join(' → '))}` : ''}</p>
+    </div>`;
+}
+
 /** 新增 / 編輯單位：名稱、單位主管、各品項上限 */
-export function unitModal(unit, { users, workflows, canEditWorkflows = false, quotaItems = null }) {
+export function unitModal(unit, { users, workflows, canEditWorkflows = false, quotaItems = null, units = [] }) {
   const isNew = !unit;
   const u = unit || { name: '', supervisors: [], quotas: [], note: '' };
   const qwfs = quotaWorkflows(workflows);
@@ -161,6 +181,7 @@ export function unitModal(unit, { users, workflows, canEditWorkflows = false, qu
               </label>`).join('')}
           </div>
         </fieldset>
+        ${parentPicker(u, units)}
         ${quotaOffNotice(workflows, canEditWorkflows)}
         ${total > 10 ? `
           <div>
