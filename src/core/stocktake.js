@@ -140,7 +140,7 @@ export function stocktakeSheet({ items, movements, warehouseId, month, at, order
       a.manual ? `盤點調整 ${signed(a.manual)}` : '',
     ].filter(Boolean);
     const note = [str(item.note), extra.length ? `（本月含：${extra.join('、')}）` : ''].filter(Boolean).join(' ');
-    rows.push({ no: rows.length + 1, itemId: item.id, name: item.name, unit: item.unit, opening, in: a.in, out: a.out, closing, note });
+    rows.push({ no: rows.length + 1, itemId: item.id, name: item.name, unit: item.unit, opening, in: a.in, out: a.out, closing, note, itemNote: str(item.note) });
   }
   const sum = (k) => rows.reduce((n, r) => n + r[k], 0);
   return {
@@ -301,6 +301,60 @@ export function planStocktake(items, rows, { reservedOf = () => 0 } = {}) {
     .filter((i) => i.active !== false && !seen.has(nameKey(i.name)))
     .map((i) => ({ itemId: i.id, name: i.name, unit: i.unit, stock: i.stock }));
   return plan;
+}
+
+/**
+ * ✏️ 直接改盤存表（只有本月）：檢查畫面送來的修改
+ *   count：本月餘存（＝現在的實際數量），跟系統不一樣的記成盤點調整
+ *   was：畫面上看到的數量；跟系統現在的不一樣 → 有人剛領用／進貨，請重新整理（避免蓋掉）
+ *   unit、note：改品項（備考可以清空）
+ * @param {Object[]} items 這個倉庫的品項
+ * @param {{itemId, count?, was?, unit?, note?}[]} changes
+ * @returns {{ ok, errors: string[], warnings: string[], value: {itemId, name, stock, count?, diff?, unit?, unitFrom?, note?, noteFrom?}[] }}
+ */
+export function planSheetEdit(items, changes, { reservedOf = () => 0 } = {}) {
+  const errors = [];
+  const warnings = [];
+  const value = [];
+  const list = Array.isArray(changes) ? changes : [];
+  if (!list.length) errors.push('沒有要改的');
+  if (list.length > STOCKTAKE_MAX_ROWS) errors.push(`一次最多改 ${STOCKTAKE_MAX_ROWS} 列`);
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const seen = new Set();
+  for (const raw of list.slice(0, STOCKTAKE_MAX_ROWS)) {
+    const item = byId.get(str(raw?.itemId));
+    if (!item) { errors.push('有品項找不到（可能剛被刪除），請重新整理'); continue; }
+    if (seen.has(item.id)) { errors.push(`「${item.name}」重複了`); continue; }
+    seen.add(item.id);
+    const fail = (m) => errors.push(`「${item.name}」${m}`);
+    const ch = { itemId: item.id, name: item.name, stock: item.stock };
+    if (raw.count !== undefined) {
+      const count = num(raw.count);
+      if (count === null) { fail('的本月餘存沒有填'); continue; }
+      if (Number.isNaN(count)) { fail(`的本月餘存「${raw.count}」不是數字`); continue; }
+      if (!Number.isInteger(count)) { fail(`的本月餘存 ${count} 不是整數`); continue; }
+      if (count < 0) { fail(`的本月餘存 ${count} 是負的`); continue; }
+      if (count > STOCKTAKE_MAX_COUNT) { fail(`的本月餘存最多 ${STOCKTAKE_MAX_COUNT}`); continue; }
+      const was = raw.was === undefined ? item.stock : num(raw.was);
+      if (count !== item.stock && was !== item.stock) { fail(`剛剛有人進貨或領用（系統現在是 ${item.stock}），請重新整理再改`); continue; }
+      if (count !== item.stock) { ch.count = count; ch.diff = count - item.stock; }
+    }
+    if (raw.unit !== undefined) {
+      const unit = str(raw.unit);
+      if (!unit) { fail('的單位不能空白'); continue; }
+      if (unit.length > UNIT_MAX) { fail(`的單位「${unit}」最多 ${UNIT_MAX} 字`); continue; }
+      if (unit !== item.unit) { ch.unit = unit; ch.unitFrom = item.unit; }
+    }
+    if (raw.note !== undefined) {
+      const note = stripAutoNote(raw.note).slice(0, NOTE_MAX);
+      if (note !== str(item.note)) { ch.note = note; ch.noteFrom = str(item.note); }
+    }
+    if (ch.diff === undefined && ch.unitFrom === undefined && ch.noteFrom === undefined) continue;
+    value.push(ch);
+    const res = reservedOf(item);
+    if (ch.diff < 0 && res > ch.count) warnings.push(`「${item.name}」已經有人申請 ${res} ${ch.unit || item.unit} 還沒領，改成 ${ch.count} 之後不夠發`);
+  }
+  return { ok: !errors.length, errors, warnings, value };
 }
 
 /** 這次匯入會不會改到東西 */

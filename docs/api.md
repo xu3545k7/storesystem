@@ -336,7 +336,8 @@ POST 和 PUT 的規則：
 | POST | `/inventory/receipts` | 進貨單，見下方（帶 `warehouseId`） | `201 Receipt` | 能管理該倉庫 |
 | POST | `/inventory/adjustments` | `{ itemId, counted, reason }` | `201 StockMovement`（type = ADJUST，qty = 差額） | 能管理品項所屬倉庫；數量相同回 422 |
 | POST | `/inventory/transfers` | `{ fromWarehouseId, toWarehouseId, note?, lines: [{ itemId, qty }] }` | `201 { transferNo, from, to, lines, movements, createdItems }` | **兩邊倉庫都能管理**（缺一邊回 403，訊息說明需要對方倉庫的權限） |
-| GET | `/warehouses/:id/stocktake?month=YYYY-MM` | `month` 省略 = 本月 | `200 { warehouseId, warehouseName, label, title, month, monthText, asOf, rows: [{ no, itemId, name, unit, opening, in, out, closing, note }], totals }` | 能查看該倉庫；未來的月份 422 |
+| GET | `/warehouses/:id/stocktake?month=YYYY-MM` | `month` 省略 = 本月 | `200 { warehouseId, warehouseName, label, title, month, monthText, asOf, canEdit, rows: [{ no, itemId, name, unit, opening, in, out, closing, note, itemNote }], totals }` | 能查看該倉庫；未來的月份 422；`canEdit` = 本月而且能管理該倉庫（可以直接改）；`itemNote` = 品項自己的備考（不含自動加的「本月含」） |
+| PUT | `/warehouses/:id/stocktake` | `{ changes: [{ itemId, count?, was?, unit?, note? }] }` | `200 { warehouseId, warehouseName, changes: [{ itemId, name, stock, count?, diff?, unit?, unitFrom?, note?, noteFrom? }], adjusted, updated, warnings }` | ✏️ 直接改本月的盤存表，跟匯入同權限（能管理該倉庫）。`count` = 本月餘存，跟系統不同記成盤點調整（備註「盤存表直接修改：系統 a → b」）；`was` = 畫面上看到的數量，跟系統現在的不同（剛有人進貨／領用）422；單位、備考改品項（備考可清空）；有一列不對整批 422 |
 | POST | `/warehouses/:id/stocktake` | `{ rows: [{ line, name, unit, count, note }], fileName?, title?, label?, month?, apply? }` | `200 { create, change, same, missing, errors, warnings, monthNotice, applied }` | 能管理該倉庫；`apply` 不是 true 時只比對、不寫入；超過 500 列或沒有列 422。**還沒有的倉庫**：`:id` 用 `_new`、帶 `newWarehouse: { name }` 只比對（全部算新品項，需要 `warehouse.manage`；名稱重複 422）；確定匯入時畫面先 `POST /warehouses`（同時建「○○領用」業務），再用新的 id 送 `apply: true` |
 | GET／PUT | `/system/public` | PUT `{ on }` | `200 { on, status: off｜downloading｜starting｜ready｜error, url, error, since, installed, viaTunnel }` | `public.manage`。🌐 公開網址（Cloudflare 臨時通道，`server/tunnel.py`；開關記在資料夾的 `public.json`，重開自動再連）。經過通道的請求：IP 用 `CF-Connecting-IP`（只信任從 127.0.0.1 進來的）、`Origin` 是通道網址也算本站 |
 | GET／PUT | `/system/server` | PUT `{ autostart }` | `200 { autostart: { supported, platform, on, wanted, where, changedBy, changedAt }, startedAt, host, port, urls, background, here, log, platform, backup: { last: { name, time, reason, size }｜null, count, folder }, version: { running, disk: { commit, fp, at }, changed } }` | `server.manage`。🖥️ 系統開關（`server/background.py`）：開機自動開啟（Windows「啟動」資料夾的 .vbs、Mac 的 LaunchAgents、Linux 的 autostart；關掉記在 `server/autostart.json`，之後啟動不會自己打開）。`here`＝按的人就在架系統的電腦上；`background`＝開在背景（關掉視窗不會停） |
@@ -1002,26 +1003,27 @@ POST 和 PUT 的規則：
 
 ### 📒 登記表（規則見 `src/domain/registers.js`）
 
-自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|person|unit|phone|select|check|file|calc, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|person|unit|phone|select|check|file|calc, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, edit_by, own_edit, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
 - 🧮 `type: "calc"`：`formula`／`decimals`／`suffix` 同流程的計算欄位（只能用排在前面的 `number`、`calc` 欄位；不對 → 422），`required` 一律 false。值由後端算：登記、修改、匯入、流程歸檔時存起來；`GET /registers/:id` 的列一律照現在的公式重算（改公式後舊的列也對）。送來的值忽略。
 - 📊 `agg: "sum"｜"avg"｜"none"`（`number`、`calc` 才有；預設 `sum`，存的時候 `sum` 不寫）：表格最下面那一列的統計（`regTotals`）。匯出（`registerSheet`）多一個 `footer` 列：第一個不是數字的欄寫「合計（共 N 筆）」、數字欄是總和（數字）或「平均 X」；`importPlan` 遇到含「合計（共 N 筆）」的列會略過。
 
-`register.manage` 可以新增登記表、管理全部；`managers` 管這一個；`add_by` 可以登記（預設所有人）；`view_by` 看全部的列（自己登記的一定看得到）。
+`register.manage` 可以新增登記表、管理全部；`managers` 管這一個；`add_by` 可以登記（預設所有人）；`view_by` 看全部的列（自己登記的一定看得到）；`edit_by` 可以修改全部的列（也看得到全部；刪除別人的列還是只有管理的人）；`own_edit`（預設 true）登記的人可以改、刪自己登記的，false＝登記後只有管理的人和 `edit_by` 能改。
 
 | 方法 | 路徑 | 回應 | 說明 |
 |---|---|---|---|
-| GET | `/registers` | `{ canCreate, registers: [{ …, canManage, canViewAll, canAdd, count, missing, lastAt }] }` | 看得到的登記表；`?all=1` 含已停用 |
+| GET | `/registers` | `{ canCreate, registers: [{ …, canManage, canEditAll, canEditOwn, canViewAll, canAdd, count, missing, lastAt }] }` | 看得到的登記表；`?all=1` 含已停用 |
 | GET | `/registers/options` | `[{ id, name, icon, active, fields }]` | 需要 `workflow.manage`（流程設定 → 🗄️ 歸檔選用） |
-| GET | `/registers/:id` | `{ register, rows, usedBy, files? }` | 列：新的在上面，`mine`、`missing`（待補的必填）；管理的人另外拿到 `add_by／view_by／managers`、哪些流程歸檔時會登記；`files: { folder, sep, error, pending }`＝💽 存成檔案打開時電子檔的資料夾（檔案在 `登記表/<名稱>.xlsx`） |
+| GET | `/registers/:id` | `{ register, rows, usedBy, files? }` | 列：新的在上面，`mine`、`canEdit`、`canRemove`（這個人能不能改、刪這一列）、`missing`（待補的必填）；管理的人另外拿到 `add_by／view_by／managers／edit_by／own_edit`、哪些流程歸檔時會登記；`files: { folder, sep, error, pending }`＝💽 存成檔案打開時電子檔的資料夾（檔案在 `登記表/<名稱>.xlsx`） |
 | POST | `/registers` | 登記表 | 需要 `register.manage`；`places: [地點…]`＝紙本放哪（空的＝💾 只做電子），最多 5 個、每個 40 字；`sort: { key: 欄位key｜@createdAt｜@by, dir: asc｜desc }`＝預設排序（null＝新登記的在上面），存成的 Excel 也照這個排 |
 | PUT | `/registers/:id` | 登記表 | 管理這個登記表的人；欄位的 `key` 不變，改名不影響舊資料 |
 | DELETE | `/registers/:id` | `{ id, name, usedBy }` | 放到已刪除（保留天數內可以恢復）；流程歸檔時就不再登記 |
 | GET | `/registers/deleted` · POST `/registers/:id/restore` · POST `/registers/:id/purge` | | 需要 `register.manage`；永久刪除連同每一列 |
 | POST | `/registers/:id/import` | `{ added: [id…], dup, bad }` | ⬆ 匯入：`{ rows: [{ 欄位key: 值 }…], fileName }`，一次最多 2000 筆；有問題的、和已經有的一模一樣的略過（畫面上先用 `importPlan` 預覽） |
-| POST | `/registers/:id/rows/remove` | `{ removed }` | `{ ids }` 一次刪好幾列（匯入後 ↩ 復原）；自己登記的，管理者可以刪任何一列 |
+| POST | `/registers/:id/rows/remove` | `{ removed }` | `{ ids }` 一次刪好幾列（匯入後 ↩ 復原）；自己登記的（`own_edit` 關掉時只有 10 分鐘內的），管理者可以刪任何一列 |
 | POST | `/registers/:id/rows` | 那一列 | `{ 欄位key: 值 }`；必填、數字、日期（YYYY-MM-DD）、時間（HH:MM）、選項不對 → 422，`details.fields` 標出哪一格 |
-| PUT | `/register-rows/:id` | 那一列 | 登記的人或管理者 |
-| DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）；過了保留天數自動永久刪除 |
+| PUT | `/register-rows/:id` | 那一列 | 整列一起改：管理者、`edit_by`、登記的人（`own_edit` 打開時） |
+| PATCH | `/register-rows/:id` | 那一列＋`before`、`key` | ✏️ 直接改一格 `{ key, value, allowEmpty? }`：權限同上；只檢查這一格（其他格照舊，待補的列也能先改一格）；附件、計算欄位 422；`allowEmpty`＝↩ 復原時可以改回空白 |
+| DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）：管理者、登記的人（`own_edit` 打開時）；過了保留天數自動永久刪除 |
 
 **流程歸檔時同時登記**：流程的 `archive.register_id`、`archive.register_map: { 登記表欄位key: 來源 }`；來源是流程欄位的 key，或 `@id`（單號）`@workflow` `@applicant` `@unit` `@createdAt` `@archivedAt` `@archiveNo` `@status` `@note`（最後的處理備註）`@handler`（最後處理的人）；沒設定的欄位照名稱自動對應。單據歸檔的同一個交易裡寫入一列（`source.recordId`＝單號），必填沒帶到也照樣登記並標「待補」。
 

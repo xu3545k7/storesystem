@@ -44,7 +44,7 @@ export function blankRegister() {
       { key: 'f2', label: '內容', type: 'text', required: true },
       { key: 'f3', label: '備註', type: 'textarea', required: false },
     ],
-    add_by: ['everyone'], view_by: [], managers: [], places: [], active: true,
+    add_by: ['everyone'], view_by: [], managers: [], edit_by: [], own_edit: true, places: [], active: true,
   };
 }
 
@@ -119,6 +119,9 @@ export function validateRegister(input = {}, { others = [], cleanSlots = (s) => 
     add_by: cleanSlots(Array.isArray(input.add_by) ? input.add_by : []),
     view_by: cleanSlots(Array.isArray(input.view_by) ? input.view_by : []),
     managers: cleanSlots(Array.isArray(input.managers) ? input.managers : []),
+    // ✏️ 誰可以修改全部的列（管理的人本來就可以）；登記的人能不能改／刪自己登記的（預設可以）
+    edit_by: cleanSlots(Array.isArray(input.edit_by) ? input.edit_by : []),
+    own_edit: input.own_edit !== false,
     places: regPlaces(input),
     active: input.active !== false,
   };

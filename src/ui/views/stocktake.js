@@ -27,7 +27,7 @@ export function stocktakeModal(p) {
         <button type="button" onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl">✕</button>
       </div>
       <p class="text-slate-700">跟原本的試算表一樣：編號、名稱、單位、本月盤存、本月進庫、本月領用、本月餘存、備考（本月餘存 ＝ 盤存 ＋ 進庫 − 領用）。</p>
-      ${canImport ? `<div role="tablist" class="flex gap-2">${tabBtn('export', '⬇ 匯出')}${tabBtn('import', '📥 匯入')}</div>` : ''}
+      ${canImport ? `<div role="tablist" class="flex gap-2">${tabBtn('export', '✏️ 修改・⬇ 匯出')}${tabBtn('import', '📥 匯入')}</div>` : ''}
       <div id="st-panel" class="space-y-4">${p.tab === 'import' && canImport ? importPanel({ hasWarehouses: p.warehouses.some((w) => w.canView) }) : exportPanel(p)}</div>
     </div>`;
 }
@@ -58,7 +58,8 @@ function exportPanel({ warehouses, selected, months, month, title, format }) {
       <div><label for="st-title" class="block font-bold mb-1">標題 <span class="font-normal text-slate-600">（印在表的最上面）</span></label>
         <input id="st-title" maxlength="${STOCKTAKE_TITLE_MAX}" value="${esc(title)}" placeholder="例：○○機關物品盤存表" class="${INPUT}"></div>
     </div>`, { cls: '' })}
-    <div id="st-preview" aria-live="polite"><p class="text-slate-600">讀取中…</p></div>
+    <div id="st-preview" class="space-y-2"><p class="text-slate-600">讀取中…</p></div>
+    <div id="st-editbar" class="sticky bottom-0 z-20"></div>
     <p id="st-err" class="hidden text-red-700 font-semibold whitespace-pre-line" role="alert"></p>
     <div class="flex gap-3">
       <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">關閉</button>
@@ -66,17 +67,32 @@ function exportPanel({ warehouses, selected, months, month, title, format }) {
     </div>`;
 }
 
-/** 匯出前的預覽：每個倉庫的合計，點開看每一列 */
-export function stocktakePreview(sheets) {
+/**
+ * 匯出前的預覽：每個倉庫的合計，點開看每一列
+ * 本月、能管理那個倉庫（跟匯入同一個權限）→ 盤存、餘存、單位、備考直接在格子裡改，改完按 💾 儲存
+ * @param {object[]} sheets inventory.stocktake 的結果
+ * @param {{ edits?: Object<string, Object<string, {closing?, unit?, note?}>>, open?: Set<string>, pastHint?: boolean }} [opts]
+ *   edits：還沒儲存的修改（重畫時保留）；open：展開的倉庫；pastHint：以前的月份、但本月可以改 → 提示
+ */
+export function stocktakePreview(sheets, { edits = {}, open = null, pastHint = false } = {}) {
   if (!sheets.length) return '<p class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 font-semibold text-amber-900">請至少選一個倉庫</p>';
   const num = (n) => (n ? n : '<span class="text-slate-400">–</span>');
-  return `<div class="space-y-2">${sheets.map((s) => `
-    <details class="rounded-xl border-2 border-slate-200 bg-white">
+  const anyEdit = sheets.some((s) => s.canEdit && s.rows.length);
+  const hint = anyEdit
+    ? '<p class="text-slate-700">✏️ 本月的<b>盤存、餘存、單位、備考</b>可以直接點格子改（盤存、餘存改一個，另一個跟著算），改完按 <b>💾 儲存</b>；數量不一樣的記成盤點調整，記下誰改的。</p>'
+    : pastHint ? '<p class="text-slate-600">✏️ 只有本月的盤存表可以直接改，請把月份選回本月。</p>' : '';
+  return `${hint}<div class="space-y-2">${sheets.map((s) => {
+    const editable = s.canEdit && s.rows.length;
+    const mine = edits[s.warehouseId] || {};
+    const isOpen = open ? open.has(s.warehouseId) : sheets.length === 1;
+    return `
+    <details class="rounded-xl border-2 border-slate-200 bg-white" data-wh="${esc(s.warehouseId)}" ${isOpen ? 'open' : ''}>
       <summary class="cursor-pointer p-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <b>${esc(s.warehouseIcon || '📦')} ${esc(s.warehouseName)}</b>
         <span class="text-slate-600">《${esc(s.label)}》${s.rows.length} 項</span>
-        <span class="text-slate-800">盤存 ${s.totals.opening}・進庫 ${s.totals.in}・領用 ${s.totals.out}・餘存 <b>${s.totals.closing}</b></span>
+        ${editable ? '<span class="rounded-full border-2 border-blue-300 bg-blue-50 text-blue-900 px-2 text-sm font-bold">✏️ 可以直接改</span>' : ''}
       </summary>
+      ${editable ? editRows(s, mine) : `
       <div class="max-h-72 overflow-auto border-t-2 border-slate-200">
         <table class="w-full text-sm">
           <thead class="sticky top-0 bg-slate-100"><tr>${['名稱', '單位', '盤存', '進庫', '領用', '餘存', '備考'].map((h, i) => `<th class="px-2 py-1 ${i > 1 && i < 6 ? 'text-right' : 'text-left'}">${h}</th>`).join('')}</tr></thead>
@@ -85,8 +101,77 @@ export function stocktakePreview(sheets) {
             <td class="px-2 py-1 text-right">${r.opening}</td><td class="px-2 py-1 text-right">${num(r.in)}</td><td class="px-2 py-1 text-right">${num(r.out)}</td>
             <td class="px-2 py-1 text-right font-bold">${r.closing}</td><td class="px-2 py-1 text-slate-700">${esc(r.note)}</td></tr>`).join('') || '<tr><td colspan="7" class="px-2 py-3 text-center text-slate-600">這個月沒有品項</td></tr>'}</tbody>
         </table>
+      </div>`}
+    </details>`;
+  }).join('')}</div>`;
+}
+
+/** 自動加在備考後面的「（本月含：…）」：改的時候只改品項自己的備考，這段另外顯示 */
+const autoPart = (r) => {
+  const own = r.itemNote || '';
+  return own ? (r.note.startsWith(own) ? r.note.slice(own.length).trim() : '') : r.note;
+};
+
+/**
+ * ✏️ 可以直接改的盤存表：電腦是表格、手機是卡片；同一格在兩邊的輸入框用 data-st 對起來
+ * 盤存、餘存改一個，另一個跟著算（餘存 ＝ 盤存 ＋ 進庫 − 領用）
+ */
+function editRows(s, mine) {
+  const key = (r, f) => `${s.warehouseId}|${r.itemId}|${f}`;
+  const vals = (r) => {
+    const e = mine[r.itemId] || {};
+    const closing = e.closing ?? r.closing;
+    const n = typeof closing === 'number' ? closing : null;
+    return { e, closing, opening: n === null ? '' : n - r.in + r.out, unit: e.unit ?? r.unit, note: e.note ?? r.itemNote ?? '' };
+  };
+  const box = 'rounded-lg border-2 border-slate-300 hover:border-blue-500 focus:border-blue-700 bg-white px-2 min-h-[40px]';
+  const changed = (e, f) => (e[f] !== undefined ? ' st-changed border-amber-500 bg-amber-50' : '');
+  const numInput = (r, f, v, e, label, cls = 'w-20') => `<input type="text" inputmode="numeric" data-st="${esc(key(r, f))}" value="${esc(String(v))}" oninput="App.stEdit(this)" onkeydown="App.stKey(event)"
+      aria-label="${esc(r.name)} ${label}" class="${box} text-right${changed(e, 'closing')} ${cls}">`;
+  const textInput = (r, f, v, e, label, cls, max) => `<input type="text" maxlength="${max}" data-st="${esc(key(r, f))}" value="${esc(v)}" oninput="App.stEdit(this)" onkeydown="App.stKey(event)"
+      aria-label="${esc(r.name)} ${label}" class="${box}${changed(e, f)} ${cls}">`;
+  const autoNote = (r) => (autoPart(r) ? `<span class="block text-xs text-slate-600 mt-0.5">${esc(autoPart(r))}</span>` : '');
+  const dash = (n) => (n ? n : '<span class="text-slate-400">–</span>');
+  return `
+      <div class="hidden sm:block max-h-[60vh] overflow-auto border-t-2 border-slate-200">
+        <table class="w-full text-sm">
+          <thead class="sticky top-0 z-10 bg-slate-100"><tr>${['名稱', '單位', '盤存', '進庫', '領用', '餘存', '備考'].map((h, i) => `<th class="px-2 py-1 whitespace-nowrap ${i > 1 && i < 6 ? 'text-right' : 'text-left'}">${h}</th>`).join('')}</tr></thead>
+          <tbody>${s.rows.map((r) => {
+            const v = vals(r);
+            return `<tr class="border-t border-slate-200 align-top" data-st-row="${esc(s.warehouseId)}|${esc(r.itemId)}">
+            <td class="px-2 py-1.5 font-semibold">${esc(r.name)}</td>
+            <td class="px-1 py-1">${textInput(r, 'unit', v.unit, v.e, '單位', 'w-16', 4)}</td>
+            <td class="px-1 py-1 text-right">${numInput(r, 'opening', v.opening, v.e, '本月盤存')}</td>
+            <td class="px-2 py-1.5 text-right">${dash(r.in)}</td><td class="px-2 py-1.5 text-right">${dash(r.out)}</td>
+            <td class="px-1 py-1 text-right">${numInput(r, 'closing', v.closing, v.e, '本月餘存', 'w-20 font-bold')}</td>
+            <td class="px-1 py-1 min-w-[10rem]">${textInput(r, 'note', v.note, v.e, '備考', 'w-full', 60)}${autoNote(r)}</td></tr>`;
+          }).join('')}</tbody>
+        </table>
       </div>
-    </details>`).join('')}</div>`;
+      <ul class="sm:hidden border-t-2 border-slate-200 divide-y divide-slate-200">${s.rows.map((r) => {
+        const v = vals(r);
+        const cell = (label, inner) => `<label class="flex flex-col gap-0.5 text-xs font-semibold text-slate-600">${label}${inner}</label>`;
+        return `<li class="p-3 space-y-2" data-st-row="${esc(s.warehouseId)}|${esc(r.itemId)}">
+          <div class="flex items-center gap-2"><b class="flex-1 text-base">${esc(r.name)}</b>${textInput(r, 'unit', v.unit, v.e, '單位', 'w-16 text-base', 4)}</div>
+          <div class="grid grid-cols-4 gap-2 items-end">
+            ${cell('盤存', numInput(r, 'opening', v.opening, v.e, '本月盤存', 'w-full text-base'))}
+            ${cell('進庫', `<span class="min-h-[40px] flex items-center justify-end text-base text-slate-900">${dash(r.in)}</span>`)}
+            ${cell('領用', `<span class="min-h-[40px] flex items-center justify-end text-base text-slate-900">${dash(r.out)}</span>`)}
+            ${cell('餘存', numInput(r, 'closing', v.closing, v.e, '本月餘存', 'w-full text-base font-bold'))}
+          </div>
+          ${textInput(r, 'note', v.note, v.e, '備考', 'w-full text-base', 60).replace('<input ', '<input placeholder="備考" ')}${autoNote(r)}
+        </li>`;
+      }).join('')}</ul>`;
+}
+
+/** 還沒儲存的修改：改了幾項＋儲存／取消（沒改就不顯示） */
+export function stocktakeEditBar(n) {
+  if (!n) return '';
+  return `<div class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 flex flex-wrap items-center gap-2" role="status">
+    <span class="flex-1 min-w-[11rem] font-bold text-amber-900">✏️ 改了 ${n} 項，還沒儲存</span>
+    <button type="button" onclick="App.stCancelEdits()" class="min-h-[44px] px-4 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-100">✕ 不改了</button>
+    <button type="button" onclick="App.stSaveEdits()" class="flex-1 sm:flex-none min-h-[44px] px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">💾 儲存</button>
+  </div>`;
 }
 
 /**

@@ -95,19 +95,26 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
       <span class="rounded-xl border-2 border-slate-300 bg-white px-3 py-1.5"><span class="block text-xs font-semibold text-slate-600">📊 ${filtered ? '符合條件' : '筆數'}</span><b class="text-lg">${totals.count}</b> 筆${filtered ? `<span class="text-sm text-slate-600">（共 ${rows.length}）</span>` : ''}</span>
       ${totals.cols.map((c) => `<span class="rounded-xl border-2 border-indigo-200 bg-indigo-50 px-3 py-1.5"><span class="block text-xs font-semibold text-slate-600">${esc(c.label)}・${AGG_KINDS[c.agg]}${filtered ? '（符合的）' : ''}</span><b class="text-lg tabular-nums text-indigo-900">${c.value === null ? '—' : esc(c.text)}</b></span>`).join('')}
     </div>`;
-  const canEdit = (r) => reg.canManage || r.mine;
-  const actions = (r) => (canEdit(r) ? `
+  // 後端給的 canEdit／canRemove（舊的資料來源沒給：管理的人或自己登記的）
+  const canEdit = (r) => r.canEdit ?? (reg.canManage || r.mine);
+  const canRemove = (r) => r.canRemove ?? (reg.canManage || r.mine);
+  const actions = (r) => (canEdit(r) || canRemove(r) ? `
     <span class="inline-flex gap-1">
-      <button type="button" onclick="App.regRowEdit(${jsArg(r.id)})" aria-label="修改這一列" title="修改" class="${SMALL}">✏️</button>
-      <button type="button" onclick="App.regRowRemove(${jsArg(r.id)})" aria-label="刪除這一列" title="刪除" class="${SMALL} border-red-300 text-red-700 hover:bg-red-50">🗑</button>
+      ${canEdit(r) ? `<button type="button" onclick="App.regRowEdit(${jsArg(r.id)})" aria-label="修改這一列" title="修改整列（附件也在這裡改）" class="${SMALL}">✏️</button>` : ''}
+      ${canRemove(r) ? `<button type="button" onclick="App.regRowRemove(${jsArg(r.id)})" aria-label="刪除這一列" title="刪除" class="${SMALL} border-red-300 text-red-700 hover:bg-red-50">🗑</button>` : ''}
     </span>` : '');
+  // ✏️ 點一下就改：可以改這一列、而且不是附件／自動計算的格子
+  const inline = (f, r) => canEdit(r) && f.type !== 'file' && f.type !== 'calc';
+  const editAttrs = (f, r) => (inline(f, r) ? `data-reg-cell="${esc(f.key)}" tabindex="0" onclick="App.regCellEdit(this)" onkeydown="App.regCellKeyOpen(event)" title="點一下直接改「${esc(f.label)}」"` : '');
+  const anyInline = shown.some((r) => fields.some((f) => inline(f, r)));
   const src = (r) => (r.source?.recordId ? `<button type="button" onclick="App.openDetail(${jsArg(r.source.recordId)})" class="font-semibold text-blue-800 underline" title="${esc(r.source.workflowName || '')}">${esc(r.source.recordId)}</button>` : '');
   const miss = (r) => (r.missing.length ? `<span class="block text-sm font-bold text-amber-800">⚠ 待補：${esc(r.missing.join('、'))}</span>` : '');
   const cell = (f, r) => {
     const t = cellText(f, r.data?.[f.key]);
     const empty = !t && f.required && f.type !== 'check';
     if (f.type === 'file' && t) return `<td class="px-3 py-1 align-top">${filesView(r.data[f.key], { compact: true })}</td>`;
-    return `<td class="px-3 py-2 align-top ${isNumeric(f) ? 'text-right tabular-nums' : ''} ${f.type === 'calc' ? 'font-semibold text-indigo-900' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}</td>`;
+    const edit = inline(f, r) ? 'cursor-text hover:bg-blue-50 hover:ring-2 hover:ring-inset hover:ring-blue-400 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-700' : '';
+    return `<td ${editAttrs(f, r)} class="px-3 py-2 align-top ${isNumeric(f) ? 'text-right tabular-nums' : ''} ${f.type === 'calc' ? 'font-semibold text-indigo-900' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''} ${edit}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}</td>`;
   };
   const table = `
     <div class="hidden md:block overflow-x-auto rounded-2xl border-2 border-slate-200 bg-white" data-keep-scroll="reg-table">
@@ -131,7 +138,14 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
     <ul class="md:hidden space-y-2">
       ${shown.map((r) => `<li data-reg-row="${esc(r.id)}" class="rounded-2xl border-2 ${r.missing.length ? 'border-amber-400' : 'border-slate-200'} bg-white p-3">
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          ${fields.map((f) => { const t = cellText(f, r.data?.[f.key]); return t ? `<dt class="text-slate-600">${esc(f.label)}</dt><dd class="font-semibold break-words ${f.type === 'file' ? 'min-w-0' : 'whitespace-pre-wrap'}">${f.type === 'file' ? filesView(r.data[f.key]) : esc(t)}</dd>` : ''; }).join('')}
+          ${fields.map((f) => {
+            const t = cellText(f, r.data?.[f.key]);
+            // 可以直接改的：空白的也列出來（點一下就能填）
+            if (!t && !inline(f, r)) return '';
+            const empty = !t ? `<span class="font-normal ${f.required && f.type !== 'check' ? 'text-amber-700' : 'text-slate-400'}">${f.required && f.type !== 'check' ? '（待補）' : '（空白）'}</span>` : '';
+            const edit = inline(f, r) ? 'cursor-text rounded-lg -mx-1 px-1 min-h-[32px] hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-700' : '';
+            return `<dt class="text-slate-600">${esc(f.label)}</dt><dd ${editAttrs(f, r)} class="font-semibold break-words ${f.type === 'file' ? 'min-w-0' : 'whitespace-pre-wrap'} ${edit}">${f.type === 'file' ? filesView(r.data[f.key]) : empty || esc(t)}</dd>`;
+          }).join('')}
         </dl>
         ${miss(r)}
         <div class="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600">
@@ -164,6 +178,7 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
       ${filterPanel(reg, rows, st)}
       ${sortBar(reg, sort, saved)}
       ${rows.length ? statBar : ''}
+      ${anyInline ? `<p class="text-sm text-slate-700" data-reg-inline-hint>✏️ 點格子就能直接改：<b>Enter</b> 存、<b>Esc</b> 不改${fields.some((f) => f.type === 'textarea') ? '（多行的用 Ctrl＋Enter 存）' : ''}${fields.some((f) => f.type === 'file') ? '；附件要按那一列的 ✏️' : ''}。</p>` : ''}
       ${shown.length ? table + cards : empty}
     </section>`;
 }
@@ -266,6 +281,31 @@ function filterPanel(reg, rows, st) {
         ${n ? `<button type="button" onclick="App.regFilterClear()" class="${SMALL} px-3">✕ 清除條件</button>` : ''}
       </div>
     </details>`;
+}
+
+/**
+ * ✏️ 表格上直接改一格：依欄位類型給輸入框（Enter 存、Esc 不改、離開也會存）
+ * @param {object} f 欄位 @param {any} v 現在的值 @param {{ unitNames?: string[] }} [opt]
+ */
+export function cellEditor(f, v, { unitNames = [] } = {}) {
+  const BOX = 'w-full min-w-[7rem] min-h-[40px] rounded-lg border-2 border-blue-700 bg-white px-2 font-normal text-base';
+  const common = `data-cell-input aria-label="${esc(f.label)}" onkeydown="App.regCellKey(event)" onblur="App.regCellSave(this)"`;
+  const val = v === undefined || v === null ? '' : String(v);
+  if (f.type === 'check') {
+    const cur = v === undefined || v === '' ? '' : cellText(f, v) === '是' ? 'true' : 'false';
+    return `<select ${common} onchange="App.regCellSave(this)" class="${BOX}">${f.required ? '' : `<option value="" ${cur === '' ? 'selected' : ''}>（空白）</option>`}
+      <option value="true" ${cur === 'true' ? 'selected' : ''}>是</option><option value="false" ${cur === 'false' ? 'selected' : ''}>否</option></select>`;
+  }
+  if (f.type === 'select') {
+    const opts = [...(f.options || [])];
+    if (val && !opts.includes(val)) opts.unshift(val); // 流程帶進來、不在選項裡的值
+    return `<select ${common} onchange="App.regCellSave(this)" class="${BOX}"><option value="">${f.required ? '請選擇…' : '（空白）'}</option>${opts.map((o) => `<option ${val === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  }
+  if (f.type === 'textarea') return `<textarea ${common} rows="3" maxlength="${REG_LIMITS.textarea}" class="${BOX} min-w-[14rem] py-1">${esc(val)}</textarea>`;
+  const type = { date: 'date', time: 'time', phone: 'tel' }[f.type] || 'text';
+  const extra = f.type === 'number' ? 'inputmode="decimal"' : f.type === 'phone' ? 'inputmode="tel" maxlength="30"' : `maxlength="${REG_LIMITS.text}"`;
+  const list = f.type === 'unit' && unitNames.length;
+  return `<input type="${type}" ${common} ${extra} ${list ? 'list="reg-cell-units"' : ''} value="${esc(val)}" class="${BOX} ${isNumeric(f) ? 'text-right' : ''}">${list ? `<datalist id="reg-cell-units">${unitNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}`;
 }
 
 /* ======================================================================
@@ -393,17 +433,24 @@ export function registerEditModal(st) {
           ${Object.entries(AGG_KINDS).map(([k, t]) => `<option value="${k}" ${aggOf(f) === k ? 'selected' : ''}>${k === 'sum' ? `${t}（預設）` : t}</option>`).join('')}</select>
         <span class="text-slate-600">有搜尋、篩選時只算符合的列</span></label>` : ''}
     </li>`;
+  // ✏️ 登記的人能不能改／刪自己登記的（預設可以；關掉＝登記後只有下面「誰可以修改全部的列」和管理的人能改）
+  const ownSwitch = `<div class="flex flex-wrap items-center gap-2">${onOffSwitch(d.own_edit !== false, 'App.regDef(-1, \'own_edit\', ' + (d.own_edit === false) + ', true)', '登記的人可以改自己登記的')}
+      <span class="text-slate-700"><b>登記的人可以改、刪自己登記的</b>${d.own_edit !== false ? '' : '：<span class="font-semibold text-amber-800">關閉，登記之後只有「誰可以修改全部的列」和管理的人能改</span>'}</span></div>`;
   const pickers = st.users ? `
     <details class="rounded-2xl border-2 border-slate-300 bg-white" ${st.openAccess ? 'open' : ''} ontoggle="App.regAccessToggle(this.open)">
       <summary class="cursor-pointer list-none p-3 min-h-[52px] flex flex-wrap items-center gap-2"><span class="font-extrabold">👥 誰可以用</span>
-        <span class="text-sm text-slate-600">登記：${d.add_by?.includes('everyone') ? '所有人' : `${(d.add_by || []).length} 項`}・看全部：${(d.view_by || []).length} 項・管理：${(d.managers || []).length} 項</span>
+        <span class="text-sm text-slate-600">登記：${d.add_by?.includes('everyone') ? '所有人' : `${(d.add_by || []).length} 項`}・看全部：${(d.view_by || []).length} 項・改全部：${(d.edit_by || []).length} 項・管理：${(d.managers || []).length} 項${d.own_edit === false ? '・自己登記的不能改' : ''}</span>
         <span class="ml-auto font-semibold text-blue-800"><span class="if-closed">▾ 展開</span><span class="if-open">▴ 收起</span></span></summary>
-      <div class="px-3 pb-3 grid gap-3 lg:grid-cols-3">
-        ${accessPicker('reg-add', d.add_by || [], { users: st.users, legend: '✏️ 誰可以登記', hint: '沒有勾＝只有管理的人', allowEveryone: true, org: st.org })}
-        ${accessPicker('reg-view', d.view_by || [], { users: st.users, legend: '👀 誰看得到全部的列', hint: '自己登記的每個人都看得到', allowEveryone: true, org: st.org })}
-        ${accessPicker('reg-mgr', d.managers || [], { users: st.users, legend: '⚙️ 誰可以管理', hint: '改欄位、改／刪任何一列；有「設定登記表」權限的人本來就可以', org: st.org })}
+      <div class="px-3 pb-3 space-y-3">
+        ${ownSwitch}
+        <div class="grid gap-3 lg:grid-cols-2">
+          ${accessPicker('reg-add', d.add_by || [], { users: st.users, legend: '✏️ 誰可以登記', hint: '沒有勾＝只有管理的人', allowEveryone: true, org: st.org })}
+          ${accessPicker('reg-view', d.view_by || [], { users: st.users, legend: '👀 誰看得到全部的列', hint: '自己登記的每個人都看得到', allowEveryone: true, org: st.org })}
+          ${accessPicker('reg-edit', d.edit_by || [], { users: st.users, legend: '📝 誰可以修改全部的列', hint: '在表格上直接點格子改任何一列（也看得到全部）；刪除別人的列還是只有管理的人', allowEveryone: true, org: st.org })}
+          ${accessPicker('reg-mgr', d.managers || [], { users: st.users, legend: '⚙️ 誰可以管理', hint: '改欄位、改／刪任何一列；有「設定登記表」權限的人本來就可以', org: st.org })}
+        </div>
       </div>
-    </details>` : '<p class="text-sm text-slate-600">「誰可以登記／看全部」要有「設定登記表」權限才能改。</p>';
+    </details>` : `${ownSwitch}<p class="text-sm text-slate-600">「誰可以登記／看全部／修改全部的列」要有「設定登記表」權限才能改。</p>`;
   return `
     <div class="flex flex-col max-h-[90vh]" data-reg-edit>
       <div class="sticky top-0 bg-white border-b-2 border-slate-200 px-5 py-4 flex items-center gap-3 z-10">

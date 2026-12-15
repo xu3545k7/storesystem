@@ -180,12 +180,6 @@ export const UI = {
     return `<span class="inline-flex items-center gap-1 rounded-full border-2 px-3 py-0.5 text-sm font-bold ${s.cls}">${esc(s.label)}</span>`;
   },
 
-  /** 層級名稱（session 的 user.rankName）；系統管理員已經標在職稱上（titleLabel），這裡不再重複 */
-  rankBadge(user) {
-    if (user?.role === 'admin') return '';
-    return user?.rankName ? `<span class="inline-flex rounded-full px-2.5 py-0.5 text-sm font-bold bg-violet-100 text-violet-900">🪜 ${esc(user.rankName)}</span>` : '';
-  },
-
   roleBadge(role) {
     const r = ROLES[role];
     return `<span class="inline-block rounded-md px-2 py-0.5 text-sm font-semibold ${r?.badge || ''}">${esc(r?.label || role)}</span>`;
