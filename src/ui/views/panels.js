@@ -75,7 +75,6 @@ export function accountMenu({ session, startable = [], notify, theme = 'system' 
         <div class="flex-1 min-w-0">
           <h2 class="text-xl font-extrabold">${esc(user.name)}${titleLabel(user) ? ` <span class="font-semibold text-slate-700">${esc(titleLabel(user))}</span>` : ''}</h2>
           <div class="text-slate-600"><span class="font-mono">帳號：${esc(user.account)}</span>${user.unitName ? `・單位：${esc(user.unitName)}` : ''}</div>
-          <div class="mt-1">${UI.rankBadge(user)}</div>
         </div>
         <button onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl shrink-0">✕</button>
       </div>

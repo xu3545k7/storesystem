@@ -139,7 +139,7 @@ function warehouseCard(wh, summary, { canManage, canSettings, canEditAccess = fa
         ${canManage ? `
           <button onclick="App.openReceive()" class="min-h-[48px] px-4 rounded-xl bg-green-700 hover:bg-green-800 text-white font-bold">＋ 進貨單</button>
           <button onclick="App.openAdjust()" class="${BTN} border-purple-600 text-purple-800 hover:bg-purple-50">盤點調整</button>` : ''}
-        <button onclick="App.openStocktake()" class="${BTN} border-teal-600 text-teal-900 hover:bg-teal-50" title="${canManage ? '匯出、匯入盤存表（.ods／.xlsx／.csv）' : '匯出盤存表（.ods／.csv）'}">📋 盤存表${canManage ? '匯出／匯入' : ''}</button>
+        <button onclick="App.openStocktake()" class="${BTN} border-teal-600 text-teal-900 hover:bg-teal-50" title="${canManage ? '直接改本月的數量、單位、備考；匯出、匯入盤存表（.ods／.xlsx／.csv）' : '匯出盤存表（.ods／.csv）'}">📋 盤存表${canManage ? '修改／匯出／匯入' : ''}</button>
       </div>
       ${canManage || canSettings ? advancedOptions('wh-actions', [], `<div class="flex flex-wrap gap-2">
         ${canManage ? `

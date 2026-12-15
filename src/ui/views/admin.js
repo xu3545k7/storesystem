@@ -7,6 +7,13 @@ import { groupPicker } from './group-picker.js';
 import { fmtTime, relTime } from '../../shared/time.js';
 import { deletedSection } from './trash.js';
 
+/**
+ * 🪜 人的層級只給系統管理員看（層級跟職稱的叫法常常對不起來，一般人看到會誤會）
+ * app 每次重畫時設定（跟 setTrashContext 一樣）
+ */
+let rankVisible = false;
+export const setRankVisible = (on) => { rankVisible = !!on; };
+
 const unitSelect = (id, units, current = '', { canEditUnits = false, onchange = '' } = {}) => `
   <select id="${id}" class="w-full min-h-[52px] rounded-xl border-2 border-slate-400 px-3 text-lg bg-white" ${onchange ? `onchange="${onchange}"` : ''}>
     <option value="">（未設定，不受領用上限限制）</option>
@@ -27,15 +34,21 @@ export function titleField(p, org, unitId = '', title = '', { canEditOrg = false
     <p id="${p}-rank" class="mt-1 text-sm">${rankHint(org, unitId, title, canEditOrg)}</p>`;
 }
 export const titleOptions = (org, unitId) => (org?.units.find((u) => u.id === unitId)?.titles || [])
-  .map((t) => `<option value="${esc(t.title)}">${esc(org.rankName(t.rankId))}</option>`).join('');
+  .map((t) => `<option value="${esc(t.title)}">${rankVisible ? esc(org.rankName(t.rankId)) : ''}</option>`).join('');
 /** 「層級：組長」或「這個職稱不在單位的方塊裡」 */
 export function rankHint(org, unitId, title, canEditOrg = false) {
   if (!org || !unitId) return '<span class="text-slate-600">選了單位之後，會提示這個單位有哪些職稱。</span>';
   if (!title) return `<span class="text-slate-600">「${esc(org.unitName(unitId))}」的職稱：${esc((org.units.find((u) => u.id === unitId)?.titles || []).map((t) => t.title).join('、') || '（還沒設定）')}</span>`;
   const rankId = org.rankIdOf({ unitId, title });
+  const fix = canEditOrg ? ` <button type="button" onclick="App.jumpTo('org')" class="underline font-semibold text-blue-800">前往${rankVisible ? '層級與' : ''}職稱 ↗</button>` : '';
+  if (!rankVisible) { // 不是系統管理員：只說職稱對不對，不講層級
+    return rankId
+      ? `<span class="font-semibold text-green-800">✓ 「${esc(org.unitName(unitId))}」有這個職稱</span>`
+      : `<span class="font-semibold text-amber-800">⚠ 「${esc(title)}」不在「${esc(org.unitName(unitId))}」的職稱裡（依職務自動有的權限不會有）。</span>${fix}`;
+  }
   return rankId
     ? `<span class="font-semibold text-green-800">🪜 層級：${esc(org.rankName(rankId))}</span>`
-    : `<span class="font-semibold text-amber-800">⚠ 「${esc(title)}」不在「${esc(org.unitName(unitId))}」的職稱方塊裡，目前沒有層級。</span>${canEditOrg ? ` <button type="button" onclick="App.jumpTo('org')" class="underline font-semibold text-blue-800">前往層級與職稱 ↗</button>` : ''}`;
+    : `<span class="font-semibold text-amber-800">⚠ 「${esc(title)}」不在「${esc(org.unitName(unitId))}」的職稱方塊裡，目前沒有層級。</span>${fix}`;
 }
 
 /** 人員依單位分組：照單位的順序（和組織圖一樣），還沒有單位的放最後；組裡照人員順序 */
@@ -49,6 +62,7 @@ export function unitGroups(users, units) {
 export function adminView({ me, users, units = [], org = null, resets = [], deleted = [], signups = [] }) {
   const btn = 'min-h-[44px] px-3 rounded-xl border-2 font-semibold';
   const rankBadge = (u) => {
+    if (me?.role !== 'admin') return ''; // 🪜 層級只給系統管理員看
     if (u.role === 'admin') return ''; // 已經標在職稱上：「主管（系統管理員）」
     const rk = org?.rankIdOf(u);
     return rk ? ` <span class="rounded-md bg-violet-100 px-2 py-0.5 text-sm text-violet-900">🪜 ${esc(org.rankName(rk))}</span>`

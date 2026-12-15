@@ -170,6 +170,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       transfer: (input) => http.post('/inventory/transfers', input),
       stocktake: ({ warehouseId, month = '' }) => http.get(`/warehouses/${enc(warehouseId)}/stocktake?month=${enc(month)}`),
       importStocktake: ({ warehouseId, ...body }) => http.post(`/warehouses/${enc(warehouseId || '_new')}/stocktake`, body), // _new：要匯到還沒建的倉庫（只比對）
+      editStocktake: ({ warehouseId, ...body }) => http.put(`/warehouses/${enc(warehouseId)}/stocktake`, body), // ✏️ 直接改本月的盤存表
       removeItem: (id) => http.del(`/inventory/items/${enc(id)}`),
       deletedItems: ({ warehouseId }) => http.get(`/inventory/items/deleted?warehouseId=${enc(warehouseId)}`),
       restoreItem: (id) => http.post(`/inventory/items/${enc(id)}/restore`),
@@ -316,6 +317,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       importRows: (id, body) => http.post(`/registers/${enc(id)}/import`, body),
       removeRows: (id, body) => http.post(`/registers/${enc(id)}/rows/remove`, body),
       updateRow: (rowId, data) => http.put(`/register-rows/${enc(rowId)}`, data),
+      updateCell: (rowId, body) => http.patch(`/register-rows/${enc(rowId)}`, body), // ✏️ 表格上直接改一格
       removeRow: (rowId) => http.del(`/register-rows/${enc(rowId)}`),
       restoreRow: (rowId) => http.post(`/register-rows/${enc(rowId)}/restore`),
     },

@@ -336,8 +336,9 @@
  * @property {(r: {warehouseId: string, date?: string, supplier?: string, note?: string, lines: Array<{itemId: string, qty: number}|{newName: string, unit: string, qty: number}>}) => Promise<{receiptNo: string, date: string, supplier: string, note: string, movements: StockMovement[], createdItems: InventoryItem[]}>} inventory.receive POST /api/inventory/receipts（進貨單；新品項最低庫存 0、無圖片，直接建立）
  * @property {(a: {itemId: string, counted: number, reason: string}) => Promise<StockMovement>} inventory.adjust POST /api/inventory/adjustments
  * @property {(t: {fromWarehouseId: string, toWarehouseId: string, note?: string, lines: {itemId: string, qty: number}[]}) => Promise<{transferNo, from, to, lines, movements: StockMovement[], createdItems: InventoryItem[]}>} inventory.transfer POST /api/inventory/transfers（倉庫之間移轉；需要兩邊的管理權限）
- * @property {(q: {warehouseId: string, month?: string}) => Promise<{warehouseId, warehouseName, label, title, month, monthText, asOf, rows: {no, itemId, name, unit, opening, in, out, closing, note}[], totals}>} inventory.stocktake GET /api/warehouses/:id/stocktake?month=YYYY-MM（📋 盤存表；能查看此倉庫）
+ * @property {(q: {warehouseId: string, month?: string}) => Promise<{warehouseId, warehouseName, label, title, month, monthText, asOf, canEdit, rows: {no, itemId, name, unit, opening, in, out, closing, note, itemNote}[], totals}>} inventory.stocktake GET /api/warehouses/:id/stocktake?month=YYYY-MM（📋 盤存表；能查看此倉庫）
  * @property {(i: {warehouseId: string, rows: {line, name, unit, count, note}[], fileName?, title?, label?, month?, apply?: boolean}) => Promise<{create, change, same, missing, errors, warnings, monthNotice, applied}>} inventory.importStocktake POST /api/warehouses/:id/stocktake（📥 匯入盤存表；能管理此倉庫；apply=false 只比對）
+ * @property {(i: {warehouseId: string, changes: {itemId, count?, was?, unit?, note?}[]}) => Promise<{warehouseId, warehouseName, changes, adjusted, updated, warnings}>} inventory.editStocktake PUT /api/warehouses/:id/stocktake（✏️ 直接改本月的盤存表；跟匯入同權限：能管理此倉庫）
  *
  * @property {Object} units
  * @property {() => Promise<Unit[]>}                                   units.list     GET  /api/units
@@ -416,7 +417,7 @@ export const DATA_SOURCE_CONTRACT = {
   reports: ['available', 'get'],
   quota: ['check', 'items'],
   locations: ['list', 'save', 'remove', 'move'],
-  inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
+  inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'editStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
   records: ['search', 'list', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
@@ -428,7 +429,7 @@ export const DATA_SOURCE_CONTRACT = {
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
-  registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'removeRow', 'restoreRow'],
+  registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'updateCell', 'removeRow', 'restoreRow'],
   // 📎 附件：upload(File) → { id, name, size, type }；src(id) → 下載／顯示用的網址（同步）
   files: ['upload', 'src'],
   system: ['reset', 'storage', 'setArchiveFiles', 'browseFolders', 'createFolder', 'moveData', 'setBackupFolder'],

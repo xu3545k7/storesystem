@@ -29,7 +29,7 @@ import { Errors } from '../../shared/errors.js';
 import { nowISO, ymd, toDateInput, fmtTime } from '../../shared/time.js';
 import { uid } from '../../shared/id.js';
 import { shortestName, RELATION_NAME_MAX } from '../../domain/relations.js';
-import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, rowsWithCalcs, IMPORT_MAX } from '../../domain/registers.js';
+import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, rowsWithCalcs, withCalcs, IMPORT_MAX } from '../../domain/registers.js';
 import { createStorageService } from './storage-service.js';
 import { crossesLow, stockStatus } from '../../domain/inventory.js';
 import { itemCategory, withTypes, warehouseTypes, resolveType, splitWords, OTHER_GROUP, TYPE_NAME_MAX, TYPE_MAX } from '../../domain/item-groups.js';
@@ -42,7 +42,7 @@ import { delegationStatus, activeDeputiesOf, activeDelegatorsOf, DELEGATION_MAX_
 import { plainPasswords } from '../../shared/password.js';
 import { trashDaysOf, purgeAtOf, purgeDue, TRASH_DAY_OPTIONS } from '../../domain/trash.js';
 import { locationNames, validateLocation, LOCATION_LIST_MAX, archiveLocationNames, ARCHIVE_LOCATION_MAX } from '../../core/locations.js';
-import { stocktakeSheet, planStocktake, planHasWork, sheetLabel, cleanTitle, cleanLabel, nameKey, rocMonthShort, STOCKTAKE_DEFAULT_TITLE } from '../../core/stocktake.js';
+import { stocktakeSheet, planStocktake, planSheetEdit, planHasWork, sheetLabel, cleanTitle, cleanLabel, nameKey, rocMonthShort, STOCKTAKE_DEFAULT_TITLE } from '../../core/stocktake.js';
 
 const sanitize = ({ password, ...u }) => u;
 const LOCAL_ONLY = '瀏覽器試用版的資料存在這個瀏覽器裡，沒有資料夾可以選；要放到 NAS 請改用後端版（見 README「正式上線」）';
@@ -417,7 +417,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     return { record, events };
   };
 
-  /** 📒 登記表：這個人能管理／看全部／登記嗎 */
+  /** 📒 登記表：這個人能管理／看全部／登記／修改全部的列嗎 */
   const registerCan = (u, reg, which) => {
     const access = serverAccess();
     if (access.can(u, 'register.manage')) return true;
@@ -426,12 +426,20 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     if (m(reg.managers)) return true;
     if (which === 'view') return m(reg.view_by);
     if (which === 'add') return m(reg.add_by);
+    if (which === 'edit') return m(reg.edit_by);
     return false;
   };
+  /**
+   * canEditAll：可以改任何一列（管理的人、「誰可以修改全部的列」）；看得到全部才改得到
+   * canEditOwn：登記的人可以改／刪自己登記的（登記表的開關，預設可以）
+   */
   const registerRights = (u, reg) => {
     const manage = registerCan(u, reg, 'manage');
-    return { canManage: manage, canViewAll: manage || registerCan(u, reg, 'view'), canAdd: reg.active !== false && (manage || registerCan(u, reg, 'add')) };
+    const editAll = manage || registerCan(u, reg, 'edit');
+    return { canManage: manage, canEditAll: editAll, canEditOwn: reg.own_edit !== false, canViewAll: editAll || registerCan(u, reg, 'view'), canAdd: reg.active !== false && (manage || registerCan(u, reg, 'add')) };
   };
+  /** 這個人能不能改這一列 */
+  const canEditRow = (u, reg, r, row) => r.canEditAll || (r.canEditOwn && row.createdBy === u.id);
   /**
    * 📎 附件掛上去之前的檢查：新加的檔案要是這個人自己上傳的（舊的＝本來就在這筆資料裡，可以留著）
    *   順便把檔名、大小換成上傳時記下的（不信任送來的）
@@ -2468,7 +2476,35 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const cfg = stocktakeCfg();
         const own = cfg.sheets[wh.id] || {};
         const sheet = stocktakeSheet({ items: db.getItems(), movements: db.getMovements(), warehouseId: wh.id, month: m, at, order: own.order || [] });
-        return { warehouseId: wh.id, warehouseName: wh.name, warehouseIcon: wh.icon || '📦', label: own.label || sheetLabel(wh.name), title: cfg.title || STOCKTAKE_DEFAULT_TITLE, ...sheet };
+        // ✏️ 能不能直接改：只有本月，而且要能匯入盤存表（能管理這個倉庫）
+        const canEdit = m === now && serverAccess().canManageWarehouse(requireUser(), wh);
+        return { warehouseId: wh.id, warehouseName: wh.name, warehouseIcon: wh.icon || '📦', label: own.label || sheetLabel(wh.name), title: cfg.title || STOCKTAKE_DEFAULT_TITLE, canEdit, ...sheet };
+      },
+      /**
+       * ✏️ 直接改盤存表（跟匯入盤存表同一個權限：能管理這個倉庫）：只能改本月
+       * 本月餘存 → 跟系統不一樣的記成盤點調整（記下誰改的）；單位、備考 → 改品項
+       * 不動表的順序、標題（那些跟著匯入的檔案）
+       * @param {{ warehouseId, changes: {itemId, count?, was?, unit?, note?}[] }} input
+       */
+      async editStocktake({ warehouseId, changes } = {}) {
+        const { u: me, wh } = warehouseFor(String(warehouseId || ''), { manage: true });
+        const reserved = reservedByItem(db.getRecords());
+        const { ok, errors, warnings, value } = planSheetEdit(itemsOf(wh.id), changes, { reservedOf: (i) => reservedOf(reserved, i) });
+        if (!ok) throw Errors.invalid(errors[0], { list: errors });
+        const at = nowISO();
+        let updated = 0;
+        value.forEach((c) => {
+          if (c.unitFrom === undefined && c.noteFrom === undefined) return;
+          const item = db.getItems().find((i) => i.id === c.itemId);
+          db.saveItem({ ...item, ...(c.unitFrom !== undefined ? { unit: c.unit } : {}), ...(c.noteFrom !== undefined ? { note: c.note } : {}) });
+          updated += 1;
+        });
+        const moves = value.filter((c) => c.diff).map((c) => ({
+          itemId: c.itemId, itemName: c.name, type: 'ADJUST', qty: c.diff, balanceAfter: c.count,
+          note: `盤存表直接修改：系統 ${c.stock} → ${c.count}`, actorId: me.id, actorName: displayName(me), time: at,
+        }));
+        db.addMovements(moves);
+        return { warehouseId: wh.id, warehouseName: wh.name, changes: value, adjusted: moves.length, updated, warnings };
       },
       /**
        * 📥 匯入盤存表（能管理這個倉庫）：apply = false 只比對（預覽），true 才寫入
@@ -3890,15 +3926,24 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           lastAt: rows.reduce((m, x) => (x.createdAt > m ? x.createdAt : m), ''),
         };
       };
-      const rowFor = (id, u) => {
+      /**
+       * 修改（edit）：管理的人、「誰可以修改全部的列」裡的人、登記的人（開關打開時）
+       * 刪除（remove）：管理的人、登記的人（開關打開時）
+       */
+      const rowFor = (id, u, what = 'edit') => {
         const row = db.getRegisterRows().find((x) => x.id === id);
         if (!row) throw Errors.notFound('找不到這一列（可能被刪掉了）');
         const reg = find(row.registerId);
         const r = rights(u, reg);
-        // 自己登記的可以改、刪；管理的人可以改、刪任何一列
-        if (!r.canManage && row.createdBy !== u.id) throw Errors.forbidden('只有登記的人或這個登記表的管理者可以修改');
-        return { row, reg };
+        const own = r.canEditOwn && row.createdBy === u.id;
+        const ok = what === 'edit' ? r.canEditAll || own : r.canManage || own;
+        if (!ok) {
+          const lock = row.createdBy === u.id && !r.canEditOwn ? '這個登記表設定成「登記後不能自己改」，' : '';
+          throw Errors.forbidden(`${lock}${what === 'edit' ? '您沒有修改這一列的權限' : '只有這個登記表的管理者可以刪除這一列'}（請找管理這個登記表的人）`);
+        }
+        return { row, reg, r };
       };
+      const rowOut = (reg, u, r, x) => ({ ...x, mine: x.createdBy === u.id, canEdit: canEditRow(u, reg, r, x), canRemove: r.canManage || (r.canEditOwn && x.createdBy === u.id), missing: rowMissing(reg, x) });
       return {
         /** 看得到的登記表（能登記、看全部、管理其中一個就看得到）；也給流程設定選用 */
         async list({ all = false } = {}) {
@@ -3923,8 +3968,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (!r.canManage && !r.canAdd && !r.canViewAll && !rowsOf(reg, u, r).length) throw Errors.forbidden('您沒有使用這個登記表的權限');
           const rows = rowsOf(reg, u, r).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
           return {
-            register: { ...brief(reg, u, r), ...(r.canManage ? { add_by: reg.add_by || [], view_by: reg.view_by || [], managers: reg.managers || [] } : {}) },
-            rows: rowsWithCalcs(reg, rows).map((x) => ({ ...x, mine: x.createdBy === u.id, missing: rowMissing(reg, x) })), // 🧮 照現在的公式算
+            register: { ...brief(reg, u, r), ...(r.canManage ? { add_by: reg.add_by || [], view_by: reg.view_by || [], managers: reg.managers || [], edit_by: reg.edit_by || [], own_edit: reg.own_edit !== false } : {}) },
+            rows: rowsWithCalcs(reg, rows).map((x) => rowOut(reg, u, r, x)), // 🧮 照現在的公式算；canEdit／canRemove：這個人能不能改、刪這一列
             usedBy: r.canManage ? db.getWorkflows().filter((w) => usesRegister(w, reg.id)).map((w) => ({ id: w.id, name: w.name, icon: w.icon })) : [],
           };
         },
@@ -3983,7 +4028,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           claimFiles(u, value);
           const row = { id: `rr_${uid()}`, registerId: reg.id, data: value, createdBy: u.id, createdByName: displayName(u), createdAt: nowISO() };
           db.saveRegisterRow(row);
-          return { ...row, mine: true, missing: [] };
+          return { ...row, mine: true, canEdit: canEditRow(u, reg, rights(u, reg), row), missing: [] };
         },
         /**
          * ⬆ 匯入好幾列（畫面上先用 importPlan 比對過；這裡再檢查一次）
@@ -4014,42 +4059,71 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           });
           return { added, dup, bad };
         },
-        /** 一次刪掉好幾列（匯入後 ↩ 復原用；只能刪自己登記的，管理者可以刪任何一列） */
+        /**
+         * 一次刪掉好幾列（匯入後 ↩ 復原用）：管理者可以刪任何一列；自己登記的（開關打開時），
+         * 開關關掉時自己剛匯入的（10 分鐘內）還是可以 ↩ 復原
+         */
         async removeRows(id, { ids = [] } = {}) {
           const u = requireUser();
           const reg = find(id);
           const r = rights(u, reg);
           const want = new Set(Array.isArray(ids) ? ids.map(String) : []);
           const t = nowISO();
+          const fresh = (x) => Date.parse(t) - Date.parse(x.createdAt) < 10 * 60_000;
           let n = 0;
-          db.getRegisterRows().filter((x) => want.has(x.id) && x.registerId === reg.id && !x.deleted && (r.canManage || x.createdBy === u.id)).forEach((x) => {
+          db.getRegisterRows().filter((x) => want.has(x.id) && x.registerId === reg.id && !x.deleted && (r.canManage || (x.createdBy === u.id && (r.canEditOwn || fresh(x))))).forEach((x) => {
             db.saveRegisterRow({ ...x, deleted: true, deletedAt: t, deletedBy: u.id, deletedByName: displayName(u) });
             n++;
           });
           return { removed: n };
         },
-        /** 修改一列（登記的人、管理者） */
+        /** 修改一列（✏️ 修改視窗；誰可以改見 rowFor） */
         async updateRow(rowId, data = {}) {
           const u = requireUser();
-          const { row, reg } = rowFor(rowId, u);
+          const { row, reg, r } = rowFor(rowId, u, 'edit');
           if (row.deleted) throw Errors.notFound('這一列已經刪除了');
           const { ok, value, errors } = validateRow(reg, data);
           if (!ok) throw Errors.invalid(`請檢查：${reg.fields.filter((f) => errors[f.key]).map((f) => `${f.label}（${errors[f.key]}）`).join('、')}`, { fields: errors });
           claimFiles(u, value, fileIdsIn(row.data));
           const next = { ...row, data: value, updatedAt: nowISO(), updatedBy: u.id, updatedByName: displayName(u) };
           db.saveRegisterRow(next);
-          return { ...next, mine: next.createdBy === u.id, missing: [] };
+          return rowOut(reg, u, r, next);
+        },
+        /**
+         * ✏️ 直接改一格（表格上點一下就改）：只檢查這一格，其他格照舊（待補的列也能先改一格）
+         * 附件、自動計算的欄位不能這樣改；allowEmpty：↩ 復原時可以改回空白（本來就沒填的必填）
+         * @param {string} rowId @param {{ key: string, value: any, allowEmpty?: boolean }} input
+         * @returns 改好的那一列＋before（改之前的值，↩ 復原用）
+         */
+        async updateCell(rowId, { key, value, allowEmpty = false } = {}) {
+          const u = requireUser();
+          const { row, reg, r } = rowFor(rowId, u, 'edit');
+          if (row.deleted) throw Errors.notFound('這一列已經刪除了');
+          const f = reg.fields.find((x) => x.key === key);
+          if (!f) throw Errors.invalid('找不到這個欄位（登記表的欄位可能剛改過），請重新整理');
+          if (f.type === 'file' || f.type === 'calc') throw Errors.invalid(`「${f.label}」不能直接改${f.type === 'file' ? '，請按 ✏️ 修改' : '（自動計算）'}`);
+          // 這一格：照一般的規則檢查（必填、數字、日期…）
+          const one = validateRow({ fields: [allowEmpty ? { ...f, required: false } : f] }, { [key]: value });
+          if (!one.ok) throw Errors.invalid(`${f.label}：${one.errors[key]}`, { fields: one.errors });
+          // 其他格照舊（待補、流程帶進來不在選項裡的值都留著）
+          const { value: data } = validateRow(reg, { ...row.data, [key]: value }, { partial: true });
+          if (one.value[key] === undefined) delete data[key]; else data[key] = one.value[key];
+          withCalcs(reg, data);
+          const before = row.data?.[key];
+          const next = { ...row, data, updatedAt: nowISO(), updatedBy: u.id, updatedByName: displayName(u) };
+          db.saveRegisterRow(next);
+          return { ...rowOut(reg, u, r, rowsWithCalcs(reg, [next])[0]), before: before === undefined ? '' : before, key };
         },
         /** 刪除一列（可以 ↩ 復原；過了保留天數自動永久刪除） */
         async removeRow(rowId) {
           const u = requireUser();
-          const { row } = rowFor(rowId, u);
+          const { row } = rowFor(rowId, u, 'remove');
           db.saveRegisterRow({ ...row, deleted: true, deletedAt: nowISO(), deletedBy: u.id, deletedByName: displayName(u) });
           return { id: row.id };
         },
         async restoreRow(rowId) {
           const u = requireUser();
-          const { row } = rowFor(rowId, u);
+          const { row } = rowFor(rowId, u, 'remove');
           const { deleted, deletedAt, deletedBy, deletedByName, ...rest } = row;
           db.saveRegisterRow(rest);
           return { id: row.id };

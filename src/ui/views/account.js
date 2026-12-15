@@ -41,7 +41,7 @@ export function myAccessItems(my) {
     const t = my.temporary?.[p.key]; // 臨時開給我的：標出到什麼時候、誰開的
     const note = t ? `${t.unitName ? `🏢 開給整個${t.unitName}` : '⏱ 另外開給你'}${t.until ? `，到 ${fmtTime(t.until)}` : '（永久，直到收回）'}・${t.grantedByName} 開的${t.reason ? `・原因：${t.reason}` : ''}。`
       : my.assigned?.includes(p.key) ? '👤 指定給你的（不是看層級）。'
-        : my.rankOf?.[p.key] ? `🪜 ${my.rankOf[p.key]}以上都有。` : '';
+        : my.rankOf?.[p.key] ? '依你的職務自動有。' : ''; // 不講層級（層級跟職稱的叫法常對不起來）
     add('🔑 權限', PERM_GROUP_STYLE[p.group]?.icon || '🔑', t ? `${p.short}（${t.unitName ? `整個${t.unitName}` : t.until ? '臨時' : '另外開的'}）` : p.short, `${note}${p.label}`, PERM_DEST[p.key] || { view: 'home' });
   });
   return items;
@@ -81,7 +81,7 @@ export function accountView({ session, my, items = [], delegations = null, canRe
         <span class="w-14 h-14 rounded-full bg-blue-900 text-white font-extrabold text-2xl flex items-center justify-center shrink-0" aria-hidden="true">${esc(u.avatar)}</span>
         <div class="flex-1 min-w-0">
           <h3 id="h-me" class="text-xl font-extrabold">${esc(u.name)}${titleLabel(u) ? ` <span class="font-semibold text-slate-700">${esc(titleLabel(u))}</span>` : ''}</h3>
-          <p class="text-slate-700">${u.unitName ? `單位：${esc(u.unitName)}` : '還沒有單位'}${u.role !== 'admin' && u.rankName ? `・層級：${esc(u.rankName)}` : ''}</p>
+          <p class="text-slate-700">${u.unitName ? `單位：${esc(u.unitName)}` : '還沒有單位'}</p>
           ${canRename ? `
             <form class="mt-2 flex flex-wrap items-end gap-2" novalidate onsubmit="event.preventDefault(); App.saveMyName()">
               <div class="flex-1 min-w-[10rem]"><label for="me-name" class="block font-bold mb-1">姓名</label>

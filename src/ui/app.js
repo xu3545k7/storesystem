@@ -62,7 +62,7 @@ import { stocktakeOds, stocktakeCsv, stocktakeFileName } from '../core/stocktake
 import { readSpreadsheet } from '../shared/spreadsheet.js';
 import { tempExportPickModal, tempExportResultModal, tempMessage } from './views/temp-export.js';
 import { storeDump } from '../data/local/storage-service.js';
-import { stocktakeModal, stocktakePreview, stocktakeImportBody, stocktakeTemplateSheets } from './views/stocktake.js';
+import { stocktakeModal, stocktakePreview, stocktakeEditBar, stocktakeImportBody, stocktakeTemplateSheets } from './views/stocktake.js';
 import { locationsModal, locationsBody } from './views/locations.js';
 import { archiveSetupView, archiveSetupBody, archiveWfModal, archivePlaceOptions, archivePickTargetModal } from './views/archive-setup.js';
 import { monthKey } from '../domain/units.js';
@@ -86,7 +86,7 @@ import { condFields, COND_OPS, TIMEOUT_TYPES, TIMEOUT_MAX_LEVELS, timeoutLevels,
 import { setFileSrc, fileChips, readFiles } from './views/attachments-ui.js';
 import { FILE_LIMITS, sizeText } from '../domain/attachments.js';
 import { templateSidebar, templateModal, templatePanelBody, saveTemplateForm, editTemplateForm, flowPickForm } from './views/workflow-templates.js';
-import { adminView, userFormModal, userEditModal, titleOptions, rankHint, tempPasswordModal, signupApproveModal } from './views/admin.js';
+import { adminView, userFormModal, userEditModal, titleOptions, rankHint, tempPasswordModal, signupApproveModal, setRankVisible } from './views/admin.js';
 import { accountView, myAccessItems, personAccessSection, jumpConfirmModal, forcePasswordView, forgotPasswordModal, signupModal } from './views/account.js';
 import { ASSET_STATUS, CHECK_RESULTS, usedYears } from '../domain/assets.js';
 import { assetsView, assetCategoryModal, assetFormModal, assetTransferModal, assetStatusModal, assetReportModal, assetDetailModal, assetTodoCard } from './views/assets.js';
@@ -98,8 +98,8 @@ import { previewModal, previewTable, printSheet } from './views/preview.js';
 import { importRowsFromBook, importTemplateSheets, importStartModal, importPreview, importResultSheet } from './views/user-import.js';
 import { setupView } from './views/setup.js';
 import { guessCategory, splitWords, OTHER_GROUP, TYPE_NAME_MAX } from '../domain/item-groups.js';
-import { blankRegister, nextFieldKey, registerSheet, rowMatches, rowFilterMatch, activeFilters, sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, importPlan, findHeader, registerTemplate } from '../domain/registers.js';
-import { registersView, rowModal, registerEditModal, importModal } from './views/registers.js';
+import { blankRegister, nextFieldKey, cellText as regCellText, registerSheet, rowMatches, rowFilterMatch, activeFilters, sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, importPlan, findHeader, registerTemplate } from '../domain/registers.js';
+import { registersView, rowModal, registerEditModal, importModal, cellEditor } from './views/registers.js';
 import { itemTypesModal, typeOfItem } from './views/item-types.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -256,6 +256,8 @@ export function createApp(ds, config) {
         this.dragPreview?.cleanup(); // 等太久（拖曳的狀態沒清掉）：收掉，照常更新
       }
       this._live.dragWait = 0;
+      // ✏️ 正在表格上直接改一格：重畫會把輸入框換掉 → 改完（存好或不改）再更新
+      if (document.querySelector('[data-cell-input]:focus')) { this._live.afterEdit = true; return; }
       if (this._live.busy) { this._live.pending = true; return; }
       this._live.busy = true;
       try {
@@ -353,6 +355,7 @@ export function createApp(ds, config) {
 
       const can = (p) => this.access.can(user, p);
       setTrashContext({ days: this.trashDays, canSet: can('trash.manage') });
+      setRankVisible(user.role === 'admin'); // 🪜 人的層級只給系統管理員看
       const allowed = {
         home: true, history: true, apply: true, archive: true, account: true, registers: true,
         trash: can('trash.manage'),
@@ -1142,7 +1145,15 @@ export function createApp(ds, config) {
       if (can('user.manage')) add({ kind: 'action', label: '👑 設定系統管理員、刪除人員', sub: '👥 人員清單 › 點那個人的「編輯」› ⚙️ 進階選項', keys: '系統管理員 管理員 admin 刪除人員 刪人 離職 移除帳號', run: () => { this.go('access'); UI.toast('👥 點那個人的「編輯」→ 打開「⚙️ 進階選項」：系統管理員、刪除這個人', 'info'); } });
       if (can('user.manage')) add({ kind: 'action', label: '＋ 新增人員', sub: '👥 人員清單', keys: '人員 帳號 新增 員工', suggest: true, run: () => { this.go('access'); setTimeout(() => this.openUserForm(), 300); } });
       if (can('user.manage')) add({ kind: 'action', label: '📥 從 Excel 匯入人員', sub: '👥 人員清單：下載範本（姓名、單位、職稱、分機）→ 選檔案 → 👀 預覽', keys: '匯入 excel 人員 名單 員工 帳號 大量 試算表 xlsx', run: () => this.openUserImport() });
-      if (this._canImportStock()) add({ kind: 'action', label: '📥 從 Excel 匯入庫存', sub: '📦 庫存：倉庫、品項、數量（原本的盤存表、自己的 Excel 清單都可以）', keys: '匯入 excel 庫存 品項 盤存表 盤點 數量 試算表 倉庫 xlsx ods', run: () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('import'), 300); } });
+      if (this._canImportStock()) add({ kind: 'action', label: '📥 從 Excel 匯入庫存', sub: '📦 庫存：倉庫、品項、數量（原本的盤存表、自己的 Excel 清單都可以）', keys: '匯入 excel 庫存 品項 盤存表 盤點 數量 試算表 倉庫 xlsx ods 匯入庫存表 匯入盤存表 匯入盤點表 庫存表 盤點表 上傳 建庫存 匯入品項', run: () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('import'), 300); } });
+      if ((this.warehouses || []).some((w) => w.canManage)) add({ kind: 'action', label: '✏️ 直接改盤存表', sub: '📦 庫存 › 📋 盤存表：本月的盤存、餘存、單位、備考點格子就改（數量記成盤點調整）', keys: '盤存表 盤點表 庫存表 修改盤存表 盤存表修改 改盤存表 修改盤點表 盤點表修改 改盤點表 修改庫存表 庫存表修改 改庫存表 直接改 修改 編輯 更正 修正 改錯 '
+        + '改數量 修改數量 數量修改 數量不對 數量錯 更正數量 實際數量 改庫存 修改庫存 庫存修改 編輯庫存 修正庫存 庫存數量 庫存不對 '
+        + '盤點 改盤點 盤點調整 盤存 改盤存 餘存 改餘存 本月餘存 結存 改單位 修改單位 改備考 修改備考 備註', run: () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('export'), 300); } });
+      if ((this.warehouses || []).some((w) => w.canView)) add({ kind: 'action', label: '📋 匯出盤存表', sub: '📦 庫存 › 📋 盤存表：選月份、倉庫，下載 .ods／.csv（跟原本的試算表一樣）', keys: '盤存表 盤點表 庫存表 匯出 下載 列印 印出 每月 月份 上個月 盤存 餘存 結存 進庫 領用 ods csv excel 試算表 匯出盤存表 下載盤存表 匯出庫存表 下載庫存表 匯出盤點表 列印盤存表 印盤存表 上個月盤存表 上個月的盤存表 以前的盤存表 月底盤存表', run: () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('export'), 300); } });
+      if (this._allowed?.registers !== false) add({ kind: 'action', label: '✏️ 直接改登記表的資料', sub: '📒 登記表：點格子就改（Enter 存、Esc 不改、↩ 復原）', keys: '登記表 修改登記表 登記表修改 改登記表 修改登記 登記修改 改登記 編輯登記 編輯 修改 直接改 點格子 改資料 修改資料 資料修改 更正 修正 '
+        + '登記錯了 登記錯 改錯 填錯 打錯 寫錯 登記簿 紀錄表 記錄表 改不了 不能改 怎麼改', run: () => { this.navTo('registers'); UI.toast('📒 打開登記表 → 點格子就能直接改', 'info'); } });
+      if (can('register.manage')) add({ kind: 'action', label: '📝 設定誰可以修改登記表', sub: '📒 登記表 › ⚙️ 設定欄位 › 👥 誰可以用：誰可以修改全部的列、登記的人能不能改自己的', keys: '登記表 權限 登記表權限 誰可以改 誰能改 誰可以修改 修改權限 編輯權限 改的權限 不能改 改不了 鎖定 鎖住 唯讀 只能看 '
+        + '登記後不能改 改自己 自己登記的 登記的人 修改全部 改全部 誰可以用', run: () => { this.navTo('registers'); UI.toast('📒 打開登記表 →「⚙️ 設定欄位」→「👥 誰可以用」', 'info'); } });
       if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
       add({ kind: 'action', label: '💬 客服小幫手', sub: '問問題、查我的單到哪了、各單位電話、找真人', keys: '客服 幫忙 問題 問 協助 小幫手 聊天 電話 進度', suggest: true, run: () => this.openHelp() });
       add({ kind: 'action', label: '🌙 深色／淺色模式', sub: '切換畫面顏色', keys: '深色 淺色 夜間 主題 顏色', run: () => this.toggleTheme() });
@@ -1478,6 +1489,8 @@ export function createApp(ds, config) {
         case 'server': return allowed.server ? this._helpGo('🖥️ 系統開關', () => this.navTo('server')) : null;
         case 'stock-import': return this._canImportStock() ? this._helpGo('📥 從 Excel 匯入庫存', () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('import'), 300); }, true) : null;
         case 'stock-template': return this._canImportStock() ? { label: '⬇ 下載空白範本', run: () => this.stTemplate() } : null;
+        case 'stocktake-edit': return (this.warehouses || []).some((w) => w.canManage) ? this._helpGo('✏️ 打開盤存表直接改', () => { this.navTo('inventory'); setTimeout(() => this.openStocktake('export'), 300); }, true) : null;
+        case 'registers': return allowed.registers !== false ? this._helpGo('📒 登記表', () => this.navTo('registers')) : null;
         case 'user-import': return this.access.can(this.user(), 'user.manage') ? this._helpGo('📥 從 Excel 匯入人員', () => this.openUserImport(), true) : null;
         default: return null;
       }
@@ -6458,12 +6471,14 @@ export function createApp(ds, config) {
     },
 
     /* ---------- 📋 盤存表：匯出（看得到的倉庫）、匯入（能管理的倉庫）放在同一個視窗 ---------- */
-    async openStocktake(tab = 'export') {
+    async openStocktake(tab = 'export', { resume = false } = {}) {
       const prev = this._st || {};
       const cur = this.state.inv.warehouseId;
       this._st = {
         tab, month: prev.month || monthKey(nowISO()), format: prev.format || 'ods',
         selected: [cur].filter(Boolean), title: STOCKTAKE_DEFAULT_TITLE, imp: {},
+        // 關掉時還有沒存的修改 → 「打開繼續改」接著改
+        ...(resume ? { month: monthKey(nowISO()), selected: prev.selected || [], edits: prev.edits || {}, open: prev.open } : {}),
       };
       try { this._st.title = (await ds.settings.stocktake()).title; } catch (ex) { if (ex?.status === 401) return this.handleError(ex); }
       this._stRender();
@@ -6473,7 +6488,7 @@ export function createApp(ds, config) {
       const canAddWarehouse = this.access.can(this.user(), 'warehouse.manage');
       const html = stocktakeModal({ ...st, warehouses: this.warehouses, months: monthOptions(nowISO()), canAddWarehouse });
       if ($('#st-root')) $('#st-root').outerHTML = html;
-      else UI.openModal(html, { label: '盤存表', wide: true });
+      else UI.openModal(html, { label: '盤存表', wide: true, onClose: () => this._stClosed() });
       if (st.tab === 'export' || !(this.warehouses.some((w) => w.canManage) || canAddWarehouse)) this.stRefresh();
       else this._stImportRender();
     },
@@ -6509,16 +6524,141 @@ export function createApp(ds, config) {
         const sheets = await Promise.all(st.selected.map((id) => ds.inventory.stocktake({ warehouseId: id, month: st.month })));
         if (seq !== st.seq || !$('#st-preview')) return;
         st.sheets = sheets;
-        $('#st-preview').innerHTML = stocktakePreview(sheets);
+        // 展開的倉庫：重畫後保持展開（第一次：只有一個倉庫就展開）
+        const shown = [...document.querySelectorAll('#st-preview details[data-wh]')];
+        if (shown.length) st.open = new Set(shown.filter((d) => d.open).map((d) => d.dataset.wh));
+        const current = st.month === monthKey(nowISO());
+        if (!current) st.edits = {}; // 以前的月份不能改
+        Object.keys(st.edits || {}).forEach((id) => { if (!st.selected.includes(id)) delete st.edits[id]; }); // 取消勾選的倉庫：不改了
+        const pastHint = !current && sheets.some((x) => this.warehouses.find((w) => w.id === x.warehouseId)?.canManage);
+        $('#st-preview').innerHTML = stocktakePreview(sheets, { edits: st.edits || {}, open: st.open || null, pastHint });
+        this._stBar();
       } catch (ex) {
         if (ex?.status === 401) return this.handleError(ex);
         if ($('#st-preview')) $('#st-preview').innerHTML = `<p class="rounded-xl border-2 border-red-400 bg-red-50 p-3 font-semibold text-red-800" role="alert">⚠ ${esc(ex.message)}</p>`;
       }
     },
+    /* ✏️ 盤存表直接改（本月、能管理那個倉庫＝跟匯入同一個權限）：改格子 → 💾 儲存 → ↩ 復原 */
+    _stCount() {
+      return Object.values(this._st?.edits || {}).reduce((n, items) => n + Object.keys(items).length, 0);
+    },
+    _stBar() {
+      if ($('#st-editbar')) $('#st-editbar').innerHTML = stocktakeEditBar(this._stCount());
+    },
+    /** 記下修改（還沒存）：盤存↔餘存互算；同一格在電腦表格、手機卡片的輸入框跟著變；改過的格子標顏色 */
+    stEdit(el) {
+      const st = this._st;
+      const [wh, itemId, f] = el.dataset.st.split('|');
+      const r = st.sheets?.find((x) => x.warehouseId === wh)?.rows.find((x) => x.itemId === itemId);
+      if (!r) return;
+      const mine = ((st.edits ||= {})[wh] ||= {});
+      const e = (mine[itemId] ||= {});
+      const v = el.value;
+      const sync = (k, val) => document.querySelectorAll(`#st-preview [data-st="${CSS.escape(k)}"]`).forEach((x) => { if (x !== el && x.value !== val) x.value = val; });
+      sync(el.dataset.st, v);
+      if (f === 'opening' || f === 'closing') {
+        const t = v.trim().replace(/[,，\s]/g, '');
+        const n = /^-?\d+$/.test(t) ? Number(t) : null;
+        const closing = n === null ? t : f === 'closing' ? n : n + r.in - r.out;
+        if (closing === r.closing) delete e.closing; else e.closing = closing;
+        const other = f === 'opening' ? 'closing' : 'opening';
+        if (n !== null) sync(`${wh}|${itemId}|${other}`, String(other === 'closing' ? closing : closing - r.in + r.out));
+      } else {
+        const orig = f === 'unit' ? r.unit : r.itemNote || '';
+        if (v.trim() === orig) delete e[f]; else e[f] = v;
+      }
+      if (!Object.keys(e).length) delete mine[itemId];
+      document.querySelectorAll(`#st-preview [data-st-row="${CSS.escape(`${wh}|${itemId}`)}"] input[data-st]`).forEach((x) => {
+        const xf = x.dataset.st.split('|')[2];
+        const on = xf === 'opening' || xf === 'closing' ? e.closing !== undefined : e[xf] !== undefined;
+        x.classList.toggle('border-amber-500', on); x.classList.toggle('bg-amber-50', on);
+        x.classList.toggle('border-slate-300', !on); x.classList.toggle('bg-white', !on);
+      });
+      $('#st-err')?.classList.add('hidden');
+      this._stBar();
+    },
+    /** 像試算表：Enter／↓ 到下一列同一欄，Shift+Enter／↑ 上一列；最後一列按 Enter → 💾 儲存 */
+    stKey(ev) {
+      if (ev.isComposing || !['Enter', 'ArrowDown', 'ArrowUp'].includes(ev.key)) return;
+      const el = ev.target;
+      const f = el.dataset.st.split('|')[2];
+      const list = [...document.querySelectorAll('#st-preview input[data-st]')].filter((x) => x.dataset.st.endsWith(`|${f}`) && x.offsetParent !== null);
+      const next = list[list.indexOf(el) + (ev.key === 'ArrowUp' || (ev.key === 'Enter' && ev.shiftKey) ? -1 : 1)];
+      ev.preventDefault();
+      if (next) { next.focus(); next.select(); }
+      else if (ev.key === 'Enter' && this._stCount()) $('#st-editbar button:last-child')?.focus();
+    },
+    stCancelEdits() {
+      this._st.edits = {};
+      this.stRefresh();
+    },
+    async stSaveEdits() {
+      const st = this._st;
+      const show = (msg) => { const el = $('#st-err'); if (el) { el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); } };
+      const rowOf = (wh, id) => st.sheets?.find((x) => x.warehouseId === wh)?.rows.find((x) => x.itemId === id);
+      const batches = Object.entries(st.edits || {}).map(([warehouseId, items]) => ({
+        warehouseId,
+        changes: Object.entries(items).map(([itemId, e]) => ({
+          itemId,
+          ...(e.closing !== undefined ? { count: e.closing, was: rowOf(warehouseId, itemId)?.closing } : {}),
+          ...(e.unit !== undefined ? { unit: e.unit } : {}),
+          ...(e.note !== undefined ? { note: e.note } : {}),
+        })),
+      })).filter((b) => b.changes.length);
+      if (!batches.length) return;
+      const done = [];
+      try {
+        for (const b of batches) {
+          done.push(await ds.inventory.editStocktake(b));
+          delete st.edits[b.warehouseId]; // 一個倉庫存好了就清掉（下一個倉庫失敗時不會重複存）
+        }
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        show(ex.message);
+      }
+      if (!done.length) return;
+      this._stDone(done, '💾 已儲存');
+      await this.stRefresh();
+      this._render({ live: true });
+    },
+    /** 存好了：講改了什麼＋↩ 復原（把數量、單位、備考改回去；數量也是記成盤點調整） */
+    _stDone(results, verb) {
+      const list = results.flatMap((r) => r.changes);
+      const adjusted = results.reduce((n, r) => n + r.adjusted, 0);
+      const warnings = results.flatMap((r) => r.warnings || []);
+      const undo = results.map((r) => ({
+        warehouseId: r.warehouseId,
+        changes: r.changes.map((c) => ({
+          itemId: c.itemId,
+          ...(c.diff ? { count: c.stock, was: c.count } : {}),
+          ...(c.unitFrom !== undefined ? { unit: c.unitFrom } : {}),
+          ...(c.noteFrom !== undefined ? { note: c.noteFrom } : {}),
+        })),
+      })).filter((u) => u.changes.length);
+      const names = list.slice(0, 3).map((c) => `「${c.name}」`).join('') + (list.length > 3 ? ` 等 ${list.length} 項` : '');
+      const msg = list.length ? `${verb}${names}${adjusted ? `（${adjusted} 項數量記成盤點調整）` : ''}` : '沒有要改的（跟系統一樣）';
+      UI.toast([msg, ...warnings.map((w) => `⚠ ${w}`)].join('\n'), warnings.length ? 'warn' : 'success', {
+        duration: warnings.length ? 12000 : 8000,
+        ...(undo.length && verb !== '↩ 已復原' ? { action: { label: '↩ 復原', onClick: () => this.run(async () => {
+          const back = [];
+          for (const u of undo) back.push(await ds.inventory.editStocktake(u));
+          this._stDone(back, '↩ 已復原');
+          if ($('#st-preview')) await this.stRefresh();
+          this._render({ live: true });
+        }) } } : {}),
+      });
+    },
+    /** 關掉視窗時還有沒存的修改：提醒＋可以打開繼續改 */
+    _stClosed() {
+      const n = this._stCount();
+      if (!n) return;
+      UI.toast(`✏️ 盤存表還有 ${n} 項沒儲存`, 'warn', { duration: 15000, action: { label: '打開繼續改', onClick: () => this.openStocktake('export', { resume: true }) } });
+    },
     async stDownload() {
       const st = this._st;
       const show = (msg) => { const el = $('#st-err'); el.textContent = `⚠ ${msg}`; el.classList.remove('hidden'); };
       if (!st.selected.length) return show('請至少選一個倉庫');
+      if (this._stCount()) return show('還有修改沒儲存：先按「💾 儲存」（或「✕ 不改了」）再下載');
       try {
         const sheets = await Promise.all(st.selected.map((id) => ds.inventory.stocktake({ warehouseId: id, month: st.month })));
         const title = cleanTitle($('#st-title').value) || STOCKTAKE_DEFAULT_TITLE;
@@ -7474,7 +7614,10 @@ export function createApp(ds, config) {
       const focusId = a?.id || '';
       let caret = null;
       try { caret = a?.selectionStart ?? null; } catch { caret = null; }
-      main.innerHTML = registersView({ ...D, st: this.state.reg, links: { settings: !!this._allowed?.settings, storage: !!this._allowed?.storage } });
+      const snap = scrollSnapshot(main); // 寬的表格左右捲到哪裡（直接改右邊的格子後不要跳回最左邊）
+      const banner = $('#return-banner')?.outerHTML || ''; // 上方的「↩ 回到…」列：重畫時留著
+      main.innerHTML = banner + registersView({ ...D, st: this.state.reg, links: { settings: !!this._allowed?.settings, storage: !!this._allowed?.storage } });
+      scrollRestore(main, snap);
       const el = focusId && document.getElementById(focusId);
       if (el) { el.focus(); try { if (caret !== null) el.setSelectionRange(caret, caret); } catch { /* date 之類的不能設游標 */ } }
     },
@@ -7732,6 +7875,93 @@ export function createApp(ds, config) {
         this.handleError(ex);
       }
     },
+    /* ---- ✏️ 表格上直接改一格（誰可以改：後端給每一列 canEdit） ---- */
+    regCellEdit(el) {
+      if (!el || el.querySelector('[data-cell-input]')) return;
+      if (window.getSelection?.()?.toString()) return; // 正在選字（要複製）：不要變成輸入框
+      const open = this._reg?.open;
+      const rowId = el.closest('[data-reg-row]')?.dataset.regRow;
+      const row = open?.rows.find((r) => r.id === rowId);
+      const f = open?.register.fields.find((x) => x.key === el.dataset.regCell);
+      if (!row || !f || row.canEdit === false) return;
+      document.querySelectorAll('[data-cell-input]').forEach((x) => x.blur()); // 另一格還開著：先存
+      el.innerHTML = cellEditor(f, row.data?.[f.key], { unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name) });
+      const inp = el.querySelector('[data-cell-input]');
+      inp?.focus();
+      try { inp?.select?.(); } catch { /* date 之類的不能選 */ }
+    },
+    /** 格子本身（還沒變成輸入框）：Enter／F2 開始改 */
+    regCellKeyOpen(ev) {
+      if (ev.target !== ev.currentTarget || !['Enter', 'F2'].includes(ev.key)) return;
+      ev.preventDefault();
+      this.regCellEdit(ev.currentTarget);
+    },
+    /** 輸入框：Enter 存（多行的 Ctrl／⌘＋Enter）、Esc 不改 */
+    regCellKey(ev) {
+      if (ev.isComposing) return; // 中文選字的 Enter
+      const el = ev.target;
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this.regCellSave(el, { cancel: true }); return; }
+      if (ev.key !== 'Enter' || (el.tagName === 'TEXTAREA' && !(ev.ctrlKey || ev.metaKey))) return;
+      ev.preventDefault();
+      this.regCellSave(el);
+    },
+    async regCellSave(el, { cancel = false } = {}) {
+      if (!el?.isConnected || el.dataset.busy) return;
+      el.dataset.busy = '1';
+      const cellEl = el.closest('[data-reg-cell]');
+      const rowId = cellEl?.closest('[data-reg-row]')?.dataset.regRow;
+      const open = this._reg?.open;
+      const row = open?.rows.find((r) => r.id === rowId);
+      const f = open?.register.fields.find((x) => x.key === cellEl?.dataset.regCell);
+      const done = () => {
+        // 已經點了別的格子在改：先不重畫（會把那個輸入框換掉），這一格先顯示新的字，等那一格改完一起重畫
+        if ([...document.querySelectorAll('[data-cell-input]')].some((x) => x !== el)) {
+          if (cellEl?.isConnected && row && f) cellEl.textContent = regCellText(f, row.data?.[f.key]);
+          return;
+        }
+        const wasFocused = document.activeElement === el;
+        this._regPaint();
+        // 鍵盤操作：游標回到剛剛那一格（可以繼續按 Tab、Enter）
+        if (wasFocused) [...document.querySelectorAll(`[data-reg-row="${CSS.escape(rowId || '')}"] [data-reg-cell="${CSS.escape(f?.key || '')}"]`)].find((x) => x.offsetParent)?.focus({ preventScroll: true });
+        if (this._live.afterEdit) { this._live.afterEdit = false; this.onLiveChange(); }
+      };
+      if (!row || !f) { done(); return; }
+      const value = f.type === 'check' ? (el.value === '' ? '' : el.value === 'true') : el.value;
+      const before = row.data?.[f.key];
+      const same = f.type === 'check' ? (value === '' ? before === undefined || before === '' : regCellText(f, value) === regCellText(f, before)) : String(value).trim() === String(before ?? '').trim();
+      if (cancel || same) { done(); return; }
+      try {
+        const next = await ds.registers.updateCell(rowId, { key: f.key, value });
+        this._regCellPut(open, next);
+        done();
+        const regId = open.register.id;
+        const show = (v) => regCellText(f, v) || '（空白）';
+        UI.toast(`✏️ 已改「${f.label}」：${show(next.before)} → ${show(next.data?.[f.key])}`, 'success', {
+          duration: 10000,
+          action: { label: '↩ 復原', onClick: () => this.run(async () => {
+            const back = await ds.registers.updateCell(rowId, { key: f.key, value: next.before, allowEmpty: true });
+            if (this._reg?.open?.register.id === regId) { this._regCellPut(this._reg.open, back); this._regPaint(); }
+            UI.toast(`↩ 已把「${f.label}」改回 ${show(back.data?.[f.key])}`, 'info');
+          }) },
+        });
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        // 不對（例如日期格式、必填）：輸入框留著、標紅色，改好再按 Enter；點別的地方就不改
+        delete el.dataset.busy;
+        if (!el.isConnected) return;
+        el.setAttribute('aria-invalid', 'true');
+        el.classList.replace('border-blue-700', 'border-red-600');
+        UI.toast(`⚠ ${ex.message}`, 'warn', { duration: 8000 });
+        el.onblur = () => { el.onblur = null; if (el.isConnected && el.getAttribute('aria-invalid') === 'true') done(); };
+        el.focus();
+      }
+    },
+    /** 存好的那一列放回畫面的資料 */
+    _regCellPut(open, next) {
+      const { before, key, ...row } = next;
+      const i = open.rows.findIndex((r) => r.id === row.id);
+      if (i >= 0) open.rows[i] = { ...open.rows[i], ...row };
+    },
     async regRowRemove(rowId) {
       if (!confirm('刪除這一列？\n\n刪除後可以按「↩ 復原」。')) return;
       await this.run(async () => {
@@ -7753,7 +7983,7 @@ export function createApp(ds, config) {
         if (id) {
           const { register } = this._reg?.open?.register?.id === id ? this._reg.open : await ds.registers.get(id);
           draft = JSON.parse(JSON.stringify({ id: register.id, name: register.name, icon: register.icon, desc: register.desc, active: register.active, fields: register.fields,
-            add_by: register.add_by || [], view_by: register.view_by || [], managers: register.managers || [], places: register.places || [], sort: register.sort || null }));
+            add_by: register.add_by || [], view_by: register.view_by || [], managers: register.managers || [], edit_by: register.edit_by || [], own_edit: register.own_edit !== false, places: register.places || [], sort: register.sort || null }));
         } else draft = blankRegister();
         const users = await ds.users.list().catch(() => null);
         // 紙本地點可以直接選：歸檔用的地點＋其他登記表用過的
@@ -7771,6 +8001,7 @@ export function createApp(ds, config) {
       R.draft.add_by = this._readPicker('reg-add');
       R.draft.view_by = this._readPicker('reg-view');
       R.draft.managers = this._readPicker('reg-mgr');
+      R.draft.edit_by = this._readPicker('reg-edit');
     },
     _rgShow() {
       const box = document.querySelector('[data-reg-edit]');

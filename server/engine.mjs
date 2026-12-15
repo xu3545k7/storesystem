@@ -116,6 +116,7 @@ const ROUTES = [
   ['POST', '/locations/move', (p, qs, b) => ds.locations.move(b)],
   ['GET', '/warehouses/:id/stocktake', (p, qs) => ds.inventory.stocktake({ warehouseId: p.id, month: qs.month })],
   ['POST', '/warehouses/:id/stocktake', (p, qs, b) => ds.inventory.importStocktake({ ...b, warehouseId: p.id === '_new' ? '' : p.id })],
+  ['PUT', '/warehouses/:id/stocktake', (p, qs, b) => ds.inventory.editStocktake({ ...b, warehouseId: p.id })],
 
   ['GET', '/settings/terms', () => ds.settings.terms()],
   ['PUT', '/settings/terms', (p, qs, b) => ds.settings.saveTerms(b)],
@@ -284,6 +285,7 @@ const ROUTES = [
   ['POST', '/registers/:id/import', (p, qs, b) => ds.registers.importRows(p.id, b)],
   ['POST', '/registers/:id/rows/remove', (p, qs, b) => ds.registers.removeRows(p.id, b)],
   ['PUT', '/register-rows/:id', (p, qs, b) => ds.registers.updateRow(p.id, b)],
+  ['PATCH', '/register-rows/:id', (p, qs, b) => ds.registers.updateCell(p.id, b)],
   ['DELETE', '/register-rows/:id', (p) => ds.registers.removeRow(p.id)],
   ['POST', '/register-rows/:id/restore', (p) => ds.registers.restoreRow(p.id)],
   ['GET', '/relations', () => ds.relations.overview()],

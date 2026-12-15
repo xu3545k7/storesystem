@@ -133,7 +133,7 @@ export function homeView({ user, access, records, todo, proxyTodo = [], toFix = 
   return `
     ${batchIds.size > 1 ? `<div id="batch-bar" class="fixed inset-x-0 bottom-20 sm:bottom-6 z-40 flex justify-center px-3 pointer-events-none">${batchBarHtml(selected, batchIds.size, batchWord)}</div>` : ''}
     ${showNotifyBanner ? notifyBanner() : ''}
-    <p class="text-lg mb-4">您好，<b>${esc(displayName(user))}</b> ${UI.rankBadge(user)}${user.unitName ? `<span class="ml-2 text-slate-600">${esc(user.unitName)}</span>` : ''}</p>
+    <p class="text-lg mb-4">您好，<b>${esc(displayName(user))}</b>${user.unitName ? `<span class="ml-2 text-slate-600">${esc(user.unitName)}</span>` : ''}</p>
 
     ${fixSection}
     ${assetCard}
