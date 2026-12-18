@@ -89,6 +89,12 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       save: (workflowId, input) => http.put(`/drafts/${enc(workflowId)}`, input),
       remove: (workflowId) => http.del(`/drafts/${enc(workflowId)}`),
     },
+    todos: {
+      list: () => http.get('/todos'),
+      add: (input) => http.post('/todos', input),
+      update: (id, patch) => http.patch(`/todos/${enc(id)}`, patch),
+      remove: (id) => http.del(`/todos/${enc(id)}`),
+    },
     announcements: {
       list: ({ all = false } = {}) => http.get(`/announcements${all ? '?all=1' : ''}`),
       save: (a) => (a.id ? http.put(`/announcements/${enc(a.id)}`, a) : http.post('/announcements', a)),
@@ -124,6 +130,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
     records: {
       search: (query = {}) => http.get(`/records/search${toQueryString(query)}`),
       list: (query = {}) => http.get(`/records${toQueryString(query)}`),
+      schedule: (workflowId) => http.get(`/records/schedule?workflowId=${enc(workflowId)}`), // 🗓️ 流程的排班表
       get: (id) => http.get(`/records/${enc(id)}`),
       create: (workflowId, data, { quotaReason = '', warehouseId = '', onBehalfOf = '' } = {}) => http.post('/records', { workflowId, data, quotaReason, warehouseId, onBehalfOf }),
       onBehalfOptions: (workflowId) => http.get(`/records/on-behalf?workflowId=${enc(workflowId)}`),
@@ -339,6 +346,7 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       publicLink: () => http.get('/system/public'),
       setPublicLink: (on) => http.put('/system/public', { on: !!on }),
       serverInfo: () => http.get('/system/server'),
+      httpsInfo: () => http.get('/https'),
       setAutostart: (on) => http.put('/system/server', { autostart: !!on }),
       serverPower: (action) => http.post(`/system/server/${action === 'restart' ? 'restart' : 'shutdown'}`, {}),
     },

@@ -66,7 +66,7 @@ export function batchBarHtml(n, total, word = '核准') {
     </div>`;
 }
 
-export function homeView({ user, access, records, todo, proxyTodo = [], toFix = [], delegators = [], todoSort = 'wait', proxyOpen = false, workflows, announcements = [], expandedIds, annSeen = new Set(), showNotifyBanner = false, assetCard = '', batchIds = new Set(), batchSel = new Set(), batchWord = '核准' }) {
+export function homeView({ user, access, records, todo, proxyTodo = [], toFix = [], delegators = [], todoSort = 'wait', proxyOpen = false, workflows, announcements = [], expandedIds, annSeen = new Set(), showNotifyBanner = false, extraBanner = '', assetCard = '', batchIds = new Set(), batchSel = new Set(), batchWord = '核准' }) {
   const ctx = { user, access };
   const todoIds = new Set([...todo, ...proxyTodo, ...toFix].map((r) => r.id));
   const myActive = records.filter((r) => r.applicantId === user.id && isActive(r) && !todoIds.has(r.id));
@@ -132,7 +132,7 @@ export function homeView({ user, access, records, todo, proxyTodo = [], toFix = 
   const selected = [...batchSel].filter((id) => batchIds.has(id)).length;
   return `
     ${batchIds.size > 1 ? `<div id="batch-bar" class="fixed inset-x-0 bottom-20 sm:bottom-6 z-40 flex justify-center px-3 pointer-events-none">${batchBarHtml(selected, batchIds.size, batchWord)}</div>` : ''}
-    ${showNotifyBanner ? notifyBanner() : ''}
+    ${showNotifyBanner ? notifyBanner() : ''}${extraBanner}
     <p class="text-lg mb-4">您好，<b>${esc(displayName(user))}</b>${user.unitName ? `<span class="ml-2 text-slate-600">${esc(user.unitName)}</span>` : ''}</p>
 
     ${fixSection}

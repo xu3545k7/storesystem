@@ -5,8 +5,8 @@
  */
 import { $, esc } from '../shared/html.js';
 import { nowISO, ymd, fmtTime, toDateInput, relTime } from '../shared/time.js';
-import { displayName, titleLabel, isActive } from '../domain/constants.js';
-import { findTask, summaryOf, deductTaskOf, stockOutText, isRestockFlow, returnTargets, flowOf, activeTasks, waitingSince } from '../domain/workflows.js';
+import { displayName, titleLabel, isActive, actText } from '../domain/constants.js';
+import { findTask, summaryOf, deductTaskOf, stockOutText, isRestockFlow, returnTargets, flowOf, activeTasks, waitingSince, addQuotaGate, daysLink, spanDays } from '../domain/workflows.js';
 import { EVERYONE, orgSlot, slotLabel, setPersonIn, userSlot, namesOf, slotMatches, ASSIGNEE_SUPERVISOR, APPLICANT } from '../domain/assignees.js';
 import { PERMISSION_DEFS, PERMISSION_KEYS, grantUntil } from '../domain/permissions.js';
 import { grantsSection, grantUntilText } from './views/grants.js';
@@ -15,7 +15,7 @@ import { userDelegationsSection } from './views/delegations.js';
 import { createAccess } from '../core/access.js';
 import { validateFormData, validateNewUser, validatePassword, validateTitle, validateExt } from '../core/validation.js';
 import { validateWorkflow, validateArchiveTarget, validateUnit, newId, newFieldKey, ITEM_TYPES } from '../core/workflow-rules.js';
-import { templateFromFlow, templateFromSelection, insertTemplate, applyTemplateAsBase, BUILTIN_TEMPLATES } from '../domain/workflow-templates.js';
+import { templateFromFlow, templateFromSelection, insertTemplate, applyTemplateAsBase, templateStats, BUILTIN_TEMPLATES } from '../domain/workflow-templates.js';
 import { buildArchiveIndex } from '../core/query.js';
 import { UI } from './components.js';
 import { scrollSnapshot, scrollRestore } from './keep-scroll.js';
@@ -25,15 +25,16 @@ import { headerView, mobileMenuSheet, visibleMenu, RECORDS_MENU } from './views/
 import { finderModal, finderList, finderSearch } from './views/finder.js';
 import { helpPanel, helpLog, helpText, HELP_QUICK } from './views/helpdesk.js';
 import { HELP_TOPICS, HELP_FAQ, RECORD_ID_RE, CONTACT_RE, isGreet, isThanks, normalizeAsk, helpMatch, matchWorkflows, matchItems, matchUnits, matchEntries } from '../domain/helpdesk.js';
-import { supervisorChain } from '../domain/units.js';
-import { wizardView } from './views/workflow-wizard.js';
-import { buildWizardDraft, currentStep, prevStep, splitList, guessFieldType, pruneAnswers, fieldSuggestions } from '../domain/workflow-wizard.js';
+import { supervisorChain, nearestSupervisors } from '../domain/units.js';
+import { wizardView, opAnswerText, slotsText } from './views/workflow-wizard.js';
+import { applyOps, opNext, opDone, findTask as wizFindTask } from '../domain/wizard-ops.js';
+import { buildWizardDraft, currentStep, prevStep, splitList, guessFieldType, pruneAnswers, fieldSuggestions, rejectChoices, rejectText, rejectUnfinished, sameReject, usedLabels, condChoices as wizCondChoices, extraDeadlineActs, blockMenu, dropBlock, blockAt } from '../domain/workflow-wizard.js';
 import { SYSTEM_MENU } from './views/panels.js';
 import { loginView } from './views/login.js';
 import { homeView, batchBarHtml } from './views/home.js';
 import { changeAccessNode, setAccessNode, accessPicked } from './access-tree.js';
 import { recalcOutputs, formModal, stepFillModal, readDeadlines, readFormInput, readFormWarehouse, showFieldErrors, quotaBoxHtml, linesSumHtml, LINE_ON, LINE_OFF, pickInfoHtml, pickGroups, pickGrid } from './views/form.js';
-import { recordLines, toMultiItem } from '../domain/item-lines.js';
+import { recordLines, toMultiItem, fieldText } from '../domain/item-lines.js';
 import { searchWords } from '../shared/search.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { unitsView, unitModal } from './views/units.js';
@@ -81,9 +82,10 @@ import { relationsView, relationModel, relationSheet, sheetOptions, RELATION_FIE
 import { suggestGroups, pairKey, nameKey, RELATION_KINDS } from '../domain/relations.js';
 import { notifyCategory } from '../domain/notifications.js';
 import { databaseView, browseView, archiveTargetModal, archiveLocRow, amendModal, jsonModal, DB_TABLES, cellText } from './views/database.js';
-import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN, setPreviewUnits, condTarget, ADV_OPEN, advKey, notifyPreviewHtml } from './views/workflow-editor.js';
+import { workflowListView, workflowEditorView, workflowCanvasView, canvasBlockModal, canvasBlockBody, DEDUCT_WHEN, setPreviewUnits, condTarget, ADV_OPEN, advKey, advSecKey, notifyPreviewHtml } from './views/workflow-editor.js';
 import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, varNames } from '../domain/notify-vars.js';
-import { condFields, COND_OPS, TIMEOUT_TYPES, TIMEOUT_MAX_LEVELS, timeoutLevels, nextLevelAfter, deadlineTargets, cleanDeadline, fixElses, stageGroups } from '../domain/conditions.js';
+import { condFields, COND_OPS, TIMEOUT_TYPES, TIMEOUT_MAX_LEVELS, timeoutLevels, nextLevelAfter, deadlineTargets, cleanDeadline, fixElses, stageGroups, setSourceNamer, newTimeCond, isTimeRule, timeTypeOf, QUOTA_FIELD, TIME_COND_LABEL, flowChecksText, timeCondText, sendLimits, whenMet, leafRules, dropRules, isAny, DUP_FIELD, SUM_FIELD, WHO_FIELD, NOW_FIELD, TODAY, REF_OPS, opsOfKind, condKind, newCondRule, ruleOpChanged, MAX_RULES, rejectExit } from '../domain/conditions.js';
+import { autoMapSubflow } from '../domain/subflow.js';
 import { setFileSrc, fileChips, readFiles } from './views/attachments-ui.js';
 import { FILE_LIMITS, sizeText } from '../domain/attachments.js';
 import { templateSidebar, templateModal, templatePanelBody, saveTemplateForm, editTemplateForm, flowPickForm } from './views/workflow-templates.js';
@@ -92,6 +94,8 @@ import { accountView, myAccessItems, personAccessSection, jumpConfirmModal, forc
 import { ASSET_STATUS, CHECK_RESULTS, usedYears } from '../domain/assets.js';
 import { assetsView, assetCategoryModal, assetFormModal, assetTransferModal, assetStatusModal, assetReportModal, assetDetailModal, assetTodoCard } from './views/assets.js';
 import { accountMenu, notificationsPanel } from './views/panels.js';
+import { httpsGuide, httpsBanner } from './views/https-guide.js';
+import { todoSection, todoHomeCard } from './views/todos.js';
 import { auditView } from './views/audit.js';
 import { reportsView, reportRange, reportSheets, restockModal } from './views/reports.js';
 import { tablesOds, tablesCsv, tablesXlsx } from '../core/table-file.js';
@@ -99,8 +103,12 @@ import { previewModal, previewTable, printSheet } from './views/preview.js';
 import { importRowsFromBook, importTemplateSheets, importStartModal, importPreview, importResultSheet } from './views/user-import.js';
 import { setupView } from './views/setup.js';
 import { guessCategory, splitWords, OTHER_GROUP, TYPE_NAME_MAX } from '../domain/item-groups.js';
-import { blankRegister, nextFieldKey, cellText as regCellText, registerSheet, rowMatches, rowFilterMatch, activeFilters, sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, importPlan, findHeader, registerTemplate } from '../domain/registers.js';
+import { blankRegister, nextFieldKey, cellText as regCellText, registerSheet, rowMatches, rowFilterMatch, activeFilters, sortRows, cleanSort, sortType, sortLabel, dirLabel, DEFAULT_SORT, importPlan, findHeader, registerTemplate, REG_LIMITS } from '../domain/registers.js';
 import { registersView, rowModal, registerEditModal, importModal, cellEditor } from './views/registers.js';
+import { regViewSwitch, recordScheduleView } from './views/register-schedule.js';
+import { splitOptions } from './views/options-editor.js';
+import { guessConflict, conflictOn, rulesOf, newRule, RULE_TYPES, RULE_MAX, scopeText } from '../domain/conflicts.js';
+import { schedStep, moveSet } from '../domain/schedule.js';
 import { itemTypesModal, typeOfItem } from './views/item-types.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -174,6 +182,7 @@ export function createApp(ds, config) {
     /* ================= 啟動 ================= */
     async init() {
       this.registerServiceWorker();
+      setSourceNamer((src) => this._srcName(src)); // 🔀 條件「撞到「值班表」」的名字
       this.notifier = createNotifier({
         onOpenRecord: (n) => this.openNotification(n.id, n.recordId, n.link?.view, n.link?.warehouseId),
         onOpenList: () => this.openNotifications(),
@@ -303,12 +312,15 @@ export function createApp(ds, config) {
     showEvents(events = []) {
       for (const ev of events) {
         if (ev.type === 'notify') UI.toast(`📣 ${ev.label} → ${ev.names}`, 'notify');
+        if (ev.type === 'repeat') UI.toast(`👤 ${ev.note.replace(/，這一關自動通過$/, '')}，「${ev.label}」${ev.partial ? '他那一位也一起通過了，接著輪下一位' : '也一起通過了'}`, 'info', { duration: 6000 });
+        if (ev.type === 'wait') UI.toast(`⏳ ${ev.note}`, 'info', { duration: 6000 });
+        if (ev.type === 'nosup') UI.toast(`⏭「${ev.label}」跳過：${ev.note.replace(/，這一關跳過$/, '')}`, 'info', { duration: 6000 });
         if (ev.type === 'register' && ev.register) UI.toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
         if (ev.type === 'archive') UI.toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
         if (ev.type === 'reject') UI.toast(`✖ ${ev.recordId} 已駁回，流程結束`, 'error');
         if (ev.type === 'return') UI.toast(ev.to ? `↩ ${ev.recordId} 已退回「${ev.to}」重新處理` : `↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
         if (ev.type === 'problem') UI.toast(`⚠️ 已回報「${ev.label}」有問題${ev.names ? `，已通知 ${ev.names}` : ''}`, 'warn', { duration: 6000 });
-        if (ev.type === 'remind') UI.toast(`🔔 已提醒 ${ev.names} 確認「${ev.label}」`, 'notify');
+        if (ev.type === 'remind') UI.toast(`🔔 已提醒 ${ev.names} ${actText('', '確認', ev.label)}`, 'notify');
         if (ev.type === 'stockout') UI.toast(`📦 已自動扣庫存：${ev.label}`, 'success');
         if (ev.type === 'stockin') UI.toast(`📥 已入庫：${ev.label}`, 'success');
         if (ev.type === 'stockfix') UI.toast(ev.restock ? `📥 倉庫裡沒有這個品項，已交給倉庫管理人員補入庫（${ev.label}）` : `📦 帳上庫存不夠扣，已交給倉庫管理人員補扣帳（${ev.label}）`, 'warn', { duration: 8000 });
@@ -337,6 +349,7 @@ export function createApp(ds, config) {
       setPreviewUnits(this.units); // 流程預覽上的條件：「申請人的單位 是 一堂」
       this.announcements = await ds.announcements.list();
       this.drafts = await ds.drafts.list().catch(() => []); // 📝 填到一半的申請單
+      this.todos = await ds.todos.list().catch(() => []); // 📌 自己記的待辦
       this.catalog = await ds.inventory.catalog();
       this.warehouses = await ds.warehouses.list(); // 看得到的倉庫（附 canView / canManage）
       this.assetSummary = await ds.assets.summary(); // 🏷️ 財產：我保管幾件、要處理幾件
@@ -393,6 +406,7 @@ export function createApp(ds, config) {
       const todo = records.filter((r) => this.access.ownTasks(user, r).length);
       const proxyTodo = records.filter((r) => !this.access.ownTasks(user, r).length && this.access.proxyTasks(user, r).length);
       const toFix = records.filter((r) => r.applicantId === user.id && r.status === 'RETURNED'); // ↩ 被退回、等自己補正
+      this._sysTodo = this._systemTodos({ todo, toFix });
       this._headerArgs = {
         user, access: this.access, view: this.state.view, todoCount: todo.length + toFix.length,
         unread: notifications.filter((n) => !n.read).length, subtitle: this.subtitle(),
@@ -422,7 +436,13 @@ export function createApp(ds, config) {
           break;
         case 'settings': {
           const [users, deleted] = await Promise.all([ds.users.list(), ds.workflows.deleted()]);
-          main.innerHTML = workflowListView({ workflows, users, archives, warehouses: this.warehouses, org: this.org, deleted });
+          main.innerHTML = workflowListView({ workflows, users, archives, warehouses: this.warehouses, org: this.org, deleted, justSaved: this._wfJustSaved || '' });
+          // ✨ 剛存好的流程：捲到那一張（新的排在最後面，不捲會以為不見了）
+          if (this._wfJustSaved) {
+            const card = main.querySelector(`[data-wf-card="${CSS.escape(this._wfJustSaved)}"]`);
+            this._wfJustSaved = '';
+            if (card) setTimeout(() => card.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80); // 等精靈視窗關掉、畫面排好
+          }
           break;
         }
         case 'database': {
@@ -611,7 +631,8 @@ export function createApp(ds, config) {
             ...ctx, records, todo, proxyTodo, toFix, delegators: this.session.delegators || [], todoSort: this.todoSort, proxyOpen: !!this.proxyOpen,
             workflows, announcements: this.announcements, expandedIds: this.expandedAnnouncements, annSeen: this._annSeen(this.announcements),
             showNotifyBanner: this.notifier.desktopStatus() === 'default' && !this.notifier.prefs.bannerDismissed,
-            assetCard: assetTodoCard(this.assetSummary),
+            extraBanner: this._httpsBannerOn() ? httpsBanner() : '',
+            assetCard: todoHomeCard(this.todos) + assetTodoCard(this.assetSummary),
             ...this._batchCtx(todo),
           });
       }
@@ -702,10 +723,12 @@ export function createApp(ds, config) {
      */
     jumpTo(view, { warehouseId = '', tab = '', wf = '' } = {}) {
       const from = this.state.view;
+      const wizard = !!this._wiz && UI.isModalOpen() && !!$('#wiz'); // 💬 新增流程答到一半跳出去：回來時接著問
       if (from !== view && !this.returnTo?.unsaved) {
         this.returnTo = from === 'workflow-edit'
           ? { view: from, label: this.editor.draft?.id ? `流程「${this.editor.draft.name}」還在編輯中` : '新增中的流程', unsaved: true }
-          : { view: from, label: `從「${VIEW_LABELS[from] || '原本的畫面'}」過來`, unsaved: false, inv: from === 'inventory' ? { ...this.state.inv } : null };
+          : wizard ? { view: from, label: '💬 新增流程：答好的都留著', unsaved: false, wizard: true }
+            : { view: from, label: `從「${VIEW_LABELS[from] || '原本的畫面'}」過來`, unsaved: false, inv: from === 'inventory' ? { ...this.state.inv } : null };
       }
       if (view === 'inventory' && warehouseId) this.state.inv = { ...emptyInv(), warehouseId, tab: tab || 'stock' };
       if (view === 'history' && wf) this.state.filters = { ...emptyFilters(), wf };
@@ -730,6 +753,7 @@ export function createApp(ds, config) {
         this.state.view = r.view;
         await this._render();
         window.scrollTo({ top: 0 });
+        if (r.wizard) await this.openWorkflowWizard();
       });
     },
 
@@ -1216,7 +1240,44 @@ export function createApp(ds, config) {
         + '變數 插入變數 申請人 品項 申請物 通知申請人 通知倉庫 通知領取 備貨', run: () => { this.navTo('settings'); UI.toast('💬 點要改的流程 → 點步驟 →「通知內容」下面的「＋ 插入變數」（{下週三}、{申請人}、欄位…）', 'info'); } });
       if (can('workflow.manage')) add({ kind: 'action', label: '📝 通知完要對方回填（倉庫填可提供時間）', sub: '⚙️ 流程設定 › 點「通知倉庫備貨」› 📝 通知完要對方回填？→ 改成要回填的步驟', keys: '回填 回覆 可提供時間 可領取時間 倉庫填時間 倉庫回覆 填時間 回覆時間 備貨 通知倉庫 倉庫備貨 約時間 安排時間 領物時間 領取時間 '
         + '通知完 要回覆 要填 改成處理', run: () => { this.navTo('settings'); UI.toast('📝 點要改的流程 → 點「通知倉庫備貨」→「📝 通知完要對方回填？」→「改成要回填的步驟」', 'info'); } });
-      if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
+      if (can('register.manage') || can('workflow.manage')) add({ kind: 'action', label: '🗓️ 時間・排班表（值班表、借用、請假）', sub: '📒 登記表 › ⚙️ 設定欄位 › 🗓️ 時間・排班表；流程：⚙️ 流程設定 › ④ 其他 › 🗓️ 時間・排班表', keys: '時間衝突 時間重疊 衝突 重疊 撞期 同時段 同一時間 重複登記 重複借 重複請假 重複排班 值班 值班表 排班 班表 輪班 夜班 跨夜 '
+        + '會議室重疊 公務車重疊 借用重疊 同時借 預約衝突 請假重疊 時段 擋下來 不能重疊 資料衝突 時間不能重疊 時間規則', run: () => { if (can('register.manage')) { this.navTo('registers'); UI.toast('🗓️ 打開登記表 →「⚙️ 設定欄位」→「🗓️ 時間・排班表」打開；流程在 ⚙️ 流程設定 → ④ 其他', 'info'); } else { this.navTo('settings'); UI.toast('🗓️ 點要改的流程 → ④ 其他 →「🗓️ 時間・排班表」（打開就會在申請後面加「時間重疊 → 🚫 駁回」）', 'info', { duration: 8000 }); } } });
+      if (can('register.manage') || can('workflow.manage')) add({ kind: 'action', label: '🔀 條件 → 🚫 駁回：時間衝突、次數、時數、休息、連續、超過上限', sub: '流程：把 🔀 條件拖到箭頭上 › 🚦 送出時檢查 › 接「🚫 駁回」或多一關審核；登記表：🗓️ 時間・排班表 › 🔀 條件 › 擋下來／只提醒', keys: '規則 拘束 約束 限制 上限 次數上限 時數上限 工時 每週最多 每月最多 最多幾次 最多幾小時 休息 中間休息 至少隔 夜班休息 連續 連續上班 最多連續 '
+        + '缺人 人力不足 每天至少 至少幾人 跟別的表 跟值班表 請假撞值班 值班撞請假 不能跟 只提醒 提醒就好 擋下來 同時最多 同時幾間 駁回 自動駁回 馬上駁回 直接駁回 不能送出 擋住 條件駁回 送出時檢查 超過上限 超量 超量審核 申請後面',
+        run: () => { if (can('workflow.manage')) { this.navTo('settings'); UI.toast('🔀 點要改的流程 → ③ 上面「🚫 駁回」點一下＝加在申請後面，再選條件（🚦 送出時檢查：時間重疊、次數超過、超過單位上限…）', 'info', { duration: 9000 }); } else { this.navTo('registers'); UI.toast('🔀 打開登記表 →「⚙️ 設定欄位」→「🗓️ 時間・排班表」→「＋ 加條件」', 'info', { duration: 8000 }); } } });
+      if (can('workflow.manage')) {
+        const tip = (t) => () => { this.navTo('settings'); UI.toast(t, 'info', { duration: 9000 }); };
+        add({ kind: 'action', label: '🔀 條件：重複、累計、格式、比日期、申請人是誰、或', sub: '⚙️ 流程設定 › 🔀 條件拖到箭頭上（或 🚫 駁回）› 選要看什麼（分類收起來）；「或…」＝其中一個符合就好', keys: '重複 不能重複 單號重複 發票重複 發票號碼 車牌 重複申請 唯一 累計 加起來 每月累計 每人每月 額度 總共超過 格式 格式不對 手機格式 email 身分證 統編 統一編號 檢查碼 '
+          + '日期比較 提前申請 提前幾天 比今天 結束比開始早 欄位互比 跟別的欄位比 星期幾 週末 申請人是誰 某個職稱 特定的人 送出時間 幾點送出 下班後 或 或者 其中一個符合 任一條件 條件或',
+          run: tip('🔀 點要改的流程 → 把 🔀 條件拖到箭頭上（或點 🚫 駁回）→ 選要看什麼：🚦 送出時檢查（🧾 重複、➕ 累計）、📝 欄位（格式不對、跟今天或別的欄位比）、🙋 申請人；旁邊「或…」＝其中一個符合就好') });
+        add({ kind: 'action', label: '🤝 同時好幾步：其中一個（N 個）完成就往下', sub: '⚙️ 流程設定 › 同一欄上面「都完成才往下／其中一個完成就往下」', keys: '其中一個完成 其中一個核准 任一個完成 一個就好 幾個完成 不用等全部 先到先審 會簽 同時審核 兩個完成',
+          run: tip('🤝 點要改的流程 → 同一欄有好幾個審核／處理／確認時，上面選「其中一個完成就往下」') });
+        add({ kind: 'action', label: '👤 交給表單裡填的人（例如職務代理人審）', sub: '⚙️ 流程設定 › 點步驟 › 選人：最上面「👤「欄位」填的人」', keys: '表單裡填的人 表單裡選的人 填的人 職務代理人審 代理人確認 申請人選的 自己選審核人 指定處理人 選維修人員',
+          run: tip('👤 申請表要有「👤 人員」欄位 → 點步驟 → 選人的地方最上面「👤「職務代理人」填的人」') });
+        add({ kind: 'action', label: '🚧 處理可以按「無法處理」（修不好改走別的路）', sub: '⚙️ 流程設定 › 點 🛠️ 處理步驟 › 🚧 可以按「無法處理」；箭頭寫「這一步 無法處理」＝改走那條', keys: '無法處理 修不好 辦不到 做不到 處理失敗 請外包 改走別的 沒辦法處理 失敗',
+          run: tip('🚧 點要改的流程 → 點 🛠️ 處理步驟 → 打開「🚧 可以按「無法處理」」；要改走別的路，在後面的箭頭寫「這一步 無法處理」') });
+        add({ kind: 'action', label: '🧩 開另一張單（子流程：採購核准後開請款）', sub: '⚙️ 流程設定 › 工具列「🧩 開另一張單」拖進流程 › 選流程、欄位怎麼帶、等不等它辦完', keys: '開另一張單 子流程 自動開單 接著開 連動開單 另一個流程 請款 採購後 開單 帶欄位',
+          run: tip('🧩 點要改的流程 → 工具列「🧩 開另一張單」拖進流程 → 選要開哪個流程、欄位從哪裡帶、等不等它辦完') });
+      }
+      if (can('workflow.manage')) add({ kind: 'action', label: '🎯 聊天新增流程：點不滿意的那一格改（加一步、同時、分岔、駁回改走、條件、期限、欄位、換人）', sub: '＋ 新增流程（💬）› 最後整個流程：點那一格 → 選要改什麼，一題一題回答（方塊能做的聊天都做得到）', keys: '同時 平行 分岔 好幾條路 駁回改走 複審 而且 好幾個條件 多段期限 自動駁回 自動計算 輪流 登記表 加一步 前面加 後面加 插入一段 從模板插入 插入模板 欄位對應 輪到時不通知 書籤 每一步 這一格 哪一格 不滿意 點一格 改某一步 改這一步 這一步 途中填寫 中途填寫 要填的資料 處理結果 核定 填寫欄位 加欄位 步驟條件 什麼時候才要 跳過這一步 步驟期限 這一步期限 聊天 精靈 一題一題',
+        run: () => this.openWorkflowWizard() });
+      if (can('workflow.manage')) add({ kind: 'action', label: '⏳ 確認等日期過了再請他按（請假結束後才確認銷假）', sub: '⚙️ 流程設定 › 點確認步驟 › 什麼時候請他確認', keys: '銷假 已銷假 確認銷假 什麼時候確認 等日期 等到 結束日期 結束後 假放完 回來後 還車後 晚點確認 延後確認 不要馬上確認',
+        run: () => { this.navTo('settings'); UI.toast('⏳ 點要改的流程 → 點「👍 確認」那一步 →「什麼時候請他確認」選「等「結束日期」過了」', 'info', { duration: 9000 }); } });
+      if (can('workflow.manage')) add({ kind: 'action', label: '⚠ 主管那一關找不到人（主管的主管、上級單位）', sub: '⚙️ 流程設定：方塊上的 ⚠；🗺️ 組織圖 › 單位 › 主管、⬆ 上級單位', keys: '主管的主管 往上 上級單位 找不到主管 沒有主管 跳過 自動通過 一路往上簽 組織圖要補',
+        run: () => { this.navTo(can('unit.manage') ? 'units' : 'settings'); UI.toast('⚠ 主管那一關沿著組織圖的主管、「⬆ 上級單位」找；設好就找得到人', 'info', { duration: 8000 }); } });
+      add({ kind: 'action', label: '🗓️ 排班表：誰哪天值班、請假，哪裡衝突', sub: '📒 登記表、📋 紀錄選一個流程（有開 🗓️ 時間・排班表的）› 🗓️ 排班表：週／月，不符合條件標紅、黃，缺人標出來', keys: '排班表 班表 值班表 排班 值班 輪班 誰值班 哪天值班 這週誰值班 看衝突 看重疊 哪裡重疊 直接看衝突 換班 調班 換人 換天 複製班 '
+        + '週表 月表 一週 整個月 月曆 行事曆 日曆 會議室 公務車 借用 預約 時段表 誰請假 請假表 哪天有空 有空 缺人', run: () => this.run(async () => {
+        const regs = this._allowed?.registers !== false ? (await ds.registers.list({})).registers.filter((r) => conflictOn(r.conflict)) : [];
+        const wfs = (this.workflows || []).filter((w) => conflictOn(w.conflict));
+        if (regs.length + wfs.length === 1) { if (regs.length) this.regJump(regs[0].id); else this.recSchedOpen(wfs[0].id); return; }
+        if (!regs.length && wfs.length) { this.goHistory({}); UI.toast(`🗓️ 上面「流程類型」選（${wfs.map((w) => w.name).join('、')}），下面就是排班表`, 'info', { duration: 8000 }); return; }
+        this.navTo('registers');
+        UI.toast(regs.length ? `🗓️ 點有開「🗓️ 時間・排班表」的登記表（${regs.map((r) => r.name).join('、')}），上面切「🗓️ 排班表」${wfs.length ? `；流程（${wfs.map((w) => w.name).join('、')}）在 📋 紀錄選那個流程` : ''}` : '🗓️ 登記表或流程要先打開「🗓️ 時間・排班表」才有排班表', 'info', { duration: 9000 });
+      }) });
+      if (can('register.manage') || can('workflow.manage')) add({ kind: 'action', label: '🔽 下拉選單的選項', sub: '加「🔽 下拉選單」欄位 › 選項：打一個按 Enter、一次貼好幾個、✏️ 一次修改排順序', keys: '下拉選單 下拉 選單 選項 加選項 改選項 設定選項 選項在哪 可以選的 選單內容 選項順序 刪選項', run: () => { this.navTo(can('workflow.manage') ? 'settings' : 'registers'); UI.toast('🔽 加或點「🔽 下拉選單」欄位 → 下面「選項」直接打、按 Enter', 'info'); } });
+      if (can('workflow.manage')) add({ kind: 'action', label: '⏰ 逾時：放太久沒人處理', sub: '⚙️ 流程設定 › 點步驟 › ⚙️ 進階：提醒、轉給代理人、通知主管（💬 可以自己寫通知的話）；要分好幾段或讓前面的人定期限，在逾時裡的「⚙️ 進階選項」', keys: '逾時 期限 提醒 催 太久 沒人處理 轉人 代理人 升級 分段 好幾段 第二段 通知主管 自動通過 逾時通知 提醒內容 自己寫通知 催的話', run: () => { this.navTo('settings'); UI.toast('⏰ 點要改的流程 → 點步驟 → ⚙️ 進階 →「＋ 設定逾時」；要分好幾段（例如 3 天提醒 → 7 天轉人 → 14 天通知主管）打開逾時裡的「⚙️ 進階選項」', 'info'); } });
+      add({ kind: 'action', label: '📌 我的待辦（自己記的事、到期提醒）', sub: '🔔 通知中心最上面：系統的待辦＋自己記的，打一件事按 Enter、📅 選日期、打勾＝做完', keys: '待辦 待辦事項 待辦清單 代辦 我的待辦 自己記 備忘 備忘錄 記事 便條 提醒 提醒我 到期 記下來 記一件事 todo 打勾 要做的事', suggest: true, run: () => this.openTodos() });
+      add({ kind: 'action', label: '🔒 手機改用 https（才收得到通知）', sub: '每支手機裝一次根憑證，再用 https 網址打開；系統管理員先在架系統的電腦雙擊 https.command', keys: 'https http 安全連線 不安全 憑證 根憑證 描述檔 加密 ssl tls 手機通知 手機收不到通知 收不到通知 跳通知 沒有跳出來 加入主畫面 主畫面 推播 不是私人連線 連線不安全 https.command', run: () => this.openHttpsGuide() });
       add({ kind: 'action', label: '💬 客服小幫手', sub: '問問題、查我的單到哪了、各單位電話、找真人', keys: '客服 幫忙 問題 問 協助 小幫手 聊天 電話 進度', suggest: true, run: () => this.openHelp() });
       add({ kind: 'action', label: '🌙 深色／淺色模式', sub: '切換畫面顏色', keys: '深色 淺色 夜間 主題 顏色', run: () => this.toggleTheme() });
       add({ kind: 'action', label: '🔑 改密碼、改帳號', sub: '👤 我的帳號', keys: '密碼 帳號 登入', run: () => this.jumpTo('account') });
@@ -1455,7 +1516,9 @@ export function createApp(ds, config) {
     /** 📥 我要處理的：等最久的先 */
     _helpTodo() {
       const d = this._helpData();
-      if (!d.todo.length) return { html: '目前沒有等你處理的單 🎉' };
+      const mine = (this.todos || []).filter((t) => !t.done).length;
+      const pin = this._helpGo(`📌 我自己記的待辦${mine ? `（${mine} 件）` : ''}`, () => this.openTodos());
+      if (!d.todo.length) return { html: '目前沒有等你處理的單 🎉', acts: [pin] };
       const user = this.user();
       const since = (r) => String(waitingSince(r, this.access.ownTasks(user, r)) || '');
       const list = [...d.todo].sort((a, b) => since(a).localeCompare(since(b)));
@@ -1464,7 +1527,7 @@ export function createApp(ds, config) {
       return {
         html: `有 <b>${list.length}</b> 張等你處理（等最久的在前面）：${batch > 1 ? '<span class="block text-sm text-slate-600">☑ 好幾張要核准：首頁卡片右上角勾起來，按「✔ 一起核准」。</span>' : ''}`,
         rows: shown.map((r) => this._helpRecRow(r)),
-        acts: [this._helpGo('🏠 到首頁處理', () => { this.go('home'); setTimeout(() => $('#h-todo')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 300); })],
+        acts: [this._helpGo('🏠 到首頁處理', () => { this.go('home'); setTimeout(() => $('#h-todo')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 300); }), pin],
       };
     },
     /** 📝 我要申請：草稿、可以申請的（多的先選分類） */
@@ -1539,11 +1602,14 @@ export function createApp(ds, config) {
         case '@human': return this._helpSay('🙋 找真人', () => this._helpHuman());
         case '@units': return this._helpSay('📞 各單位電話', () => this._helpUnits());
         case 'drafts': return (this.drafts || []).length ? this._helpSay('📝 我的草稿', () => this._helpApply()) : null;
+        case 'todos': return this._helpGo('📌 打開我的待辦', () => this.openTodos(), true);
         case 'history-mine': return this._helpGo('🙋 我申請的單', () => this.goHistory({ mine: '1' }));
         case 'history': return this._helpGo('📋 紀錄', () => this.go('history'));
         case 'account': return this._helpGo('👤 我的帳號', () => this.jumpTo('account'));
         case 'delegate': return this._helpGo('🧑‍🤝‍🧑 設定職務代理人', () => this.jumpTo('account'), true);
-        case 'notify': return this.notifier.desktopStatus() === 'default' ? { label: '🔔 開啟系統通知', primary: true, run: () => this.enableDesktopNotify() } : null;
+        case 'notify': return this.notifier.desktopStatus() === 'default' ? { label: '🔔 開啟系統通知', primary: true, run: () => this.enableDesktopNotify() }
+          : this.notifier.desktopStatus() === 'insecure' ? { label: '🔒 手機改用 https', primary: true, run: () => this.openHttpsGuide() } : null;
+        case 'https': return { label: '🔒 手機改用 https', primary: true, run: () => this.openHttpsGuide() };
         case 'theme': return { label: '🌙 切換深色／淺色', run: () => this.toggleTheme() };
         case 'finder': return { label: '🔍 找功能', run: () => this.openFinder() };
         case 'inventory': return allowed.inventory ? this._helpGo('📦 庫存', () => this.go('inventory')) : null;
@@ -1568,12 +1634,12 @@ export function createApp(ds, config) {
       const units = (this.units || []).filter((u) => u.active !== false);
       const names = Object.assign({}, ...units.map((u) => u.supervisorPeople || {}));
       const findUnit = (id) => units.find((u) => u.id === id) || null;
-      const chain = supervisorChain(findUnit, (id) => !!names[id], user.unitId, user.id);
+      const boss = nearestSupervisors(supervisorChain(findUnit, (id) => !!names[id], user.unitId, user.id));
       const rows = [];
-      if (chain[0]?.length) {
-        const from = units.find((u) => (u.supervisors || []).includes(chain[0][0]));
+      if (boss.length) {
+        const from = units.find((u) => (u.supervisors || []).includes(boss[0]));
         const upper = from && from.id !== user.unitId;
-        rows.push({ html: `👤 ${upper ? '上級' : '你的單位'}主管：<b>${esc(chain[0].map((id) => names[id]).join('、'))}</b>${from ? `<span class="block text-sm text-slate-600">🏢 ${esc(from.name)}${from.phone ? `・📞 ${esc(from.phone)}` : ''}${from.location ? `・📍 ${esc(from.location)}` : ''}</span>` : ''}` });
+        rows.push({ html: `👤 ${upper ? '上級' : '你的單位'}主管：<b>${esc(boss.map((id) => names[id]).join('、'))}</b>${from ? `<span class="block text-sm text-slate-600">🏢 ${esc(from.name)}${from.phone ? `・📞 ${esc(from.phone)}` : ''}${from.location ? `・📍 ${esc(from.location)}` : ''}</span>` : ''}` });
       }
       if (user.role === 'admin') rows.push({ html: '🛠️ 你是系統管理員：權限、帳號、流程都可以自己改。' });
       else rows.push({ html: '🛠️ 系統、權限、帳號的問題：寫下需要什麼，系統管理員會收到通知。', acts: [{ label: '🙋 請系統管理員協助', primary: true, run: () => this.requestHelp('💬 客服') }] });
@@ -1659,12 +1725,37 @@ export function createApp(ds, config) {
       });
     },
 
+    /* ================= 🔒 手機改用 https（server/https_cert.py） ================= */
+    /** 手機用 http 連、這台有另外開 https：首頁提醒改用 https（第一次進首頁時問一次伺服器） */
+    _httpsBannerOn() {
+      if (config.DATA_SOURCE !== 'api' || window.isSecureContext || this.notifier.prefs.httpsBannerDismissed) return false;
+      if (!window.matchMedia?.('(pointer: coarse)').matches) return false; // 電腦照常用 http
+      if (this._https === undefined) {
+        this._https = null;
+        ds.system.httpsInfo().then((i) => { this._https = i || null; if (i?.port && this.state.view === 'home' && !this.state.openRecordId) this._render({ live: true }).catch(() => {}); }).catch(() => {});
+      }
+      return !!this._https?.port;
+    },
+    async openHttpsGuide() {
+      if (location.protocol === 'https:') return UI.toast('🔒 現在已經是 https 連線了', 'success');
+      const info = config.DATA_SOURCE === 'api' ? await ds.system.httpsInfo().catch(() => null) : null;
+      if (info) this._https = info;
+      const ua = navigator.userAgent;
+      const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      UI.openModal(httpsGuide(info, { ios, android: /Android/i.test(ua), canServer: !!this._allowed?.server }), { label: '手機改用 https' });
+    },
+    dismissHttpsBanner() {
+      this.notifier.setPref('httpsBannerDismissed', true);
+      UI.toast('之後要改，在「👤 我的帳號 → 🔔 通知設定」', 'info');
+      this.render();
+    },
+
     /* ================= 通知設定 ================= */
     async enableDesktopNotify() {
       const result = await this.notifier.requestDesktop();
       if (result === 'granted') UI.toast('✓ 已開啟系統通知', 'success');
       else if (result === 'denied') UI.toast('通知已被瀏覽器封鎖，可到瀏覽器的網站設定開啟', 'warn');
-      else if (result === 'insecure') UI.toast('現在不是 https 連線，瀏覽器不讓網頁跳通知（見「我的帳號 → 通知設定」的說明）', 'warn', { duration: 9000 });
+      else if (result === 'insecure') UI.toast('現在不是 https 連線，瀏覽器不讓網頁跳通知', 'warn', { duration: 9000, action: { label: '🔒 怎麼改', onClick: () => this.openHttpsGuide() } });
       this.notifier.setPref('bannerDismissed', true);
       if (UI.isModalOpen()) this.openAccountMenu();
       await this.render();
@@ -1716,6 +1807,8 @@ export function createApp(ds, config) {
         me: this.user()?.name || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name), // 姓名、單位欄位先帶入自己的
         draft: draft ? { when: fmtTime(draft.updatedAt) } : null,
         onBehalf: canBehalf && !resubmit ? { value: draft?.onBehalfOf || '', name: draft?.onBehalfName || '', selfOk: this.access.canStart(me, workflowId) } : null,
+        // ⏱️ 時間規則：說明＋「🗓️ 看排班表」（先看哪天有空再填）
+        sched: conflictOn(wf.conflict) ? { text: flowChecksText(wf.stages || [], { only: (r) => isTimeRule(r.field), scope: scopeText(wf.conflict, wf.fields) }) || '🗓️ 這個業務有排班表' } : null,
       }), { label: resubmit ? `補正 ${resubmit.id}` : `${wf.name}申請表`, wide: true, onClose: () => this._draftFlush() });
       const form = $('#wf-form');
       form.addEventListener('submit', (e) => { e.preventDefault(); this.submitForm(wf); });
@@ -1723,6 +1816,9 @@ export function createApp(ds, config) {
       this._draftCtx = resubmit ? null : { wf, dirty: false, saved: !!draft, initial: JSON.stringify(readFormInput(wf)) };
       if (this._draftCtx) ['input', 'change'].forEach((ev) => form.addEventListener(ev, (e) => { if (e.target.id !== 'wf-onbehalf' && !e.target.closest?.('[data-gp-panel]')) this._draftQueue(); }));
       if (canBehalf && !resubmit) this.loadOnBehalf(wf, draft?.onBehalfOf || '');
+      if (wf.fields.some((f) => f.type === 'person')) this._fillPeople();
+      this._linkDays(wf);
+      this._linkLimits(wf, form);
       this._quota = null;
       if (wf.quota?.enabled || wf.inventory?.enabled) {
         // 品項或數量改變時，即時檢查庫存與單位上限（需求說明欄位本身不觸發）
@@ -1733,6 +1829,99 @@ export function createApp(ds, config) {
         this.refreshQuota(wf);
         this._fillPickInfo(wf);
       }
+    },
+
+    /**
+     * 🚫 送出時會擋下來的數字限制（「天數」最多 14 天）：欄位下面先寫；填超過當場紅字提醒，不用按送出才知道
+     *   跟 _linkDays 共用欄位的錯誤那一行：各自只清掉自己寫的那句
+     */
+    _linkLimits(wf, form, prefix = 'f') {
+      const byKey = new Map();
+      sendLimits(wf.stages || [], wf.fields || []).forEach((l) => byKey.set(l.key, [...(byKey.get(l.key) || []), l]));
+      byKey.forEach((list, key) => {
+        const el = document.getElementById(`${prefix}-${key}`);
+        const err = document.getElementById(`${prefix}-err-${key}`);
+        if (!el || !err) return;
+        const label = wf.fields.find((f) => f.key === key)?.label || '';
+        const hint = document.createElement('p');
+        hint.className = 'mt-1 text-sm font-semibold text-slate-600';
+        hint.textContent = `📏 ${list.map((l) => `${l.cond}${l.text}`).join('；')}（不然送不出去）`;
+        err.before(hint);
+        const MARK = '這樣送不出去';
+        const check = () => {
+          const data = readFormInput(wf, prefix);
+          const hit = list.find((l) => whenMet(l.when, { data }, wf.fields));
+          if (hit) {
+            err.textContent = `⚠ ${hit.cond}「${label}」${hit.text}，${MARK}`;
+            err.classList.remove('hidden'); el.classList.add('border-red-600'); el.setAttribute('aria-invalid', 'true');
+          } else if (err.textContent.includes(MARK)) {
+            err.textContent = ''; err.classList.add('hidden'); el.classList.remove('border-red-600'); el.setAttribute('aria-invalid', 'false');
+          }
+        };
+        ['input', 'change'].forEach((ev) => form.addEventListener(ev, check));
+        check();
+      });
+    },
+
+    /**
+     * 📅「天數」跟著開始～結束日期算（含頭尾）：改日期就自動填；自己改過（扣掉假日）就不再蓋掉，下面寫日期共幾天
+     *   改了開始日期、結束日期比它早：結束日期跟著改成同一天
+     */
+    _linkDays(wf, prefix = 'f') {
+      const link = daysLink(wf);
+      const el = (k) => document.getElementById(`${prefix}-${k}`);
+      const days = link && el(link.days), from = link && el(link.from), to = link && el(link.to);
+      if (!days || !from || !to) return;
+      const hint = document.createElement('p');
+      hint.className = 'mt-1 text-sm font-semibold';
+      hint.setAttribute('aria-live', 'polite');
+      days.parentElement.after(hint);
+      const label = (k) => wf.fields.find((f) => f.key === k)?.label || '';
+      let auto = !days.value || Number(days.value) === spanDays(from.value, to.value);
+      let setting = false;
+      const err = document.getElementById(`${prefix}-err-${link.days}`);
+      const show = () => {
+        const span = spanDays(from.value, to.value);
+        const over = !!span && Number(days.value) > span;
+        hint.className = 'mt-1 text-sm font-semibold text-slate-600';
+        hint.textContent = span ? `📅 ${label(link.from)}～${label(link.to)}共 ${span} 天${auto ? '（自動算的；扣掉假日可以改小）' : ''}` : '';
+        // 天數比日期多：直接寫在欄位的錯誤那一行（跟按送出時同一句，不會出現兩次）
+        const msg = `⚠ 「${label(link.days)}」不能比「${label(link.from)}」～「${label(link.to)}」的 ${span} 天多`;
+        if (err && over) { err.textContent = msg; err.classList.remove('hidden'); days.classList.add('border-red-600'); }
+        else if (err && err.textContent.includes('不能比')) { err.textContent = ''; err.classList.add('hidden'); days.classList.remove('border-red-600'); }
+      };
+      const sync = (e) => {
+        if (e?.target === from && to.value && from.value && to.value < from.value) { to.value = from.value; }
+        const span = spanDays(from.value, to.value);
+        if (auto && span && Number(days.value) !== span) {
+          setting = true;
+          days.value = Math.min(span, Number(days.dataset.max) || span);
+          days.dispatchEvent(new Event('input', { bubbles: true })); // 條件、草稿跟著更新
+          setting = false;
+        }
+        show();
+      };
+      ['input', 'change'].forEach((ev) => {
+        from.addEventListener(ev, sync);
+        to.addEventListener(ev, sync);
+        days.addEventListener(ev, () => { if (!setting) auto = Number(days.value) === spanDays(from.value, to.value); show(); });
+      });
+      sync();
+    },
+
+    /**
+     * 👤 姓名欄位可以選的人：同單位的同事、自己單位的主管、自己管的單位的人（跟設定職務代理人一樣，不會看到整個機構的名單）
+     *   打開表單後再查，不擋開表單；同一個帳號查一次就記著
+     */
+    async _fillPeople() {
+      const uid = this.user()?.id;
+      if (this._people?.uid !== uid) {
+        let list = [];
+        try { list = (await ds.delegations.mine())?.candidates || []; } catch { /* 查不到就只能打字 */ }
+        this._people = { uid, list };
+      }
+      const dl = document.getElementById('f-people');
+      if (dl) dl.innerHTML = this._people.list.map((p) => `<option value="${esc(p.name)}" label="${esc([p.title, p.unitName].filter(Boolean).join('・'))}"></option>`).join('');
     },
 
     /** 「☰ 詳細資料」每一行：剩餘可領、本單位上限（打開表單後再查，不擋開表單） */
@@ -1761,19 +1950,22 @@ export function createApp(ds, config) {
       this._quota = q;
       $('#quota-box').innerHTML = quotaBoxHtml(q);
       const rf = wf.quota?.enabled ? wf.quota.reason_field : '';
+      // 超過上限時怎麼走看流程圖：超量審核＝要寫需求說明；🚫 駁回＝不能送出；照常走＝不用寫
+      const review = !!q.over && (q.overAction || 'review') === 'review';
       if (rf) {
         // 超量：「用途」這類選填欄位變必填
-        $(`#f-${rf}-optional`)?.classList.toggle('hidden', !!q.over);
-        $(`#f-${rf}-over`)?.classList.toggle('hidden', !q.over);
-        $(`#f-${rf}-over-hint`)?.classList.toggle('hidden', !q.over);
-        $(`#f-${rf}`)?.classList.toggle('border-amber-500', !!q.over);
+        $(`#f-${rf}-optional`)?.classList.toggle('hidden', review);
+        $(`#f-${rf}-over`)?.classList.toggle('hidden', !review);
+        $(`#f-${rf}-over-hint`)?.classList.toggle('hidden', !review);
+        $(`#f-${rf}`)?.classList.toggle('border-amber-500', review);
       } else {
-        $('#quota-reason-wrap')?.classList.toggle('hidden', !q.over);
+        $('#quota-reason-wrap')?.classList.toggle('hidden', !review);
       }
-      const blocked = !!q.stock?.blocked;
+      const overReject = !!q.over && q.overAction === 'reject';
+      const blocked = !!q.stock?.blocked || overReject;
       $('#wf-submit').disabled = blocked;
       $('#wf-submit').classList.toggle('opacity-50', blocked);
-      $('#wf-submit').textContent = blocked ? '庫存不夠，不能送出' : (q.over ? '送出超量申請（先給主管審核）' : this._resubmit ? '↩ 重新送出' : '送出申請');
+      $('#wf-submit').textContent = q.stock?.blocked ? '庫存不夠，不能送出' : overReject ? '超過單位上限，不能送出' : (review ? '送出超量申請（先給主管審核）' : this._resubmit ? '↩ 重新送出' : '送出申請');
     },
 
     /** 看圖選品項：把選到的值（和是哪個倉庫的）寫進隱藏欄位，並觸發即時檢查 */
@@ -2080,7 +2272,8 @@ export function createApp(ds, config) {
       if (wf.quota?.enabled || wf.inventory?.enabled) {
         await this.refreshQuota(wf); // 送出前以最新數字再確認一次
         if (this._quota?.stock?.blocked) { UI.toast('⛔ 庫存不夠，不能送出。可以減少數量，或通知倉庫管理人員補貨', 'error'); return undefined; }
-        if (this._quota?.over && !quotaReason) return showReasonError('超過單位領用上限，請說明額外需求');
+        if (this._quota?.over && this._quota.overAction === 'reject') { UI.toast('⛔ 超過單位領用上限，這個業務不能送出：請減少數量', 'error'); return undefined; }
+        if (this._quota?.over && (this._quota.overAction || 'review') === 'review' && !quotaReason) return showReasonError('超過單位領用上限，請說明額外需求');
       }
       try {
         const again = this._resubmit;
@@ -2097,11 +2290,14 @@ export function createApp(ds, config) {
         UI.closeModal();
         UI.toast(again ? `↩ ${record.id} 已重新送出，從第 1 關重新審核` : `✅ 已送出 ${record.id}${record.filedBy ? `（代 ${record.applicantName} 申請）` : ''}`, 'success');
         this.showEvents(events);
+        this._ruleWarn(record.ruleWarnings, '送出了，審核的人也會看到這個提醒');
         this.state.openRecordId = record.id;
         await this.render();
       } catch (err) {
         if (err?.details?.quota_reason || (rf && err?.details?.[rf])) return showReasonError(err.details?.[rf] || err.message);
         if (err?.details) showFieldErrors(wf, err.details);
+        // ⏱️ 時間重疊這種長的說明已經寫在欄位下面：toast 只說一句
+        if (err?.status === 422 && err.details && Object.values(err.details).includes(err.message) && err.message.length > 40) { UI.toast('⚠ 沒辦法送出，原因寫在欄位下面', 'warn'); return; }
         this.handleError(err);
       }
     },
@@ -2338,6 +2534,26 @@ export function createApp(ds, config) {
       });
     },
 
+    /** 🚧 無法處理（要寫原因）：流程有「無法處理」的路就改走那裡，沒有就結束、告訴申請人 */
+    async failTask(id, taskId) {
+      const rec = this.records.find((r) => r.id === id) || (this.detail?.id === id ? this.detail : null);
+      const step = rec && findTask(rec, taskId);
+      if (!step) return;
+      const route = rejectExit(rec.snapshot?.stages || [], step.stageIndex ?? (rec.snapshot?.stages || []).findIndex((st) => st.tasks.some((t) => t.id === taskId)), taskId, 'failed');
+      const note = await UI.prompt({
+        title: `「${step.label}」${step.fail_text || '無法處理'}`,
+        desc: `單號 ${id}・${summaryOf(rec)}。${route ? '會照流程改走「無法處理」的路。' : '這張單會結束，申請人會收到你寫的原因。'}`,
+        label: '為什麼沒辦法處理？', required: true, placeholder: '例：零件停產，建議改買新的',
+        confirmText: `🚧 ${step.fail_text || '無法處理'}`, confirmClass: 'bg-red-700 hover:bg-red-800 text-white',
+      });
+      if (note === null) return;
+      await this.run(async () => {
+        const { events } = await ds.records.act(id, { taskId, decision: 'fail', note });
+        UI.toast(`🚧 ${step.fail_text || '無法處理'}：${id}`, 'warn');
+        this.showEvents(events);
+        await this._render();
+      });
+    },
     /** 確認時發現有問題：不會結束這張單，通知前一步的經手人處理，處理好再確認 */
     async reportProblem(id, taskId) {
       const rec = this.records.find((r) => r.id === id);
@@ -2399,7 +2615,7 @@ export function createApp(ds, config) {
       const step = rec && findTask(rec, taskId);
       if (!step) return;
       const note = await UI.prompt({
-        title: `🔔 提醒確認「${step.label}」`, desc: `單號 ${id}・${summaryOf(rec)}`,
+        title: `🔔 ${actText('提醒', '確認', step.label)}`, desc: `單號 ${id}・${summaryOf(rec)}`,
         label: '要跟對方說的話（選填）', required: false, placeholder: '例：東西放在 B1 倉庫門口，領到請按確認',
         confirmText: '🔔 送出提醒',
       });
@@ -2481,20 +2697,131 @@ export function createApp(ds, config) {
       else $('#drawer-body').scrollTop = scrollTop;
     },
 
-    /* ================= 通知中心 ================= */
+    /* ================= 通知中心（最上面 📌 待辦） ================= */
     async openNotifications() {
       await this.run(async () => {
-        const list = await ds.notifications.list();
+        const [list, todos] = await Promise.all([ds.notifications.list(), ds.todos.list().catch(() => this.todos || [])]);
         this._notifList = list;
-        UI.openModal(notificationsPanel(list, this._notifCat || ''), { label: '通知中心' });
+        this.todos = todos;
+        this._todoEditId = '';
+        UI.openModal(this._notifHtml(), { label: '通知中心' });
       });
+    },
+    _notifHtml() {
+      return notificationsPanel(this._notifList || [], this._notifCat || '', {
+        todoHtml: todoSection({ sys: this._sysTodo || [], todos: this.todos || [], editId: this._todoEditId || '', open: !this._todoClosed, doneOpen: !!this._todoDoneOpen }),
+      });
+    },
+    /** 重畫通知中心（捲動位置不動） */
+    _notifPaint() {
+      const box = $('#modal-root [role=dialog]');
+      if (!box || !box.querySelector('[data-todo-box]')) return false;
+      const top = box.scrollTop;
+      box.innerHTML = this._notifHtml();
+      box.scrollTop = top;
+      return true;
     },
 
     /** 🔔 只看某一類（'' = 全部）；記住，下次打開還是這一類 */
     notifCat(cat) {
       this._notifCat = cat;
-      const box = $('#modal-root [role=dialog]');
-      if (box && this._notifList) { box.innerHTML = notificationsPanel(this._notifList, cat); box.scrollTop = 0; }
+      this._notifPaint();
+      document.querySelector('[data-notif-head]')?.scrollIntoView({ block: 'start' });
+    },
+
+    /* ---------- 📌 待辦（views/todos.js、domain/todos.js） ---------- */
+    /**
+     * 系統的待辦（做完自動消失）：輪到我處理的單、被退回等我補正、財產、倉庫要補貨
+     * @returns {{ icon: string, text: string, go: string, tone?: string }[]}
+     */
+    _systemTodos({ todo = [], toFix = [] }) {
+      const out = [];
+      if (todo.length) out.push({ icon: '📥', text: `${todo.length} 張單輪到你處理`, go: "App.todoGo('home', 'h-todo')" });
+      if (toFix.length) out.push({ icon: '↩', text: `${toFix.length} 張單被退回，等你補正`, go: "App.todoGo('home', 'h-fix')", tone: 'border-orange-400 bg-orange-50' });
+      const a = this.assetSummary || {};
+      const assets = [a.receive && `${a.receive} 件等你確認接收`, a.check && `${a.check} 件要盤點確認`, a.canManage && a.reports && `${a.reports} 件回報待處理`].filter(Boolean);
+      if (assets.length) out.push({ icon: '🏷️', text: `財產：${assets.join('、')}`, go: "App.todoGo('assets')", tone: 'border-teal-400 bg-teal-50' });
+      (this.warehouses || []).filter((w) => w.canManage && w.restockCount).forEach((w) => {
+        out.push({ icon: '📦', text: `「${w.name}」${w.restockCount} 個品項需要補貨`, go: `App.todoGo('inventory', '', ${JSON.stringify(w.id).replace(/"/g, '&quot;')})`, tone: 'border-amber-400 bg-amber-50' });
+      });
+      return out;
+    },
+    /** 系統待辦的「前往 →」：關掉通知中心，到那一頁（首頁捲到那一區） */
+    todoGo(view, anchor = '', warehouseId = '') {
+      UI.closeModal();
+      if (view === 'inventory') { this.jumpTo('inventory', { warehouseId }); return; }
+      if (this.state.view === view) { if (anchor) $(`#${anchor}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+      this.navTo(view);
+      if (anchor) setTimeout(() => $(`#${anchor}`)?.scrollIntoView({ block: 'start' }), 400);
+    },
+    /** 打開 🔔，捲到 📌 待辦、游標放在「記一件事」 */
+    async openTodos() {
+      this._todoClosed = false;
+      await this.openNotifications();
+      setTimeout(() => { $('#td-new-text')?.focus(); }, 60);
+    },
+    todoFold(open) { this._todoClosed = !open; },
+    todoDoneFold(open) { this._todoDoneOpen = open; },
+    /** 改了待辦：通知中心重畫；首頁的「📌 我的待辦」也跟著更新 */
+    _todoChanged() {
+      this._notifPaint();
+      if (this.state.view === 'home' && !this.state.openRecordId) this._render({ live: true }).catch(() => {});
+    },
+    async todoAdd(form) {
+      const text = form.text.value.trim();
+      if (!text) { form.text.focus(); UI.toast('先打要做的事', 'warn'); return; }
+      try {
+        const t = await ds.todos.add({ text, due: form.due.value, time: form.time.value });
+        this.todos = [...(this.todos || []), t];
+        this._todoChanged();
+        setTimeout(() => $('#td-new-text')?.focus(), 30); // 接著打下一件
+      } catch (ex) { this.handleError(ex); }
+    },
+    _todoOf(id) { return (this.todos || []).find((t) => t.id === id) || null; },
+    _todoPut(t) { this.todos = (this.todos || []).map((x) => (x.id === t.id ? t : x)); },
+    /** 打勾＝做完（↩ 復原）；取消打勾＝還沒做完 */
+    async todoToggle(id, done) {
+      const before = this._todoOf(id);
+      if (!before) return;
+      try {
+        this._todoPut(await ds.todos.update(id, { done }));
+        this._todoChanged();
+        UI.toast(done ? `✓ 做完了「${before.text}」` : `↩ 「${before.text}」改回還沒做`, 'success', {
+          action: { label: '↩ 復原', onClick: () => this.run(async () => { this._todoPut(await ds.todos.update(id, { done: !done })); this._todoChanged(); }) },
+        });
+      } catch (ex) { this.handleError(ex); }
+    },
+    /** 點文字＝直接改（文字、日期、時間）；'' ＝不改了 */
+    todoEdit(id) {
+      this._todoEditId = id || '';
+      this._notifPaint();
+      if (id) setTimeout(() => { const el = $('#td-edit-text'); el?.focus(); el?.select(); }, 30);
+    },
+    async todoSave(form, id) {
+      const before = this._todoOf(id);
+      if (!before) return;
+      const patch = { text: form.text.value, due: form.due.value, time: form.time.value };
+      if (patch.text.trim() === before.text && patch.due === (before.due || '') && patch.time === (before.time || '')) { this.todoEdit(''); return; }
+      try {
+        this._todoPut(await ds.todos.update(id, patch));
+        this._todoEditId = '';
+        this._todoChanged();
+        UI.toast('✓ 已修改', 'success', {
+          action: { label: '↩ 復原', onClick: () => this.run(async () => { this._todoPut(await ds.todos.update(id, { text: before.text, due: before.due || '', time: before.time || '' })); this._todoChanged(); }) },
+        });
+      } catch (ex) { this.handleError(ex); }
+    },
+    /** ✕ 刪掉（↩ 復原＝再加回去） */
+    async todoRemove(id) {
+      try {
+        const gone = await ds.todos.remove(id);
+        this.todos = (this.todos || []).filter((t) => t.id !== id);
+        if (this._todoEditId === id) this._todoEditId = '';
+        this._todoChanged();
+        UI.toast(`🗑 刪掉了「${gone.text}」`, 'success', {
+          action: { label: '↩ 復原', onClick: () => this.run(async () => { const t = await ds.todos.add({ text: gone.text, due: gone.due || '', time: gone.time || '', done: !!gone.done }); this.todos = [...(this.todos || []), t]; this._todoChanged(); }) },
+        });
+      } catch (ex) { this.handleError(ex); }
     },
 
     /** 點通知：打開單據；沒有單據但有連結（例如補貨請求）就前往那個頁面 */
@@ -2502,6 +2829,7 @@ export function createApp(ds, config) {
       await this.run(async () => {
         await ds.notifications.markRead([notificationId]);
         UI.closeModal();
+        if (view === 'todos') { await this.openTodos(); return; } // 📌 待辦到期的提醒：打開 🔔 的待辦
         this.state.openRecordId = null;
         if (!recordId && view) { this.jumpTo(view, { warehouseId }); return; }
         await this._render();
@@ -2531,11 +2859,117 @@ export function createApp(ds, config) {
     /** 只重新查詢並更新結果區（不重畫搜尋條件，避免打字中斷） */
     async renderHistoryList() {
       const seq = ++this._historySeq;
+      // 🗓️ 選了有 ⏱️ 時間規則的流程：預設看排班表（切到清單會記在這台裝置）
+      const f = this.state.filters;
+      const wf = f.wf ? (this.workflows || []).find((w) => w.id === f.wf) : null;
+      const sched = wf && conflictOn(wf.conflict) ? this._recViewOf(wf.id) : null;
+      if (sched?.view === 'grid') {
+        const data = await ds.records.schedule(wf.id);
+        if (seq !== this._historySeq || !$('#history-results')) return;
+        this._recSched = data;
+        this._recPaint();
+        return;
+      }
+      this._recSched = null;
       const result = await ds.records.search(this.historyQuery());
       if (seq !== this._historySeq || !$('#history-results')) return; // 已有更新的查詢
       const scope = this.access.can(this.user(), 'record.view_all') ? '（全部單據）' : '（您有權限檢視的單據）';
       const me = this.user();
-      $('#history-results').innerHTML = historyResults(result, { scope, again: (r) => r.applicantId === me.id && ['COMPLETED', 'REJECTED', 'WITHDRAWN', 'VOIDED'].includes(r.status) && this.access.canStart(me, r.workflowId) });
+      $('#history-results').innerHTML = (sched ? `<div class="mb-3">${regViewSwitch('list', 'recView')}</div>` : '') + historyResults(result, { scope, again: (r) => r.applicantId === me.id && ['COMPLETED', 'REJECTED', 'WITHDRAWN', 'VOIDED'].includes(r.status) && this.access.canStart(me, r.workflowId) });
+    },
+
+    /* ---- 🗓️ 流程的排班表（📋 紀錄選一個有 ⏱️ 時間規則的流程；畫面見 views/register-schedule.js） ---- */
+    /** 這個流程看排班表還是清單、一次看一週還是一個月（記在這台裝置） */
+    _recViewOf(wfId) {
+      const S = this.state.recSched || (this.state.recSched = { at: '' });
+      if (S.wf !== wfId) {
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem(`wf.recView.${wfId}`) || '{}') || {}; } catch { saved = {}; }
+        Object.assign(S, { wf: wfId, view: saved.view === 'list' ? 'list' : 'grid', span: saved.span === 'month' ? 'month' : 'week' });
+      }
+      return S;
+    },
+    _recViewSave() {
+      const S = this.state.recSched;
+      try { localStorage.setItem(`wf.recView.${S.wf}`, JSON.stringify({ view: S.view, span: S.span })); } catch { /* 無痕模式 */ }
+    },
+    /** 上面的篩選條件：排班表用得到的（我申請的、狀態、關鍵字、申請人、欄位） */
+    _recSchedVisible(wf) {
+      const f = this.state.filters;
+      const me = this.user();
+      const low = (v) => String(v ?? '').trim().toLowerCase();
+      const kw = low(f.kw);
+      const person = low(f.person);
+      const text = (x, r) => low(fieldText(x, r.data?.[x.key]));
+      const byField = Object.entries(f.fields || {}).filter(([, v]) => low(v)).map(([k, v]) => [wf.fields.find((x) => x.key === k), low(v)]).filter(([x]) => x);
+      return (r) => (!f.mine || r.createdBy === me?.id)
+        && (!f.status || r.status === f.status)
+        && (!kw || low(r.id).includes(kw) || low(r.createdByName).includes(kw) || wf.fields.some((x) => text(x, r).includes(kw)))
+        && (!person || low(r.createdByName).includes(person))
+        && byField.every(([x, v]) => (['select', 'stepper'].includes(x.type) ? low(r.data?.[x.key]) === v || text(x, r) === v : text(x, r).includes(v)));
+    },
+    _recPaint() {
+      const data = this._recSched;
+      const box = $('#history-results');
+      if (!data || !box) return;
+      const f = this.state.filters;
+      const ignored = [(f.from || f.to) && '申請日期', f.archive && '歸檔', f.quota && '超量申請', f.unitId && '申請單位'].filter(Boolean);
+      box.innerHTML = recordScheduleView(data, this.state.recSched, this._recSchedVisible(data.workflow), { ignored, me: { id: this.user()?.id || '', name: this.user()?.name || '' } });
+    },
+    /** 🗓️ 排班表／📋 清單 */
+    recView(view) {
+      const S = this.state.recSched;
+      if (!S) return;
+      S.view = view === 'list' ? 'list' : 'grid';
+      this._recViewSave();
+      this.run(async () => {
+        await this.renderHistoryList();
+        if (S.view === 'grid') this._regSchedReveal(S.at || toDateInput(new Date()), 'rec');
+      });
+    },
+    recSchedSpan(span) {
+      const S = this.state.recSched;
+      if (!S) return;
+      S.span = span === 'month' ? 'month' : 'week';
+      this._recViewSave();
+      this._recPaint();
+      this._regSchedReveal(S.at || toDateInput(new Date()), 'rec');
+    },
+    recSchedGo(dir) {
+      const S = this.state.recSched;
+      if (!S) return;
+      const today = toDateInput(new Date());
+      S.at = dir ? schedStep(S.span, S.at || today, dir) : today;
+      this._recPaint();
+      this._regSchedReveal(dir ? (S.span === 'month' ? S.at : '') : today, 'rec');
+    },
+    recSchedAt(day) {
+      const S = this.state.recSched;
+      if (!S) return;
+      S.at = day;
+      this._recPaint();
+      this._regSchedReveal(day, 'rec');
+      [...document.querySelectorAll(`[data-sched-cell="${CSS.escape(day)}"]`)].find((x) => x.offsetParent)?.scrollIntoView({ block: 'nearest' });
+    },
+    /** 空白格的 ＋：用那天申請（日期、那一組的欄位先填好，例如會議室）；上面的「＋ 申請」＝一般的申請 */
+    recSchedAdd(day = '', values = '') {
+      const wf = this._recSched?.workflow;
+      const c = wf?.conflict;
+      if (!c) return;
+      let vals = {};
+      try { vals = values ? JSON.parse(values) : {}; } catch { vals = {}; }
+      const prefill = {};
+      if (day) { prefill[c.date] = day; if (c.end_date) prefill[c.end_date] = day; }
+      Object.entries(vals).forEach(([k, v]) => { if (!k.startsWith('@')) prefill[k] = v; });
+      this.openForm(wf.id, { values: prefill });
+    },
+    /** 申請表上的「🗓️ 看排班表」：到 📋 紀錄、選這個流程、切到排班表 */
+    recSchedOpen(wfId) {
+      UI.closeModal();
+      const S = this._recViewOf(wfId);
+      S.view = 'grid';
+      this._recViewSave();
+      this.goHistory({ wf: wfId });
     },
 
     /** 重畫整個歷史頁（搜尋條件 + 結果） */
@@ -2651,7 +3085,8 @@ export function createApp(ds, config) {
     /* ================= 💬 流程精靈：聊天方式新增流程 ================= */
     _wizCtx() {
       return {
-        users: this._wizUsers || [], org: this.org, templates: this.templates || [], workflows: this.workflows || [],
+        users: this._wizUsers || [], org: this.org, units: this.units || [], templates: this.templates || [], workflows: this.workflows || [], fields: this._wiz?.draft?.fields || [],
+        canEditUnits: this.access.can(this.user(), 'unit.manage'),
         warehouses: (this.warehouses || []).filter((w) => w.active !== false),
       };
     },
@@ -2659,8 +3094,9 @@ export function createApp(ds, config) {
     async openWorkflowWizard() {
       if (!this.access.can(this.user(), 'workflow.manage')) return;
       await this.run(async () => {
-        const [users, deleted] = await Promise.all([ds.users.list(), ds.workflows.deleted().catch(() => []), this._loadTemplates()]);
+        const [users, deleted, regs] = await Promise.all([ds.users.list(), ds.workflows.deleted().catch(() => []), ds.registers.options().catch(() => []), this._loadTemplates()]);
         this._wizUsers = users;
+        this._wizRegs = (regs || []).filter((r) => r.active !== false);
         this._wizUsedPrefixes = [...this.workflows.map((w) => w.prefix), ...deleted.map((r) => r.prefix)].filter(Boolean);
         if (!this._wiz) {
           let saved = null;
@@ -2676,11 +3112,17 @@ export function createApp(ds, config) {
     _wizBuild() {
       const st = this._wiz;
       const users = this._wizUsers || [];
+      // 代碼固定（同一個回答＝同一個代碼）：改前面的回答重組時，在流程上改的（ans.ops）還對得上
+      const salt = (st.ans.salt ||= Math.random().toString(36).slice(2, 6));
+      const hash = (s) => { let h = 5381; for (const c of String(s)) h = ((h * 33) ^ c.codePointAt(0)) >>> 0; return h.toString(36); };
+      let n = 0;
       const draft = buildWizardDraft(st.ans, {
-        blank: blankWorkflow(), makeId: () => newId('t'), makeKey: () => newFieldKey(),
+        blank: blankWorkflow(), makeId: (hint) => (hint ? `w${salt}${hint}` : newId('t')), makeKey: (label) => (label ? `f${salt}${hash(label)}` : newFieldKey()),
         usedPrefixes: this._wizUsedPrefixes || [], templates: this.templates || [],
-        fromTemplate: (base, tpl) => applyTemplateAsBase(base, tpl, blankWorkflow(), () => newId('t')),
+        fromTemplate: (base, tpl) => applyTemplateAsBase(base, tpl, blankWorkflow(), () => `w${salt}t${++n}`),
       });
+      // 💬 在流程上直接改的（加一步、分岔、好幾個條件…）：照順序再套一次；套不上的記下來
+      st.opsOk = applyOps(draft, st.ans.ops || [], this._wizOpEnv()).ok;
       if (st.prefix) draft.prefix = st.prefix;
       if (!draft.archive.target_id) draft.archive.target_id = defaultArchiveTargetId(this.archives);
       const check = validateWorkflow(draft, {
@@ -2689,6 +3131,133 @@ export function createApp(ds, config) {
       });
       st.draft = draft;
       st.errors = check.ok ? [] : check.errors;
+    },
+    /** 「要改哪裡？」選單用的（畫面和按下去的都用這個，項目才對得上） */
+    _wizMenuCtx() {
+      const ctx = this._wizCtx();
+      return { ...this._wizOpEnv(), warehouses: ctx.warehouses, templates: ctx.templates, units: ctx.units };
+    },
+    /** 在流程上改（domain/wizard-ops.js）要用的：單位、倉庫、登記表、歸檔、可以比的別的表、叫得出名字 */
+    _wizOpEnv() {
+      const ctx = this._wizCtx();
+      const tplSub = (flow) => { const n = templateStats(flow); return `${n.tasks} 個步驟、${n.fields} 個欄位`; };
+      const regs = this._wizRegs || [];
+      const units = (this.org?.units || this.units || []).filter((u) => u.active !== false);
+      return {
+        units, warehouses: ctx.warehouses, registers: regs, archives: (this.archives || []).filter((a) => a.active !== false),
+        sources: [...regs.map((r) => ({ v: `reg:${r.id}`, label: `${r.icon || '📒'} ${r.name}` })), ...(this.workflows || []).map((w) => ({ v: `wf:${w.id}`, label: `${w.icon || '📝'} ${w.name}` }))],
+        // 📐 插入一整段：模板、別的流程（照它的樣子）
+        tplList: (this.templates || []).filter((t) => t.flow).map((t) => ({ v: `tpl:${t.id}`, name: t.name, label: `${t.icon || t.flow.icon || '📐'} ${t.name}`, sub: tplSub(t.flow), flow: t.flow })),
+        flowList: (this._wizFlows?.of === this.workflows ? this._wizFlows : (this._wizFlows = { of: this.workflows, list: (this.workflows || []).map((w) => { const flow = templateFromFlow(w); return { v: `wf:${w.id}`, name: w.name, label: `${w.icon || '📝'} ${w.name}`, sub: tplSub(flow), flow }; }) })).list,
+        unitName: (id) => units.find((u) => u.id === id)?.name || id,
+        who: (slots) => slotsText(slots, ctx),
+      };
+    },
+    /** 💬 在流程上直接改：開始一題一題問（k＝哪一種改法、t＝哪一步的代碼｜'form'｜'archive'、preset＝已經知道的回答） */
+    wizOp(k, t, preset = {}) {
+      const st = this._wiz;
+      if (!st?.draft) return;
+      if (st.extra && !this._wizExtraOk()) return;
+      Object.assign(st, { op: { k, t, ...preset, id: newId('t'), fk: newFieldKey() }, opLog: [], pick: null, err: '', extra: null, lastBlock: '' });
+      if (!opNext(st.draft, st.op, this._wizOpEnv())) { this._wizOpFinish(); return; } // 不用問（例如 🗑 拿掉）
+      this._wizRender();
+    },
+    /** 回答在流程上改的這一題 */
+    wizOpAns(v) {
+      const st = this._wiz;
+      if (!st?.op) return;
+      const env = this._wizOpEnv();
+      const q = opNext(st.draft, st.op, env);
+      if (!q) return;
+      const fail = (m) => { st.err = m; this._wizRender({ focus: ['text', 'number'].includes(q.type) ? 'wiz-in' : '' }); };
+      if (q.type === 'text') {
+        v = String(v ?? '').trim();
+        if (!v && !q.none) return fail('請打字');
+        if (q.max && [...v].length > q.max) return fail(`最多 ${q.max} 個字`);
+      }
+      if (q.type === 'number') {
+        if (String(v ?? '').trim() === '') { if (!q.none) return fail('請打一個數字'); v = ''; } else {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n < (q.min ?? -Infinity) || n > (q.max ?? Infinity)) return fail(q.max < 1e8 ? `請打 ${q.min ?? 0}～${q.max} 的數字` : '請打一個數字');
+          v = n;
+        }
+      }
+      if ((q.type === 'people' || q.type === 'multi') && !(v || []).length && !q.none) return fail('至少選一個');
+      st.op[q.key] = v;
+      st.opLog.push({ key: q.key, ask: q.ask, text: opAnswerText(q, v, this._wizCtx()) });
+      Object.assign(st, { pick: null, err: '' });
+      if (!opNext(st.draft, st.op, env)) { this._wizOpFinish(); return; }
+      this._wizRender();
+    },
+    wizOpText(form) { this.wizOpAns(form.elements.q.value); },
+    /** 選好幾個（人、勾選）選好了 */
+    wizOpPicked() {
+      const st = this._wiz;
+      if (!st?.op) return;
+      const q = opNext(st.draft, st.op, this._wizOpEnv());
+      if (q) this.wizOpAns(st.pick ?? q.value ?? []);
+    },
+    /** 選好幾個（勾選）：一開始是現在的設定 */
+    wizOpToggle(v) {
+      const st = this._wiz;
+      if (!st?.op) return;
+      const q = opNext(st.draft, st.op, this._wizOpEnv());
+      const on = new Set(st.pick ?? q?.value ?? []);
+      if (on.has(v)) on.delete(v); else on.add(v);
+      st.pick = [...on];
+      this._wizRender();
+    },
+    /** 點自己在這一段的回答＝從那一題重新回答 */
+    wizOpBackTo(i) {
+      const st = this._wiz;
+      if (!st?.op || !st.opLog?.[i]) return;
+      st.opLog.slice(i).forEach((e) => { delete st.op[e.key]; });
+      Object.assign(st, { opLog: st.opLog.slice(0, i), pick: null, err: '' });
+      this._wizRender();
+    },
+    wizOpCancel() { const st = this._wiz; if (!st) return; Object.assign(st, { op: null, opLog: [], pick: null, err: '' }); this._wizRender(); },
+    /** 問完了：記下來（ans.ops）、重組流程；改不了就退回；可以 ↩ 復原 */
+    _wizOpFinish() {
+      const st = this._wiz;
+      if (!st?.op) return;
+      const env = this._wizOpEnv();
+      const op = { ...st.op };
+      const before = JSON.parse(JSON.stringify(st.ans));
+      st.ans.ops = [...(st.ans.ops || []), op];
+      // 聊天回答裡同一步的「只在…才需要」「期限」：改用這一個（不然兩個打架）
+      const key = wizFindTask(st.draft, op.t)?.task.wizKey;
+      const kind = { when: 'when', timeout: 'deadline' }[op.k];
+      if (key && kind && st.ans.extras?.[key]?.[kind]) delete st.ans.extras[key][kind];
+      Object.assign(st, { op: null, opLog: [], pick: null, err: '' });
+      this._wizBuild();
+      if (!st.opsOk?.[st.opsOk.length - 1]) {
+        st.ans = before;
+        this._wizRender();
+        UI.toast('⚠ 這樣改不了（那一步可能已經不在了），沒有改', 'error');
+        return;
+      }
+      const msg = opDone(st.draft, op, env);
+      Object.assign(st, { focusTouched: !!st.focus, opMsg: msg });
+      this._wizRender();
+      UI.toast(`✓ ${msg}`, 'success', {
+        duration: 10000,
+        action: { label: '↩ 復原', onClick: () => { if (this._wiz !== st) return; Object.assign(st, { ans: before, op: null, opLog: [], opMsg: '' }); this._wizRender(); } },
+      });
+    },
+    /** 聊天回答裡的書籤改了：同一步、同一種的「在流程上改」拿掉（用剛設的） */
+    _wizDropOps(key, kind) {
+      const st = this._wiz;
+      const t = st?.draft && blockAt(st.draft, key, st.ans) ? st.draft.stages[blockAt(st.draft, key, st.ans)[0]].tasks[blockAt(st.draft, key, st.ans)[1]].id : '';
+      const k = { when: 'when', deadline: 'timeout' }[kind];
+      if (!t || !k || !st.ans.ops) return;
+      st.ans.ops = st.ans.ops.filter((o) => !(o.t === t && o.k === k));
+    },
+    /** 套不上的（那一格不見了）拿掉 */
+    wizOpsClean() {
+      const st = this._wiz;
+      if (!st?.ans.ops) return;
+      st.ans.ops = st.ans.ops.filter((_, i) => st.opsOk?.[i] !== false);
+      this._wizRender();
     },
     /** 答到一半的存起來（關掉再開接著問） */
     _wizSave() {
@@ -2701,18 +3270,33 @@ export function createApp(ds, config) {
       const st = this._wiz;
       if (!st) return;
       const ctx = this._wizCtx();
+      // 🚫 選填的小問題：打開了但沒加任何一條＝沒回答（不留泡泡）
+      if (Array.isArray(st.ans.rejects) && !st.ans.rejects.length && !st.rejOpen && st.editing !== 'rejects') delete st.ans.rejects;
       const cur = currentStep(st.ans, ctx, st.editing);
       if (!cur) this._wizBuild();
+      // 🎯 點進去的那一格不見了（例如改成「不用」）：回到整個流程
+      if (!cur && st.focus && !['form', 'archive'].includes(st.focus) && !blockAt(st.draft, st.focus, st.ans)) Object.assign(st, { focus: '', focusTouched: false, extra: null });
       // 加欄位加到一半按了上一步：回到這題時接著加
       if (cur === 'fields' && !st.editing && !st.fieldsDraft && st.fieldsKeep) Object.assign(st, { fieldsDraft: st.fieldsKeep, fieldsKeep: null });
       const focusId = focus || (keepFocus ? document.activeElement?.id : '');
+      // 💬 在流程上改：現在問哪一題（問什麼要看單位、倉庫、登記表…）
+      st.registers = this._wizRegs || [];
+      st.menuCtx = !cur && st.focus && st.draft ? this._wizMenuCtx() : null;
+      st.opQ = !cur && st.op && st.draft ? opNext(st.draft, st.op, this._wizOpEnv()) : null;
+      if (st.op && !st.opQ) Object.assign(st, { op: null, opLog: [] }); // 那一步不見了
       const html = wizardView(st, ctx);
       if (open || !$('#wiz')) UI.openModal(html, { label: '新增流程（聊天）', wide: true });
       else $('#wiz').outerHTML = html;
       this._wizSave();
       const log = $('#wiz-log');
       if (log) log.scrollTop = log.scrollHeight;
+      // 🎯 改好回到整個流程：捲到剛改的那一格
+      const changed = !cur && !st.focus && !st.extra && st.lastBlock && log?.querySelector(`[data-wiz-block="${CSS.escape(st.lastBlock)}"]`);
+      if (changed) { const r = changed.getBoundingClientRect(); const l = log.getBoundingClientRect(); log.scrollTop += r.top - l.top - Math.max(0, (l.height - r.height) / 2); }
       setTimeout(() => {
+        // 🎯 點進去的那一格：捲到放大的那一格最上面（「從哪來」看得到；手機下面的選項佔一半也一樣）
+        const fz = log?.isConnected && $('#wiz-focus');
+        if (fz) log.scrollTop += fz.getBoundingClientRect().top - log.getBoundingClientRect().top - 8;
         const el = (focusId && document.getElementById(focusId)) || $('#wiz-in') || $('#wiz-foot button, #wiz-foot select');
         if (!el) return;
         el.focus({ preventScroll: true });
@@ -2738,14 +3322,48 @@ export function createApp(ds, config) {
         if (v.length > 10) { st.err = '按鈕文字最多 10 字'; this._wizRender(); return; }
         value = v;
       }
+      // 🚫 不能送出：數字還沒填的要先填（或 ✕ 拿掉）
+      const rjBad = (step === 'rejects' ? value : st.ans.rejects || []).find((r) => rejectUnfinished(r, st.ans));
+      if (rjBad) { st.err = `${rejectText(rjBad, st.ans)}：請填數字（或按 ✕ 拿掉）`; this._wizRender(); return; }
       if (step === 'cond' && value !== st.ans.cond) { delete st.ans.condRule; delete st.ans.condKind; }
       if (step === 'cond' && !value) delete st.ans.condWho;
       st.ans[step] = value;
       if (step === 'fields') st.fieldsKeep = null;
       pruneAnswers(st.ans); // 欄位改了：用不到的條件拿掉，再問一次
-      Object.assign(st, { editing: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false, textsOpen: false });
+      if (st.focus) st.focusTouched = true; // 從點進去的那一格來改的：改好回到那一格
+      Object.assign(st, { editing: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false, textsOpen: false, rejOpen: false });
       this._wizRender();
     },
+    /* 🚫 什麼情況不能送出（選填的小問題：「誰可以申請」下面點開；最後確認畫面也可以加） */
+    wizRejectOpen() { const st = this._wiz; if (!st) return; if (!Array.isArray(st.ans.rejects)) st.ans.rejects = []; st.rejOpen = true; this._wizRender(); },
+    wizRejectClose() { const st = this._wiz; if (!st) return; st.rejOpen = false; this._wizRender(); },
+    wizRejectEdit() { const st = this._wiz; if (!st) return; if (!Array.isArray(st.ans.rejects)) st.ans.rejects = []; this.wizEdit('rejects'); },
+    wizRejectAdd(r) {
+      const st = this._wiz;
+      if (!st || !r) return;
+      const { checks, fields } = rejectChoices(st.ans);
+      const ok = [...checks, ...fields].find((x) => sameReject(x, r, st.ans) && (r.kind !== 'field' || x.op === r.op || x.value === r.value));
+      if (!ok) return;
+      st.ans.rejects ||= [];
+      if (st.ans.rejects.some((x) => sameReject(x, r, st.ans))) return;
+      st.ans.rejects.push(JSON.parse(JSON.stringify(ok)));
+      st.err = '';
+      const i = st.ans.rejects.length - 1;
+      this._wizRender({ focus: rejectUnfinished(ok, st.ans) ? `wiz-rj-v-${i}` : '' }); // 數字的：游標停在要填的數字
+    },
+    wizRejectDel(i) { const st = this._wiz; if (!st?.ans.rejects?.[i]) return; st.ans.rejects.splice(i, 1); st.err = ''; this._wizRender(); },
+    wizRejectSet(i, key, value) {
+      const st = this._wiz;
+      const r = st?.ans.rejects?.[i];
+      if (!r) return;
+      if (key === 'n') r.n = Math.min(999, Math.max(1, Math.round(Number(value)) || 1));
+      else if (key === 'per') r.per = ['day', 'week', 'month'].includes(value) ? value : 'month';
+      else if (key === 'op') r.op = ['gt', 'gte', 'lt', 'lte', 'eq'].includes(value) ? value : 'gt';
+      else if (key === 'value') r.value = String(value).trim() === '' ? '' : Number(value);
+      st.err = '';
+      this._wizRender({ keepFocus: true });
+    },
+    wizRejectsOk() { const st = this._wiz; if (st) this.wizAnswer('rejects', st.ans.rejects || []); },
     /** 🔘 按鈕與通知文字：打開來改／填好送出（沒填的用預設） */
     wizTextsOpen() { if (this._wiz) { this._wiz.textsOpen = true; this._wizRender(); } },
     wizTexts(form) {
@@ -2770,7 +3388,7 @@ export function createApp(ds, config) {
       const st = this._wiz;
       if (!st) return;
       if (!st.editing && st.fieldsDraft?.length && currentStep(st.ans, this._wizCtx()) === 'fields') st.fieldsKeep = st.fieldsDraft;
-      Object.assign(st, { editing: step, err: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false });
+      Object.assign(st, { editing: step, err: '', pick: null, pickUnits: false, fieldsDraft: null, showTpl: false, rejOpen: false, extra: null, focus: step ? '' : st.focus, lastBlock: '', op: null, opLog: [], opMsg: '' });
       const v = st.ans[step];
       if (step === 'fields' && Array.isArray(v)) st.fieldsDraft = JSON.parse(JSON.stringify(v));
       if ((step === 'exec' || step.startsWith('tplwho:')) && Array.isArray(v)) st.pick = [...v];
@@ -2798,7 +3416,7 @@ export function createApp(ds, config) {
     wizPick(step, slot) {
       const st = this._wiz;
       if (!st || !slot) return;
-      if (step !== 'exec' && !step.startsWith('tplwho:')) { this.wizAnswer(step, slot); return; } // 審核一次問一位
+      if (step !== 'exec' && step !== 'op' && !step.startsWith('tplwho:')) { this.wizAnswer(step, slot); return; } // 審核一次問一位
       st.pick = [...new Set([...(st.pick || []), slot])];
       this._wizRender();
     },
@@ -2865,6 +3483,130 @@ export function createApp(ds, config) {
       if (!rows.length && !st.ans.stock) { st.err = '至少加一個要填的欄位'; this._wizRender(); return; }
       this.wizAnswer('fields', rows.map((f) => ({ ...f })));
     },
+    /* ---------- 🔖 每一步旁邊的書籤：✏️ 要填的資料／🔀 條件／⏰ 期限（在下面的回答區設定） ---------- */
+    wizExtra(key, kind) {
+      const st = this._wiz;
+      if (!st) return;
+      if (st.extra && !this._wizExtraOk()) return; // 正在設的還有沒取名字的：先講
+      Object.assign(st, { extra: { key, kind }, err: '', lastBlock: '' }); // 點進去的那一格留著：設好回到那一格
+      this._wizRender();
+    },
+    /** 現在打開的書籤那一步的設定（沒有就建一個） */
+    _wizX() {
+      const st = this._wiz;
+      if (!st?.extra) return null;
+      st.ans.extras ||= {};
+      return (st.ans.extras[st.extra.key] ||= {});
+    },
+    /** 要填的資料：名字都取了、不重複 */
+    _wizExtraOk() {
+      const st = this._wiz;
+      const x = this._wizX();
+      if (!x || st.extra.kind !== 'fill') return true;
+      const rows = x.fill || [];
+      rows.forEach((f) => { f.label = String(f.label || '').trim(); });
+      const empty = rows.findIndex((f) => !f.label);
+      if (empty >= 0) { st.err = '有一欄還沒取名字（或按 ✕ 拿掉）'; this._wizRender({ focus: `wiz-xf-${empty}` }); return false; }
+      const dup = rows.findIndex((f) => usedLabels(st.ans, f).includes(f.label));
+      if (dup >= 0) { st.err = `「${rows[dup].label}」跟別的欄位同名了，換個名字`; this._wizRender({ focus: `wiz-xf-${dup}` }); return false; }
+      return true;
+    },
+    /** 沒設東西的書籤收掉（不留空殼） */
+    _wizExtraTidy() {
+      const ex = this._wiz?.ans.extras;
+      if (!ex) return;
+      Object.entries(ex).forEach(([k, x]) => {
+        if (x?.fill && !x.fill.length) delete x.fill;
+        if (x?.when && !x.when.op) delete x.when;
+        if (!x || !Object.keys(x).length) delete ex[k];
+      });
+      if (!Object.keys(ex).length) delete this._wiz.ans.extras;
+    },
+    wizExtraDone() {
+      const st = this._wiz;
+      if (!st || !this._wizExtraOk()) return;
+      if (st.ans.extras?.[st.extra.key]?.[st.extra.kind]) this._wizDropOps(st.extra.key, st.extra.kind);
+      Object.assign(st, { extra: null, err: '', focusTouched: !!st.focus });
+      this._wizExtraTidy();
+      this._wizRender();
+    },
+    wizExtraClear() {
+      const st = this._wiz;
+      const x = this._wizX();
+      if (!x) return;
+      delete x[st.extra.kind];
+      this._wizDropOps(st.extra.key, st.extra.kind);
+      Object.assign(st, { extra: null, err: '', focusTouched: !!st.focus });
+      this._wizExtraTidy();
+      this._wizRender();
+    },
+    // ✏️ 這一步要填的資料
+    _wizXRows() { const x = this._wizX(); if (!x) return null; x.fill ||= []; return x.fill; },
+    wizXFillAdd(label, type) {
+      const rows = this._wizXRows();
+      if (!rows || rows.length >= 20 || usedLabels(this._wiz.ans).includes(label)) return;
+      rows.push({ label, type, required: !['check', 'file', 'textarea'].includes(type) });
+      this._wiz.err = '';
+      this._wizRender();
+    },
+    wizXFillNew(type) {
+      const rows = this._wizXRows();
+      if (!rows) return;
+      if (rows.length >= 20) { this._wiz.err = '一步最多 20 欄'; this._wizRender(); return; }
+      rows.push({ label: '', type, required: !['check', 'file'].includes(type) });
+      this._wiz.err = '';
+      this._wizRender({ focus: `wiz-xf-${rows.length - 1}` });
+    },
+    /** 打名字：不重畫（才不會打斷輸入），只存起來 */
+    wizXFillName(i, v) {
+      const rows = this._wizXRows();
+      if (!rows?.[i]) return;
+      rows[i].label = String(v || '').slice(0, 20);
+      const el = document.getElementById(`wiz-xf-${i}`);
+      if (el) { el.classList.toggle('border-amber-500', !rows[i].label.trim()); el.classList.toggle('border-slate-300', !!rows[i].label.trim()); }
+      this._wizSave();
+    },
+    wizXFillType(i, type) { const rows = this._wizXRows(); if (rows?.[i]) { rows[i].type = type; this._wizRender(); } },
+    wizXFillReq(i, on) { const rows = this._wizXRows(); if (rows?.[i]) { rows[i].required = !!on; this._wizSave(); } },
+    wizXFillDel(i) { const rows = this._wizXRows(); if (rows?.[i]) { rows.splice(i, 1); this._wiz.err = ''; this._wizRender(); } },
+    // 🔀 什麼時候才要這一步
+    wizXWhenField(label) {
+      const x = this._wizX();
+      if (!x) return;
+      if (x.when?.label !== label) x.when = { label };
+      const c = wizCondChoices(this._wiz.ans).find((y) => y.label === label);
+      this._wiz.err = '';
+      this._wizRender({ focus: c?.kind === 'num' ? 'wiz-in' : '' });
+    },
+    wizXWhenRule(rule) {
+      const x = this._wizX();
+      if (!x?.when?.label) return;
+      x.when = { label: x.when.label, op: rule.op, ...('value' in rule ? { value: rule.value } : {}) };
+      this._wiz.err = '';
+      this._wizRender();
+    },
+    wizXWhenNum(form) {
+      const raw = String(form.v.value || '').trim();
+      const n = Number(raw);
+      if (!raw || !Number.isFinite(n)) { this._wiz.err = '請打一個數字'; this._wizRender({ focus: 'wiz-in' }); return; }
+      this.wizXWhenRule({ op: form.op.value, value: n });
+    },
+    // ⏰ 這一步的期限（0 ＝這一步不設）
+    wizXDeadline(days) {
+      const st = this._wiz;
+      const x = this._wizX();
+      if (!x) return;
+      const acts = extraDeadlineActs(st.extra.key);
+      const act = [x.deadline?.act, st.ans.deadlineAct, 'remind'].find((a) => acts.includes(a));
+      x.deadline = days ? { days: Number(days), act } : { days: 0 };
+      this._wizRender();
+    },
+    wizXDeadlineAct(act) {
+      const x = this._wizX();
+      if (!x?.deadline?.days || !extraDeadlineActs(this._wiz.extra.key).includes(act)) return;
+      x.deadline = { ...x.deadline, act };
+      this._wizRender();
+    },
     /** 條件是數字：大於多少… */
     wizCondNum(form) {
       const st = this._wiz;
@@ -2882,6 +3624,42 @@ export function createApp(ds, config) {
       this._wizPrefixT = setTimeout(() => this._wizRender({ keepFocus: true }), 400);
     },
     wizAnnounce(on) { if (this._wiz) { this._wiz.announce = !!on; this._wizRender(); } },
+    /** 🎯 點了整個流程裡的一格：放大那一格（從哪來、下一步是誰）＋問「這一格要改哪裡？」（再點一次、'' ＝回到整個流程，改過的標綠框） */
+    wizBlock(target) {
+      const st = this._wiz;
+      if (!st) return;
+      if (st.extra && !this._wizExtraOk()) return;
+      const leaving = !!st.focus && (!target || target === st.focus);
+      const lastBlock = leaving && st.focusTouched ? st.focus : '';
+      Object.assign(st, { focus: leaving ? '' : target, focusTouched: false, extra: null, err: '', lastBlock, op: null, opLog: [], opMsg: '', pick: null });
+      this._wizExtraTidy();
+      this._wizRender();
+    },
+    /** 選了「要改哪裡」：回到那一題、打開書籤、拿掉（可以 ↩ 復原）或打開方塊 */
+    wizBlockDo(gi, ii) {
+      const st = this._wiz;
+      if (!st?.focus || !st.draft) return;
+      const target = st.focus;
+      const act = blockMenu(target, st.ans, st.draft, this._wizMenuCtx()).groups[gi]?.items[ii]?.act;
+      if (!act) return;
+      // 回到那一題用聊天改；改好回到這一格（不是整個流程）
+      if (act.edit) { this.wizEdit(act.edit); st.focus = target; return; }
+      if (act.op) { this.wizOp(act.op, act.t, act.preset || {}); return; }
+      if (act.extra) { this.wizExtra(...act.extra); return; }
+      if (act.rejects) { this.wizRejectEdit(); st.focus = target; return; }
+      if (act.open !== undefined) { this.wizFinish('open', act.open ? { kind: act.open, at: act.at || [] } : null); return; }
+      const before = JSON.parse(JSON.stringify(st.ans));
+      let text = '';
+      if (act.drop) text = dropBlock(st.ans, act.drop);
+      if (act.quotaReject && !(st.ans.rejects || []).some((r) => r.kind === 'quota')) { st.ans.rejects = [...(st.ans.rejects || []), { kind: 'quota' }]; text = '🚫 改成超過單位上限就不能送出'; }
+      Object.assign(st, { focus: '', focusTouched: false, lastBlock: act.drop ? '' : act.mark || target, err: '' });
+      this._wizRender();
+      if (!text) return;
+      UI.toast(text, 'success', {
+        duration: 10000,
+        action: { label: '↩ 復原', onClick: () => { if (this._wiz !== st) return; Object.assign(st, { ans: before, focus: '', editing: '', lastBlock: '' }); this._wizRender(); } },
+      });
+    },
     wizRestart() {
       if (!confirm('重新開始？答過的會清掉。')) return;
       this._wiz = { ans: {}, announce: true };
@@ -2893,8 +3671,8 @@ export function createApp(ds, config) {
       UI.closeModal();
       await this.openWorkflowEditor();
     },
-    /** 建立：save＝直接上線；open＝打開 🧩 方塊再調整 */
-    async wizFinish(mode) {
+    /** 建立：save＝直接上線；open＝打開 🧩 方塊再調整（block＝接著打開哪一個方塊 { kind, at: [a, b] }） */
+    async wizFinish(mode, block = null) {
       const st = this._wiz;
       if (!st) return;
       this._wizBuild();
@@ -2908,19 +3686,22 @@ export function createApp(ds, config) {
       try { localStorage.removeItem('wfproto.wizard'); } catch { /* 沒關係 */ }
       if (mode === 'save') await this.wfSave(false);
       else UI.toast('🧩 照你的回答拉好方塊了：點方塊可以再調整，好了按「儲存流程」', 'success');
+      if (mode !== 'save' && block?.kind) this.wfOpenBlock(block.kind, ...(block.at || []));
     },
 
     /** 編輯器畫面需要的資料（兩種顯示方式、方塊視窗共用） */
     _editorCtx() {
       const can = (p) => this.access.can(this.user(), p);
       return {
-        ...this.editor, archives: this.archives, warehouses: this.warehouses, org: this.org,
+        ...this.editor, archives: this.archives, warehouses: this.warehouses, org: this.org, units: this.units || [],
         // 編輯器裡可以用的「＋ 新增／前往」連結
         caps: {
           addWarehouse: can('warehouse.manage'), editAccess: can('access.manage'), addArchive: can('archive.manage') || can('data.manage'),
           archiveSetup: !!this._allowed?.['archive-setup'],
           addUser: can('user.manage'), editUnits: can('unit.manage'),
           addRegister: can('register.manage'), registers: true,
+          cfSources: this._cfSources('wf'), // ⏱️ 時間規則的 🔗「不能跟別的表撞」可以選的表
+          flows: (this.workflows || []).filter((w) => w.id !== this.editor.draft?.id && !w.deleted).map((w) => ({ id: w.id, name: w.name, icon: w.icon, fields: w.fields || [], active: w.active })), // 🧩 可以開的別的業務
         },
       };
     },
@@ -2982,11 +3763,48 @@ export function createApp(ds, config) {
       if (sum) sum.textContent = open ? '收起 ▴' : '展開 ▾';
     },
     wfOpenBlock(kind, a = null, b = null) {
+      const cur = this.editor.block;
+      const same = !!cur && cur.kind === kind && cur.a === a && cur.b === b;
+      // 在方塊設定裡打開另一個（例如步驟裡的「這一步要填的欄位」）：記住上一層，按「✓ 完成」回到那裡，不會直接跳回流程圖
+      const nested = !!cur && !same && !!$('#wf-modal-body');
+      if (nested) (this.editor.blockStack ||= []).push(this._blockRef(cur));
+      else if (!same) this.editor.blockStack = [];
       this.editor.block = { kind, a, b };
-      UI.openModal(canvasBlockModal(this.editor.block, this._editorCtx()), { label: '方塊設定', wide: true });
+      this._showBlock();
     },
+    /** 記住上一層：步驟、欄位記 id（回去時位置變了也找得到） */
+    _blockRef(bl) {
+      const d = this.editor.draft;
+      const id = bl.kind === 'task' ? d?.stages?.[bl.a]?.tasks?.[bl.b]?.id : bl.kind === 'field' ? d?.fields?.[bl.a]?.key : null;
+      const name = bl.kind === 'task' ? `步驟「${d?.stages?.[bl.a]?.tasks?.[bl.b]?.label || '未命名'}」` : bl.kind === 'field' ? `欄位「${d?.fields?.[bl.a]?.label || '未命名'}」` : '';
+      return { ...bl, id, name };
+    },
+    _showBlock() {
+      const stack = this.editor.blockStack || [];
+      UI.openModal(canvasBlockModal(this.editor.block, this._editorCtx(), stack[stack.length - 1] || null), { label: '方塊設定', wide: true });
+    },
+    /** 上一層的方塊（還在的話）；沒有＝null */
+    _blockBack() {
+      const stack = this.editor.blockStack || [];
+      while (stack.length) {
+        const bl = stack.pop();
+        if (bl.kind === 'task' && bl.id) { const pos = this._wfTaskPos(bl.id); if (pos) return { kind: 'task', a: pos.si, b: pos.ti }; continue; }
+        if (bl.kind === 'field' && bl.id) { const i = (this.editor.draft.fields || []).findIndex((f) => f.key === bl.id); if (i >= 0) return { kind: 'field', a: i, b: null }; continue; }
+        return { kind: bl.kind, a: bl.a, b: bl.b };
+      }
+      return null;
+    },
+    /** ✓ 完成：從別的方塊打開的 → 回到那個方塊；不然關掉回流程圖 */
     wfCloseBlock() {
+      const back = this._blockBack();
+      if (back) {
+        this.editor.block = back;
+        this._showBlock();
+        this.renderEditor();
+        return;
+      }
       this.editor.block = null;
+      this.editor.blockStack = [];
       UI.closeModal();
       this.renderEditor();
     },
@@ -3093,11 +3911,30 @@ export function createApp(ds, config) {
       to.when = [...(to.when || []), { field: '', op: '', value: '' }];
       this.renderEditor();
     },
-    wfCondRemove(target, i) {
+    /** 條件的位置：'i'＝第 i 個；'i.j'＝第 i 個「或」裡的第 j 個 → { list, k, r } */
+    _condAt(target, path) {
+      const when = condTarget(this.editor.draft, target)?.when;
+      if (!when) return null;
+      const [i, j] = String(path).split('.').map(Number);
+      if (Number.isNaN(j)) return when[i] ? { list: when, k: i, r: when[i] } : null;
+      const g = when[i];
+      return isAny(g) && g.any[j] ? { list: g.any, k: j, r: g.any[j], group: g, gi: i, when } : null;
+    },
+    wfCondRemove(target, path) {
       const to = condTarget(this.editor.draft, target);
-      if (!to?.when) return;
-      to.when.splice(i, 1);
+      const at = this._condAt(target, path);
+      if (!at) return;
+      at.list.splice(at.k, 1);
+      if (at.group && at.group.any.length === 1) at.when[at.gi] = at.group.any[0]; // 「或」只剩一個＝一般條件
       if (!to.when.length) delete to.when;
+      this.renderEditor();
+    },
+    /** 「或…」：第 i 個條件變成「符合其中一個就算」，再加一個空的 */
+    wfCondOr(target, i) {
+      const when = condTarget(this.editor.draft, target)?.when;
+      if (!when?.[i]) return;
+      if (!isAny(when[i])) when[i] = { any: [when[i]] };
+      if (when[i].any.length < MAX_RULES) when[i].any.push({ field: '', op: '', value: '' });
       this.renderEditor();
     },
     wfCondClear(target) {
@@ -3109,20 +3946,144 @@ export function createApp(ds, config) {
       this.renderEditor();
       this._draftUndoToast(before, `🔀 已拿掉${this._wfCondLabel(target)}的條件（一定會走）`);
     },
-    /** 改條件的「看什麼」／比較方式（重畫）或比較值（打字中不重畫） */
-    wfCondSet(target, i, key, value) {
-      const r = condTarget(this.editor.draft, target)?.when?.[i];
-      if (!r) return;
-      r[key] = value;
-      if (key === 'value') return;
+    _condFieldList(target) {
+      const d = this.editor.draft;
+      const si = Number(String(target).split(':')[1]);
+      const earlier = d.stages.slice(0, si).flatMap((st) => st.tasks);
+      return condFields(d.fields || [], earlier, { time: true, quota: true });
+    },
+    /** 改條件的「看什麼」／比較方式／跟什麼比（重畫）或比較值（打字中不重畫） */
+    wfCondSet(target, path, key, value) {
+      const d = this.editor.draft;
+      const at = this._condAt(target, path);
+      if (!at) return;
+      const { list, k, r } = at;
+      const f = this._condFieldList(target).find((x) => x.key === (key === 'field' ? value : r.field));
       if (key === 'field') {
-        const si = Number(String(target).split(':')[1]);
-        const earlier = this.editor.draft.stages.slice(0, si).flatMap((st) => st.tasks);
-        const f = condFields(this.editor.draft.fields || [], earlier).find((x) => x.key === value);
-        r.op = f ? (COND_OPS[f.kind] || [[''] ])[0][0] : '';
-        r.value = '';
+        // 🚦 送出時檢查：⏱️ 時間規則（參數有預設值）／📊 超過單位上限；還沒設定就順便打開（猜好欄位，可以改）
+        if (isTimeRule(value)) {
+          list[k] = newTimeCond(timeTypeOf(value));
+          if (!conflictOn(d.conflict)) this._cfEnsureTime();
+        } else if (value === QUOTA_FIELD) {
+          list[k] = { field: QUOTA_FIELD, op: 'over' };
+          if (!d.quota?.enabled) this._quotaEnable();
+        } else {
+          list[k] = newCondRule(f, d.fields || []);
+        }
+        this.renderEditor();
+        return;
       }
+      if (key === 'op') {
+        list[k] = ruleOpChanged({ ...r, op: value }, f?.kind);
+        if (value === 'failed') this._condCanFail(r.field);
+        this.renderEditor();
+        return;
+      }
+      if (key === 'ref') {
+        if (value) { r.ref = value; r.value = ''; if (f?.kind === 'date' || f?.kind === 'num') r.add = r.add ?? 0; } else { delete r.ref; delete r.add; }
+        this.renderEditor();
+        return;
+      }
+      r[key] = ['n', 'add'].includes(key) ? (String(value).trim() === '' ? '' : Number(value)) : value;
+      if (key === 'value' || key === 'add') return; // 打字中不重畫
       this.renderEditor();
+    },
+    /** 點了切換：星期幾（value）、重複要比的欄位（keys） */
+    wfCondToggle(target, path, key, v) {
+      const r = this._condAt(target, path)?.r;
+      if (!r) return;
+      const list = Array.isArray(r[key]) ? [...r[key]] : [];
+      const i = list.findIndex((x) => String(x) === String(v));
+      if (i >= 0) list.splice(i, 1); else list.push(v);
+      r[key] = list;
+      this.renderEditor();
+    },
+    /** 🙋 申請人是誰：加／拿掉一個人、職稱、單位 */
+    wfCondWho(target, path, slot, add) {
+      const r = this._condAt(target, path)?.r;
+      if (!r) return;
+      const names = { ...namesOf(this.editor.users || []), ...orgNames(this.org) };
+      const value = Array.isArray(r.value) ? [...r.value] : [];
+      const label = Array.isArray(r.names) ? [...r.names] : value.map((x) => slotLabel(x, names));
+      const i = value.indexOf(slot);
+      if (add && i < 0) { value.push(slot); label.push(slotLabel(slot, names)); }
+      if (!add && i >= 0) { value.splice(i, 1); label.splice(i, 1); }
+      r.value = value; r.names = label;
+      this.renderEditor();
+    },
+    /** 條件用到「無法處理」：那一步打開「可以按無法處理」 */
+    _condCanFail(field) {
+      const t = this._wfTaskPos(String(field).replace(/^@task:/, ''))?.t;
+      if (!t || t.can_fail) return;
+      t.can_fail = true;
+      UI.toast(`🛠️「${t.label || '未命名'}」可以按「無法處理」了（⚙️ 進階可以改按鈕文字）`, 'info', { duration: 6000 });
+    },
+    /** 🗓️ 條件用到時間、還沒設定：打開時間設定（猜日期、開始／結束、申請人），跟手動打開一樣 */
+    _cfEnsureTime() {
+      const d = this.editor.draft;
+      const fields = (d.fields || []).filter((f) => !f.fill_at);
+      d.conflict = { ...(d.conflict || {}), ...(d.conflict?.date ? {} : guessConflict(fields, { extra: ['@applicant'] })), enabled: true };
+      const name = (k) => d.fields.find((f) => f.key === k)?.label || '';
+      UI.toast(d.conflict.date ? `🗓️ 已打開「時間・排班表」：用「${name(d.conflict.date)}」${d.conflict.end_date ? `～「${name(d.conflict.end_date)}」` : ''}當時間（④ 其他可以改）` : '🗓️ 已打開「時間・排班表」：請在 ④ 其他選哪個欄位是日期', d.conflict.date ? 'info' : 'warn', { duration: 8000 });
+    },
+    /** 📊 條件用到「超過單位上限」、還沒開數量管控：打開（品項欄位先選第一個） */
+    _quotaEnable() {
+      const d = this.editor.draft;
+      const item = (d.fields || []).find((f) => ITEM_TYPES.includes(f.type) && !f.fill_at);
+      d.quota = { ...(d.quota || {}), enabled: true, item_field: d.quota?.item_field || item?.key || '' };
+      UI.toast('📊 已打開「數量管控」：各單位的上限在「🗺️ 組織圖」設定', 'info', { duration: 8000 });
+    },
+    /**
+     * 拿掉流程圖上某一種條件（關掉時間・排班表、數量管控時）：條件拿掉後沒有條件的那一段（駁回、超量審核）整段拿掉
+     * @returns {number} 改了幾個地方
+     */
+    _stripConds(pred) {
+      const d = this.editor.draft;
+      let n = 0;
+      d.stages = (d.stages || []).filter((st) => {
+        if (leafRules(st.when).some(pred)) {
+          n++;
+          st.when = dropRules(st.when, pred);
+          if (!st.when.length) return false; // 只為了這個條件才走的那一段
+        }
+        st.tasks = st.tasks.filter((t) => {
+          if (!leafRules(t.when).some(pred)) return true;
+          n++;
+          t.when = dropRules(t.when, pred);
+          return t.when.length > 0;
+        });
+        return st.tasks.length > 0;
+      });
+      if (n) { fixElses(d.stages); dropDanglingRefs(d); }
+      return n;
+    },
+    /** 📊 數量管控開／關：開＝流程最前面加「超過單位上限 → 超量審核」（已經有就不加）；關＝拿掉流程圖上「超過單位上限」的路 */
+    wfQuotaOn(on) {
+      const d = this.editor.draft;
+      const before = JSON.parse(JSON.stringify(d));
+      if (on) {
+        if (!d.quota?.enabled) this._quotaEnable();
+        const added = addQuotaGate(d);
+        this.renderEditor();
+        if (added) this._draftUndoToast(before, '📊 流程最前面加了「超過單位上限 → 超量審核（單位主管）」，可以改成 🚫 駁回或給別人審');
+        return;
+      }
+      d.quota = { ...(d.quota || {}), enabled: false };
+      const n = this._stripConds((r) => r.field === QUOTA_FIELD);
+      this.renderEditor();
+      if (n) this._draftUndoToast(before, '📊 關掉數量管控，也拿掉流程圖上「超過單位上限」的路');
+    },
+    /** 🚫 申請後面加「⏱️ 某條時間規則 → 駁回」（🗓️ 時間設定畫面的「＋」） */
+    wfAddTimeReject(type) {
+      const d = this.editor.draft;
+      if (!TIME_COND_LABEL[type]) return;
+      const before = JSON.parse(JSON.stringify(d));
+      if (!conflictOn(d.conflict)) this._cfEnsureTime();
+      const task = defaultTask('REJECT');
+      d.stages.unshift({ when: [newTimeCond(type)], tasks: [task] });
+      this.renderEditor();
+      this._draftUndoToast(before, `🚫 申請後面加了「${timeCondText(newTimeCond(type), scopeText(d.conflict, d.fields))} → 駁回」`);
+      if (type !== 'overlap') this.wfOpenBlock('task', 0, 0); // 要填數字、選表
     },
     /* ---------- ⏰ 逾時 ---------- */
     wfTimeoutDragStart(ev) {
@@ -3135,7 +4096,8 @@ export function createApp(ds, config) {
       const t = this.editor.draft.stages[si]?.tasks[ti];
       if (!t || !TIMEOUT_TYPES.includes(t.type)) { UI.toast('只有審核、處理、確認可以設定逾時', 'warn'); return; }
       if (!t.timeout) t.timeout = { after: 3, unit: 'day', action: 'remind' };
-      ADV_OPEN.add(advKey(t, si, ti)); // 逾時收在「⚙️ 進階」裡：打開
+      ADV_OPEN.add(advKey(t, si, ti)); // 逾時收在「⚙️ 進階」裡：打開（連「⏰ 逾時」那一段）
+      ADV_OPTS.add(advSecKey(t, si, ti, 'timeout'));
       this.wfOpenBlock('task', si, ti);
       this.renderEditor();
     },
@@ -3381,7 +4343,9 @@ export function createApp(ds, config) {
       const draft = this.editor.draft;
       if (kind === 'task') {
         const task = defaultTask(type);
-        draft.stages.push({ tasks: [task] });
+        // 🚫 駁回：加在申請後面（送出時就擋），先放一個空的條件等著選
+        if (type === 'REJECT') draft.stages.unshift({ when: [{ field: '', op: '', value: '' }], tasks: [task] });
+        else draft.stages.push({ tasks: [task] });
         this.renderEditor();
         this._wfOpenTask(task);
       } else {
@@ -3580,7 +4544,12 @@ export function createApp(ds, config) {
         sel.tasks = sel.tasks.filter((id) => !gone.tasks.some((t) => t.id === id));
         sel.fields = sel.fields.filter((k) => !gone.fields.some((f) => f.key === k));
       }
-      if (this.editor.block) { this.editor.block = null; UI.closeModal(); } // 方塊視窗裡刪除 → 關掉視窗
+      if (this.editor.block) { // 方塊視窗裡刪除 → 從別的方塊打開的就回到那裡，不然關掉視窗
+        const back = this._blockBack();
+        this.editor.block = back;
+        if (back) this._showBlock();
+        else { this.editor.blockStack = []; UI.closeModal(); }
+      }
       this.renderEditor();
       const one = gone.tasks.length + gone.fields.length === 1 ? (gone.tasks[0] || gone.fields[0]) : null;
       const what = one
@@ -3813,6 +4782,7 @@ export function createApp(ds, config) {
       if (path === 'inventory.enabled' && value && d.quota && !d.quota.enabled && d.inventory.direction !== 'in') {
         d.quota.enabled = true;
         d.quota.item_field = d.quota.item_field || d.inventory.item_field || '';
+        addQuotaGate(d); // 流程圖上畫出「超過單位上限 → 超量審核」
       }
       if (path === 'inventory.item_field' && d.quota && (!d.quota.item_field || d.quota.item_field === oldItem)) d.quota.item_field = value;
       if (path.endsWith('.register_id')) { const o = getPath(d, path.slice(0, -'.register_id'.length)); if (o) { o.register_map = {}; if (!value && path === 'archive.register_id') delete o.register_id; } } // 換登記表：欄位對應重來（照名稱自動）
@@ -3834,12 +4804,189 @@ export function createApp(ds, config) {
     /** 「④ 其他（需要時再開）」右邊的開關：直接開／關；開了要設定的（數量管控、庫存連動）順便打開設定 */
     wfQuickToggle(kind, on) {
       if (kind === 'announce') return this.wfAnnounce('enabled', on, true);
+      if (kind === 'conflict') { this.cfToggle('wf', on); if (on) this.wfOpenBlock(kind); return; }
+      if (kind === 'quota') { this.wfQuotaOn(on); if (on) this.wfOpenBlock(kind); return; }
       this.wfSet(`${kind}.enabled`, on, true);
       if (on) this.wfOpenBlock(kind);
     },
 
     wfOptions(index, text) {
       this.editor.draft.fields[index].options = text.split('\n').map((s) => s.trim()).filter(Boolean);
+    },
+    /* ---------- ⏱️ 時間規則（流程 ns='wf'、登記表 ns='reg' 共用，見 conflict-settings.js） ---------- */
+    _cfDraft(ns) { return ns === 'reg' ? this._rg?.draft || null : this.editor?.draft || null; },
+    /** 🔗 不能跟別的表撞：可以選的登記表、流程（不含自己；沒開時間規則的列出來但不能選） */
+    _cfSources(ns) {
+      const self = ns === 'reg' ? `reg:${this._rg?.draft?.id || ''}` : `wf:${this.editor?.draft?.id || ''}`;
+      const regs = (ns === 'reg' ? this._reg?.list : this.editor?.registers) || [];
+      return [
+        ...regs.map((r) => ({ value: `reg:${r.id}`, label: r.name, icon: r.icon || '📒', on: conflictOn(r.conflict) })),
+        ...(this.workflows || []).map((w) => ({ value: `wf:${w.id}`, label: w.name, icon: w.icon || '📝', on: conflictOn(w.conflict) })),
+      ].filter((x) => x.value !== self);
+    },
+    /** 🔗 規則比的那個表叫什麼（知道的才寫；不知道＝「別的表」） */
+    _srcName(src) {
+      const [kind, id] = String(src || '').split(':');
+      const list = kind === 'wf' ? this.workflows : [...(this._reg?.list || []), ...(this.editor?.registers || [])];
+      return (list || []).find((x) => x.id === id)?.name || '';
+    },
+    /** ＋ 加規則 */
+    cfRuleAdd(ns, type) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict || !RULE_TYPES[type]) return;
+      if (ns === 'reg') this._rgPush();
+      const rules = rulesOf(d.conflict);
+      if (rules.length >= RULE_MAX) { UI.toast(`規則最多 ${RULE_MAX} 條`, 'warn'); return; }
+      if (type === 'overlap' && rules.some((r) => r.type === 'overlap')) { UI.toast('已經有「⏱️ 時間不能重疊」了：要讓會議室同時借好幾間，改它的「同一時間最多幾筆」', 'info'); return; }
+      const r = newRule(type, rules);
+      d.conflict.rules = [...rules, r];
+      this._cfShow(ns);
+      setTimeout(() => document.querySelector(`[data-cf-rule="${r.id}"] input, [data-cf-rule="${r.id}"] select`)?.focus(), 30);
+    },
+    /** 改規則的數字、每天／每週／每月、擋下來／只提醒、跟哪個表比 */
+    cfRule(ns, id, key, value) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict) return;
+      if (ns === 'reg') this._rgPush();
+      d.conflict.rules = rulesOf(d.conflict).map((r) => (r.id === id ? { ...r, [key]: value } : r));
+      this._cfShow(ns);
+    },
+    /** ✕ 拿掉一條規則（↩ 復原放回原來的位置） */
+    cfRuleDel(ns, id) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict) return;
+      if (ns === 'reg') this._rgPush();
+      const rules = rulesOf(d.conflict);
+      const i = rules.findIndex((r) => r.id === id);
+      if (i < 0) return;
+      const gone = rules[i];
+      d.conflict.rules = rules.filter((r) => r.id !== id);
+      this._cfShow(ns);
+      UI.toast(`✕ 已拿掉「${RULE_TYPES[gone.type]?.label || '規則'}」（${ns === 'wf' ? '儲存流程' : '儲存'}後才生效）`, 'info', {
+        duration: 10000,
+        action: { label: '↩ 復原', onClick: () => {
+          const dd = this._cfDraft(ns);
+          if (!dd?.conflict) return;
+          const now = rulesOf(dd.conflict).filter((r) => r.id !== gone.id);
+          now.splice(Math.min(i, now.length), 0, gone);
+          dd.conflict.rules = now;
+          this._cfShow(ns);
+        } },
+      });
+    },
+    _cfShow(ns) { if (ns === 'reg') this._rgShow(); else this.renderEditor(); },
+    _cfExtra: (ns) => (ns === 'reg' ? ['@by'] : ['@applicant']),
+    /** 打開：第一次先猜好（第一個日期、開始／結束時間、姓名或申請人）；關掉也留著設定 */
+    cfToggle(ns, on) {
+      const d = this._cfDraft(ns);
+      if (!d) return;
+      if (ns === 'reg') this._rgPush();
+      const before = ns === 'wf' ? JSON.parse(JSON.stringify(d)) : null;
+      const cur = d.conflict || {};
+      const fields = (d.fields || []).filter((f) => !f.fill_at);
+      d.conflict = on && !cur.date ? { ...guessConflict(fields, { extra: this._cfExtra(ns) }), enabled: true } : { date: '', end_date: '', start: '', end: '', same: [], ...cur, enabled: on };
+      if (ns !== 'wf') { this._cfShow(ns); return; }
+      // 流程：預設「時間不能重疊」＝申請後面「⏱️ 同一個人時間重疊 → 🚫 駁回」（流程圖上已經有時間規則就不加）；關掉＝拿掉流程圖上的時間規則
+      const has = (d.stages || []).some((st) => leafRules(st.when).some((r) => isTimeRule(r.field)) || st.tasks.some((t) => leafRules(t.when).some((r) => isTimeRule(r.field))));
+      if (on && !has) {
+        d.stages.unshift({ when: [newTimeCond('overlap')], tasks: [defaultTask('REJECT')] });
+        this._cfShow(ns);
+        this._draftUndoToast(before, `🚫 申請後面加了「${timeCondText(newTimeCond('overlap'), scopeText(d.conflict, fields))} → 駁回」（預設；不要的話按 🗑）`);
+        return;
+      }
+      const n = on ? 0 : this._stripConds((r) => isTimeRule(r.field));
+      this._cfShow(ns);
+      if (n) this._draftUndoToast(before, '🗓️ 關掉時間・排班表，也拿掉流程圖上的時間規則');
+    },
+    cfSet(ns, key, value) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict) return;
+      if (ns === 'reg') this._rgPush();
+      d.conflict[key] = value;
+      if (key === 'start' && !value) d.conflict.end = ''; // 整天：不用結束時間
+      if (key === 'date' && d.conflict.end_date === value) d.conflict.end_date = '';
+      this._cfShow(ns);
+    },
+    cfSame(ns, key, on) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict) return;
+      if (ns === 'reg') this._rgPush();
+      const list = (d.conflict.same || []).filter((k) => k !== key);
+      d.conflict.same = on ? [...list, key] : list;
+      this._cfShow(ns);
+    },
+    /** 還沒有日期／時間欄位：直接加，順便選上 */
+    cfAddField(ns, type) {
+      const d = this._cfDraft(ns);
+      if (!d?.conflict) return;
+      if (ns === 'reg') this._rgPush();
+      const name = (base) => { let l = base; for (let n = 2; d.fields.some((f) => f.label === l); n++) l = `${base}${n}`; return l; };
+      const make = (t, label) => (ns === 'reg'
+        ? { key: nextFieldKey(d.fields), label: name(label), type: t, required: true }
+        : { ...defaultField(t), label: name(label), required: true });
+      if (type === 'date') {
+        const f = make('date', '日期');
+        d.fields.push(f);
+        d.conflict.date = f.key;
+      } else {
+        const a = make('time', '開始時間');
+        d.fields.push(a);
+        const b = make('time', '結束時間');
+        d.fields.push(b);
+        Object.assign(d.conflict, { start: a.key, end: b.key });
+      }
+      this._cfShow(ns);
+      UI.toast(type === 'date' ? '📅 已加「日期」欄位，並選為「哪一天」' : '🕒 已加「開始時間」「結束時間」欄位', 'success');
+    },
+    /* ---------- 🔽 下拉選單的選項（流程 ns='wf'、登記表 ns='reg' 共用，見 options-editor.js） ---------- */
+    _optField(ns, i) {
+      if (ns === 'reg') return this._rg?.draft.fields[i] || null;
+      return this.editor?.draft?.fields?.[i] || null;
+    },
+    _optLimits(ns) { return ns === 'reg' ? { max: REG_LIMITS.options, len: REG_LIMITS.option } : { max: 200, len: 30 }; },
+    /** 改了選項：重畫，游標回到「打選項」的框（可以接著打下一個） */
+    _optDone(ns, i) {
+      if (ns === 'reg') this._rgShow(); else this.renderEditor();
+      setTimeout(() => document.getElementById(`opt-${ns}-${i}-new`)?.focus(), 0);
+    },
+    /** 加選項（一次打好幾個也拆開）：重複的不加、太長的截掉 */
+    optAdd(ns, i, el, text = el?.value) {
+      const f = this._optField(ns, i);
+      if (!f || !el) return;
+      const add = splitOptions(text);
+      if (!add.length) { el.focus(); return; }
+      const { max, len } = this._optLimits(ns);
+      if (ns === 'reg') this._rgPush();
+      const list = [...(f.options || [])];
+      const long = add.filter((o) => o.length > len);
+      add.forEach((o) => { const v = o.slice(0, len); if (!list.includes(v) && list.length < max) list.push(v); });
+      f.options = list;
+      el.value = '';
+      this._optDone(ns, i);
+      if (long.length) UI.toast(`每個選項最多 ${len} 字，「${long[0].slice(0, 12)}…」已經截短`, 'warn');
+    },
+    /** 一次貼好幾行：拆成好幾個選項（一行的照平常貼進框裡） */
+    optPaste(ev, ns, i) {
+      const text = ev.clipboardData?.getData('text') || '';
+      if (splitOptions(text).length < 2) return;
+      ev.preventDefault();
+      this.optAdd(ns, i, ev.target, `${ev.target.value}\n${text}`); // 輸入框放不下換行：直接拿貼上的字拆
+    },
+    optRemove(ns, i, k) {
+      const f = this._optField(ns, i);
+      if (!f) return;
+      if (ns === 'reg') this._rgPush();
+      f.options = (f.options || []).filter((_, j) => j !== k);
+      this._optDone(ns, i);
+    },
+    /** ✏️ 一次修改（一行一個）：整個換掉，可以排順序 */
+    optBulk(ns, i, text) {
+      const f = this._optField(ns, i);
+      if (!f) return;
+      const { max, len } = this._optLimits(ns);
+      if (ns === 'reg') this._rgPush();
+      f.options = [...new Set(splitOptions(text).map((o) => o.slice(0, len)))].slice(0, max);
+      if (ns === 'reg') this._rgShow(); else this.renderEditor();
     },
 
     /* ---------- 🧮 計算欄位的公式 ---------- */
@@ -3889,6 +5036,7 @@ export function createApp(ds, config) {
       if (ITEM_TYPES.includes(old.type) && ITEM_TYPES.includes(type)) next.options = old.options || [];
       d.fields[index] = next;
       this.renderEditor();
+      if (ITEM_TYPES.includes(type) && !next.options.length) setTimeout(() => document.getElementById(`opt-wf-${index}-new`)?.focus(), 0); // 選了下拉選單：馬上打選項
     },
 
     wfAddField(type = 'textarea') {
@@ -3902,6 +5050,31 @@ export function createApp(ds, config) {
       this.renderEditor();
     },
 
+    /** 🧩 開另一張單：選了業務 → 名稱一樣的欄位先對好 */
+    wfSubflowPick(path, wfId) {
+      const t = path.split('.').reduce((o, k) => o?.[k], this.editor.draft);
+      if (!t) return;
+      const w = (this.workflows || []).find((x) => x.id === wfId);
+      t.workflow_id = wfId;
+      t.field_map = w ? autoMapSubflow(this.editor.draft.fields || [], w.fields || []) : {};
+      if (w && (!t.label || t.label === '開另一張單')) t.label = `開${w.name}`.slice(0, 20);
+      this.renderEditor();
+    },
+    wfSubflowMap(path, key, from) {
+      const t = path.split('.').reduce((o, k) => o?.[k], this.editor.draft);
+      if (!t) return;
+      t.field_map = { ...(t.field_map || {}) };
+      if (from) t.field_map[key] = from; else delete t.field_map[key];
+      this.renderEditor();
+    },
+    /** 🤝 同時的步驟要幾個完成才往下（0＝全部） */
+    wfStageNeed(si, v) {
+      const st = this.editor.draft?.stages?.[si];
+      if (!st) return;
+      const n = Number(v) || 0;
+      if (n) st.need = n; else delete st.need;
+      this.renderEditor();
+    },
     /** 在某階段加入同時進行的步驟 */
     wfAddTask(stageIndex, type) {
       this.editor.draft.stages[stageIndex].tasks.push(defaultTask(type));
@@ -4100,6 +5273,7 @@ export function createApp(ds, config) {
           : `✅ 已儲存流程「${saved.name}」（第 ${saved.version} 版）`, 'success');
         this.editor = { draft: null, users: [], errors: [], archives: [] };
         this.state.view = 'settings';
+        this._wfJustSaved = saved.id;
         await this.render();
       } catch (err) {
         if (err?.status === 422) showErrors(err.details?.list || [err.message]);
@@ -4434,7 +5608,8 @@ export function createApp(ds, config) {
       const user = this.user();
       const unit = this.units.find((x) => x.id === user?.unitId && x.active);
       if (!unit) return null;
-      // 自己就是主管（單位裡沒有別的主管）→ 往上級單位找（跟後端 supervisorChain 一樣）
+      // 自己就是主管（單位裡沒有別的主管）→ 這一關跳過；單位沒設主管 → 往上級單位找（跟後端 supervisorChain 一樣）
+      if ((unit.supervisors || []).includes(user.id) && !Object.keys(unit.supervisorPeople || {}).some((id) => id !== user.id)) return { unitName: unit.name, names: [], self: true };
       const seen = new Set();
       for (let u = unit; u && !seen.has(u.id); u = this.units.find((x) => x.id === u.parent_id && x.active)) {
         seen.add(u.id);
@@ -7670,6 +8845,15 @@ export function createApp(ds, config) {
         open = await ds.registers.get(R.id).catch((ex) => { UI.toast(`⚠ ${ex.message}`, 'warn'); return null; });
         if (!open) R.id = '';
       }
+      // 🗓️ 排班表／📋 清單、看一週／一個月：每個登記表各記一份（這台電腦；預設排班表、一週）
+      if (open && R.viewFor !== R.id) {
+        R.viewFor = R.id;
+        let v = {};
+        try { v = JSON.parse(localStorage.getItem(`wf.regView.${R.id}`) || '{}') || {}; } catch { v = {}; }
+        R.view = v.view === 'list' ? 'list' : 'grid';
+        R.span = v.span === 'month' ? 'month' : 'week';
+        R.reveal = true; // 剛打開：一個月的表捲到今天
+      }
       // ↕ 自己選的排序：每個登記表各記一份（這台電腦）
       if (open && R.sortFor !== R.id) {
         R.sortFor = R.id;
@@ -7677,7 +8861,9 @@ export function createApp(ds, config) {
       }
       const deleted = !open && can('register.manage') ? await ds.registers.deleted().catch(() => []) : [];
       this._reg = { list: registers, canCreate, open, deleted };
+      R.me = { id: this.user()?.id || '', name: this.user()?.name || '' }; // 🗓️ 排班表：自己那一列（同一個＝登記的人時）
       this._regPaint();
+      if (R.reveal && open) { R.reveal = false; this._regSchedReveal(R.at || toDateInput(new Date())); }
     },
     _regPaint({ keepFocus = false } = {}) {
       const main = $('#app-main');
@@ -7710,6 +8896,11 @@ export function createApp(ds, config) {
     },
     regOnlyMissing() {
       this.state.reg.missing = !this.state.reg.missing;
+      this._regPaint();
+    },
+    /** ⏱️ 只看時間重疊的列 */
+    regOnlyConflict() {
+      this.state.reg.clash = !this.state.reg.clash;
       this._regPaint();
     },
     /** 🔎 依欄位找：part＝範圍的哪一邊（from／to／min／max） */
@@ -7887,7 +9078,7 @@ export function createApp(ds, config) {
       try {
         const res = await ds.registers.importRows(R.reg.id, { rows, fileName: R.fileName });
         const regId = R.reg.id;
-        const extra = [R.plan.counts.dup + res.dup ? `重複略過 ${R.plan.counts.dup + res.dup} 筆` : '', R.plan.counts.bad + res.bad ? `有問題沒匯入 ${R.plan.counts.bad + res.bad} 筆` : ''].filter(Boolean).join('、');
+        const extra = [R.plan.counts.dup + res.dup ? `重複略過 ${R.plan.counts.dup + res.dup} 筆` : '', R.plan.counts.bad + res.bad ? `有問題沒匯入 ${R.plan.counts.bad + res.bad} 筆` : '', res.conflict ? `⏱️ 時間重疊沒匯入 ${res.conflict} 筆` : ''].filter(Boolean).join('、');
         this._ri = null;
         UI.closeModal();
         UI.toast(`⬆ 已匯入 ${res.added.length} 筆${extra ? `（${extra}）` : ''}`, 'success', {
@@ -7903,11 +9094,12 @@ export function createApp(ds, config) {
     },
 
     /* ---- 登記一筆／修改／刪除 ---- */
-    regRowEdit(rowId) {
+    /** @param {object} [prefill] 新的一筆先填好的值（🗓️ 排班表空白格的 ＋） */
+    regRowEdit(rowId, prefill = {}) {
       const open = this._reg?.open;
       if (!open) return;
       const row = rowId ? open.rows.find((r) => r.id === rowId) : null;
-      UI.openModal(rowModal(open.register, row, { me: this.user()?.name || '', myUnit: this.user()?.unitName || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name) }), { label: row ? '修改登記' : '登記一筆' });
+      UI.openModal(rowModal(open.register, row, { me: this.user()?.name || '', myUnit: this.user()?.unitName || '', unitNames: (this.units || []).filter((x) => x.active !== false).map((x) => x.name), prefill }), { label: row ? '修改登記' : '登記一筆' });
       setTimeout(() => document.querySelector('[data-reg-field]')?.focus(), 30);
     },
     async regRowSave(rowId) {
@@ -7931,10 +9123,12 @@ export function createApp(ds, config) {
         const first = open.register.fields.find((f) => map[f.key]);
         if (first) document.getElementById(`reg-f-${first.key}`)?.focus();
       };
+      document.querySelector('[data-reg-msg]')?.classList.add('hidden');
       if (Object.keys(errs).length) { show(errs); UI.toast('⚠ 還有必填的沒填', 'warn'); return; }
       try {
-        if (rowId) await ds.registers.updateRow(rowId, data); else await ds.registers.addRow(open.register.id, data);
+        const saved = rowId ? await ds.registers.updateRow(rowId, data) : await ds.registers.addRow(open.register.id, data);
         UI.closeModal();
+        this._ruleWarn(saved?.warnings);
         if (this.state.view === 'registers') {
           UI.toast(rowId ? '✓ 已儲存修改' : `✓ 已登記到「${open.register.name}」`, 'success');
           await this.renderRegisters();
@@ -7945,7 +9139,14 @@ export function createApp(ds, config) {
           if (this.state.view === 'apply') this._loadApplyRegs(); // 更新「目前 N 筆」
         }
       } catch (ex) {
-        if (ex?.details?.fields) { show(ex.details.fields); UI.toast(`⚠ ${ex.message}`, 'warn'); return; }
+        if (ex?.details?.fields) {
+          show(ex.details.fields);
+          // ⏱️ 時間重疊這種長的說明：放在視窗裡（toast 一下就不見）
+          const box = document.querySelector('[data-reg-msg]');
+          if (box) { box.textContent = ex.message; box.classList.remove('hidden'); box.scrollIntoView({ block: 'nearest' }); }
+          UI.toast(`⚠ ${ex.message.length > 40 ? '沒辦法登記，原因寫在視窗裡' : ex.message}`, 'warn');
+          return;
+        }
         this.handleError(ex);
       }
     },
@@ -8008,6 +9209,7 @@ export function createApp(ds, config) {
         const next = await ds.registers.updateCell(rowId, { key: f.key, value });
         this._regCellPut(open, next);
         done();
+        this._ruleWarn(next.warnings);
         const regId = open.register.id;
         const show = (v) => regCellText(f, v) || '（空白）';
         UI.toast(`✏️ 已改「${f.label}」：${show(next.before)} → ${show(next.data?.[f.key])}`, 'success', {
@@ -8030,11 +9232,154 @@ export function createApp(ds, config) {
         el.focus();
       }
     },
+    /** 📏 規則設「只提醒」的：存好了，跳黃色提醒（不擋） */
+    _ruleWarn(warnings, tail = '') {
+      if (!warnings?.length) return;
+      UI.toast(`⚠ 提醒：${warnings.join('；')}${tail ? `（${tail}）` : ''}`, 'warn', { duration: 12000 });
+    },
     /** 存好的那一列放回畫面的資料 */
     _regCellPut(open, next) {
-      const { before, key, ...row } = next;
+      const { before, key, keys, warnings, ...row } = next;
       const i = open.rows.findIndex((r) => r.id === row.id);
       if (i >= 0) open.rows[i] = { ...open.rows[i], ...row };
+    },
+    /* ---- 🗓️ 排班表（有開 ⏱️ 時間規則的登記表；畫面見 views/register-schedule.js） ---- */
+    _regViewSave() {
+      const R = this.state.reg;
+      try { localStorage.setItem(`wf.regView.${R.id}`, JSON.stringify({ view: R.view, span: R.span })); } catch { /* 無痕模式 */ }
+    },
+    /** 🗓️ 排班表／📋 清單 */
+    regView(view) {
+      const R = this.state.reg;
+      R.view = view === 'list' ? 'list' : 'grid';
+      this._regViewSave();
+      this._regPaint();
+      this._regSchedReveal(R.at || toDateInput(new Date()));
+    },
+    /** 一次看一週／一個月 */
+    regSchedSpan(span) {
+      const R = this.state.reg;
+      R.span = span === 'month' ? 'month' : 'week';
+      this._regViewSave();
+      this._regPaint();
+      this._regSchedReveal(R.at || toDateInput(new Date()));
+    },
+    /** 一個月的表很寬：左右捲到那一天（不動上下）；等下一個畫面（Tailwind 剛加上新的寬度樣式）再量 */
+    _regSchedReveal(day, kind = 'reg') {
+      const go = () => {
+        const box = document.querySelector(`[data-keep-scroll="${kind}-sched"]`);
+        const cell = box?.querySelector(`[data-sched-cell="${CSS.escape(day)}"]`);
+        if (!box || !cell || box.scrollWidth <= box.clientWidth) return;
+        const label = box.querySelector('thead th')?.offsetWidth || 0;
+        box.scrollLeft = Math.max(0, cell.offsetLeft - label - (box.clientWidth - label - cell.offsetWidth) / 2);
+      };
+      go();
+      setTimeout(go, 50);
+    },
+    /** ← 上一段（-1）／今天（0）／下一段 → （1） */
+    regSchedGo(dir) {
+      const R = this.state.reg;
+      const today = toDateInput(new Date());
+      R.at = dir ? schedStep(R.span, R.at || today, dir) : today;
+      this._regPaint();
+      this._regSchedReveal(dir ? (R.span === 'month' ? R.at : '') : today);
+    },
+    /** 跳到某一天（上一個／下一個重疊、前一筆／下一筆） */
+    regSchedAt(day) {
+      const R = this.state.reg;
+      R.at = day;
+      R.view = 'grid';
+      this._regPaint();
+      this._regSchedReveal(day);
+      const cell = [...document.querySelectorAll(`[data-sched-cell="${CSS.escape(day)}"]`)].find((x) => x.offsetParent);
+      cell?.scrollIntoView({ block: 'nearest' });
+    },
+    /** 空白格的 ＋：那天、那一組（例如值班人員）先填好；時間照那一組最近一筆（排班通常同一個時段） */
+    regSchedAdd(day, values = '') {
+      const open = this._reg?.open;
+      const c = open?.register.conflict;
+      if (!c) return;
+      let vals = {};
+      try { vals = values ? JSON.parse(values) : {}; } catch { vals = {}; }
+      const prefill = { [c.date]: day };
+      if (c.end_date) prefill[c.end_date] = day;
+      Object.entries(vals).forEach(([k, v]) => { if (!k.startsWith('@')) prefill[k] = v; });
+      if (c.start) {
+        const low = (v) => String(v ?? '').trim().toLowerCase();
+        const mine = (r) => (c.same || []).every((k) => k.startsWith('@') || low(r.data?.[k]) === low(vals[k]));
+        const timed = open.rows.filter((r) => r.data?.[c.start]);
+        const newest = (list) => [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
+        const pick = newest(timed.filter(mine)) || newest(timed);
+        if (pick) {
+          prefill[c.start] = pick.data[c.start];
+          if (c.end && pick.data[c.end]) prefill[c.end] = pick.data[c.end];
+        }
+      }
+      this.regRowEdit('', prefill);
+    },
+    regSchedDragStart(ev, id, day) {
+      this._regDrag = { id, day };
+      ev.dataTransfer.effectAllowed = 'copyMove';
+      ev.dataTransfer.setData('text/plain', `regrow:${id}`);
+    },
+    _regSchedUnmark() {
+      document.querySelectorAll('[data-sched-cell]').forEach((el) => { el.style.background = ''; el.style.outline = ''; el.style.outlineOffset = ''; });
+    },
+    regSchedDragEnd() {
+      this._regDrag = null;
+      this._regSchedUnmark();
+    },
+    regSchedOver(ev) {
+      if (!this._regDrag) return;
+      ev.preventDefault();
+      const copy = ev.altKey || ev.ctrlKey;
+      ev.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+      this._regSchedUnmark();
+      const hi = copy ? DROP_HI.copy : DROP_HI.move;
+      Object.assign(ev.currentTarget.style, { background: hi.background, outline: `3px solid ${hi.borderColor}`, outlineOffset: '-3px' });
+    },
+    regSchedLeave(ev) {
+      if (!ev.currentTarget.contains(ev.relatedTarget)) Object.assign(ev.currentTarget.style, { background: '', outline: '', outlineOffset: '' });
+    },
+    /** 放下：換天／換人（⌥ Option／Ctrl＝複製一份）；重疊的話後端擋下來，畫面不變 */
+    async regSchedDrop(ev) {
+      ev.preventDefault();
+      const d = this._regDrag;
+      const el = ev.currentTarget;
+      const copy = ev.altKey || ev.ctrlKey;
+      this.regSchedDragEnd();
+      const open = this._reg?.open;
+      const row = d && open?.rows.find((r) => r.id === d.id);
+      if (!row) return;
+      let values = null;
+      try { values = el.dataset.group ? JSON.parse(el.dataset.group) : null; } catch { values = null; }
+      const mv = moveSet(open.register, row, d.day, el.dataset.schedCell, values);
+      if (mv.error) { UI.toast(`⚠ ${mv.error}`, 'warn'); return; }
+      if (!Object.keys(mv.set).length) return; // 放回原來的格子
+      const reg = open.register;
+      const back = async (fn, msg) => this.run(async () => {
+        await fn();
+        UI.toast(msg, 'info');
+        if (this.state.view === 'registers' && this._reg?.open?.register.id === reg.id) await this.renderRegisters();
+      });
+      try {
+        if (copy) {
+          const data = { ...row.data, ...mv.set };
+          reg.fields.filter((f) => f.type === 'file' || f.type === 'calc').forEach((f) => { delete data[f.key]; }); // 附件不跟著複製；計算的重算
+          const added = await ds.registers.addRow(reg.id, data);
+          await this.renderRegisters();
+          this._ruleWarn(added.warnings);
+          UI.toast(`📋 已複製一份（${mv.text}）`, 'success', { duration: 10000, action: { label: '↩ 復原', onClick: () => back(() => ds.registers.removeRow(added.id), '↩ 已拿掉複製的那一份') } });
+        } else {
+          const next = await ds.registers.updateCell(row.id, { set: mv.set });
+          await this.renderRegisters();
+          this._ruleWarn(next.warnings);
+          UI.toast(`🗓️ 已改：${mv.text}`, 'success', { duration: 10000, action: { label: '↩ 復原', onClick: () => back(() => ds.registers.updateCell(row.id, { set: next.before, allowEmpty: true }), '↩ 已改回去') } });
+        }
+      } catch (ex) {
+        if (ex?.status === 401) return this.handleError(ex);
+        UI.toast(`⚠ ${ex.message}`, 'warn', { duration: 12000 });
+      }
     },
     async regRowRemove(rowId) {
       if (!confirm('刪除這一列？\n\n刪除後可以按「↩ 復原」。')) return;
@@ -8057,12 +9402,13 @@ export function createApp(ds, config) {
         if (id) {
           const { register } = this._reg?.open?.register?.id === id ? this._reg.open : await ds.registers.get(id);
           draft = JSON.parse(JSON.stringify({ id: register.id, name: register.name, icon: register.icon, desc: register.desc, active: register.active, fields: register.fields,
-            add_by: register.add_by || [], view_by: register.view_by || [], managers: register.managers || [], edit_by: register.edit_by || [], own_edit: register.own_edit !== false, places: register.places || [], sort: register.sort || null }));
+            add_by: register.add_by || [], view_by: register.view_by || [], managers: register.managers || [], edit_by: register.edit_by || [], own_edit: register.own_edit !== false, places: register.places || [], sort: register.sort || null, ...(register.conflict ? { conflict: register.conflict } : {}) }));
         } else draft = blankRegister();
         const users = await ds.users.list().catch(() => null);
         // 紙本地點可以直接選：歸檔用的地點＋其他登記表用過的
         const locations = [...new Set([...(this._as?.board?.locations || []), ...(this.archives || []).flatMap(placesOf), ...(this._reg?.list || []).flatMap((r) => r.places || [])])];
         this._rg = { draft, initial: JSON.stringify(draft), undo: [], users, org: this.org, locations, canDelete: !!id, errors: [], openAccess: !id ? false : this._rg?.openAccess, onSaved: opts.onSaved || null };
+        this._rg.cfSources = this._cfSources('reg');
         UI.openModal(registerEditModal(this._rg), { label: id ? '設定登記表' : '新增登記表', wide: 'xl' });
         if (!id) setTimeout(() => $('#reg-name')?.focus(), 30);
         if (opts.focus === 'places') setTimeout(() => document.querySelector('[data-reg-places]')?.scrollIntoView({ block: 'center' }), 30);
@@ -8081,6 +9427,7 @@ export function createApp(ds, config) {
       const box = document.querySelector('[data-reg-edit]');
       if (!box) return;
       const scroll = box.querySelector('.overflow-y-auto')?.scrollTop || 0;
+      this._rg.cfSources = this._cfSources('reg');
       box.outerHTML = registerEditModal(this._rg);
       const again = document.querySelector('[data-reg-edit] .overflow-y-auto');
       if (again) again.scrollTop = scroll;
@@ -8102,6 +9449,7 @@ export function createApp(ds, config) {
       if (key === 'type' && value === 'select' && !(target.options || []).length) target.options = [];
       if (key === 'type' && value === 'calc') { target.formula ||= []; target.decimals ??= 0; target.required = false; }
       if (rerender) this._rgShow();
+      if (key === 'type' && value === 'select' && !target.options.length) setTimeout(() => document.getElementById(`opt-reg-${i}-new`)?.focus(), 0); // 選了下拉選單：馬上打選項
     },
     /* ---- 🧮 登記表的計算欄位（公式編輯跟流程共用 calcEditor） ---- */
     regCalcAdd(i, tok) {

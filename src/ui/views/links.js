@@ -30,7 +30,7 @@ export function returnBanner(ret) {
   return `
     <div id="return-banner" class="sticky top-0 z-30 -mx-4 mb-4 px-4 py-2 bg-amber-100 border-y-2 border-amber-400 flex flex-wrap items-center gap-2" role="region" aria-label="回到原本的畫面">
       <span class="flex-1 min-w-[200px] font-semibold text-amber-950">${ret.unsaved ? '✏️ ' : ''}${esc(ret.label)}${ret.unsaved ? '：還沒儲存的修改都保留著' : ''}</span>
-      <button type="button" onclick="App.returnBack()" class="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">↩ 回到${ret.unsaved ? '編輯' : '原本的畫面'}</button>
+      <button type="button" onclick="App.returnBack()" class="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">↩ 回到${ret.unsaved ? '編輯' : ret.wizard ? '新增流程' : '原本的畫面'}</button>
       <button type="button" onclick="App.dismissReturn()" aria-label="不回去了" class="min-h-[44px] px-3 rounded-xl border-2 border-amber-500 text-amber-900 font-semibold hover:bg-amber-50">${ret.unsaved ? '放棄修改' : '✕'}</button>
     </div>`;
 }

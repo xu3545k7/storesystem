@@ -23,6 +23,7 @@
  *   include_rejected 被駁回的單據是否也歸檔
  *
  * 數量管控：quota: { enabled, item_field, qty_field, reason_field }（品項欄位一律是品項清單，qty_field 留空）
+ *   超過單位上限時怎麼走畫在流程圖上：「🔀 📊 超過單位上限 → ✅ 超量審核（單位主管）」（addQuotaGate；也可以改成 🚫 駁回）
  *   啟用後依申請人所屬單位的上限檢查（domain/units.js），超量需主管審核
  *   reason_field：超量時用哪個文字欄位當「需求說明」（平常選填，超量時變必填）；空白 = 另外顯示「額外需求說明」欄
  *   申請單位不用填：依申請人帳號的單位自動帶入（record.unitId / unitName）
@@ -42,9 +43,11 @@
  */
 import { calcText } from './calc.js';
 import { displayName } from './constants.js';
-import { parseSlot, WAREHOUSE_MANAGERS } from './assignees.js';
+import { parseSlot, WAREHOUSE_MANAGERS, UNIT_SUPERVISOR } from './assignees.js';
+import { QUOTA_FIELD, flowUsesQuota } from './conditions.js';
 import { orgNames } from './org.js';
 import { recordLines, isItemList, linesShort, linesText } from './item-lines.js';
+import { fmtNotifyDate } from './notify-vars.js';
 
 export const DEFAULT_WORKFLOWS = [
   {
@@ -70,6 +73,9 @@ export const DEFAULT_WORKFLOWS = [
     quota: { enabled: true, item_field: 'item', qty_field: '', reason_field: 'purpose' },
     inventory: { enabled: true, warehouse_id: 'wh_med', item_field: 'item', qty_field: '', deduct_task_id: 'wr_stock' },
     stages: [
+      { when: [{ field: QUOTA_FIELD, op: 'over' }], else: 'skip', tasks: [
+        { id: 'wr_quota', type: 'APPROVE', label: '超量審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true },
+      ] },
       { tasks: [
         { id: 'wr_approve', type: 'APPROVE', label: '領貨審核', assignees: ['unit_supervisor', 'user:u5'], mode: 'sequential', notify_assignee: true },
       ] },
@@ -134,6 +140,9 @@ export const DEFAULT_WORKFLOWS = [
     quota: { enabled: true, item_field: 'item', qty_field: '', reason_field: 'purpose' },
     inventory: { enabled: true, warehouse_id: 'wh_util', item_field: 'item', qty_field: '', deduct_task_id: 'um_stock' },
     stages: [
+      { when: [{ field: QUOTA_FIELD, op: 'over' }], else: 'skip', tasks: [
+        { id: 'um_quota', type: 'APPROVE', label: '超量審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true },
+      ] },
       { tasks: [
         { id: 'um_approve', type: 'APPROVE', label: '材料領用審核', assignees: ['unit_supervisor'], mode: 'any', notify_assignee: true },
       ] },
@@ -148,6 +157,20 @@ export const DEFAULT_WORKFLOWS = [
 ];
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+/**
+ * 📊 數量管控開著、流程圖上還沒有「超過單位上限」的路 → 最前面加一關「超量審核」（單位主管；不符合就直接往下走）
+ *   以前是送出時系統自己插一關，現在畫在流程圖上，看得到也改得到
+ * @returns {boolean} 有沒有加
+ */
+export function addQuotaGate(wf) {
+  if (!wf?.quota?.enabled || flowUsesQuota(wf.stages || [])) return false;
+  const ids = new Set((wf.stages || []).flatMap((st) => (st.tasks || []).map((t) => t.id)));
+  let id = `${String(wf.prefix || 'q').toLowerCase()}_quota`;
+  for (let n = 2; ids.has(id) || !/^[A-Za-z][\w-]{0,31}$/.test(id); n++) id = `quota_${n}`;
+  wf.stages = [{ when: [{ field: QUOTA_FIELD, op: 'over' }], else: 'skip', tasks: [{ id, type: 'APPROVE', label: '超量審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true }] }, ...(wf.stages || [])];
+  return true;
+}
 
 /** 流程中所有步驟（攤平，附上所屬階段） */
 export const allTasks = (flow) =>
@@ -177,6 +200,7 @@ export function snapshotOf(wf, users = [], org = null) {
     archive: wf.archive || { target_id: '', notify: [], include_rejected: false },
     quota: wf.quota || { enabled: false, item_field: '', qty_field: '' },
     inventory: wf.inventory || { enabled: false, item_field: '', qty_field: '', deduct_task_id: '' },
+    ...(wf.conflict?.enabled ? { conflict: wf.conflict } : {}), // 🗓️ 時間設定：單據上說「同一個人時間重疊」用
   });
 }
 
@@ -258,12 +282,34 @@ export function returnTargets(rec, taskId) {
   const deductAt = rec.stockOut ? (findTask(rec, deductTaskOf(rec.snapshot))?.stageIndex ?? Infinity) : -1;
   const steps = allTasks(rec.snapshot)
     .filter((t) => t.stageIndex < def.stageIndex && t.stageIndex > deductAt && ['APPROVE', 'EXECUTE', 'CONFIRM'].includes(t.type) && t.id !== 'stock_fix')
-    .filter((t) => rec.tasks?.[t.id]?.status === 'done' && !rec.tasks[t.id].skipped)
+    .filter((t) => rec.tasks?.[t.id]?.status === 'done' && !rec.tasks[t.id].skipped && !rec.tasks[t.id].noSupervisor) // 沒有主管跳過的關：退回去也沒人審
     .map((t) => {
       const by = [...new Set((rec.history || []).filter((h) => h.taskId === t.id && ['approve', 'execute', 'confirm', 'reject'].includes(h.action) && h.actorId !== 'system').map((h) => h.actorName))];
       return { id: t.id, label: t.label, type: t.type, stageIndex: t.stageIndex, by: by.slice(-3).join('、') };
     });
   return { applicant: !rec.stockOut, steps };
+}
+
+/* ---------- ⏳ 等到某個日期過了才請他確認（請假「結束日期」過了才請申請人按「已銷假」） ---------- */
+/** 日期（YYYY-MM-DD）過了的那一刻：隔天 0 點（本地時間）；不是日期 → '' */
+export const dayAfterISO = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ''));
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).toISOString() : '';
+};
+/** 這一步還在等日期：等到的時間（ISO）；沒有在等、或已經到了 → '' */
+export const heldUntil = (st, nowMs = Date.now()) => (st?.waitUntil && !st.woken && Date.parse(st.waitUntil) > nowMs ? st.waitUntil : '');
+/** 「1/7（四）起」 */
+export const heldText = (iso) => `${fmtNotifyDate(new Date(iso))}起`;
+
+/**
+ * ⏳ 事情結束後才確認的（已銷假、已回來、已還車、已上完課…）：等哪個日期過了才請申請人按
+ *   有「結束、回程、歸還」的日期就用它，沒有就用最後一個日期；「已交接」「已拿到鑰匙」這種事前的不用等
+ * @returns {object|null} 日期欄位
+ */
+export function waitFieldFor(confirm, fields = []) {
+  if (!/銷假|回來|還車|歸還|用完|上完|加完|交報告|交心得/.test(String(confirm || ''))) return null;
+  const dates = fields.filter((f) => f.type === 'date' && !f.fill_at);
+  return dates.find((f) => /結束|回程|歸還|截止|到期/.test(f.label)) || dates[dates.length - 1] || null;
 }
 
 /** 正在進行中的步驟 [{ def, state }] */
@@ -286,21 +332,79 @@ export function waitingSince(rec, tasks = activeTasks(rec)) {
   return perTask[0] || rec.history?.at(-1)?.time || rec.createdAt;
 }
 
+/** 2026-12-21 → 12/21（一）（不是日期就照原樣） */
+const dayLabel = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? '').trim());
+  return m ? fmtNotifyDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : String(v ?? '');
+};
 /**
- * 依 summary_fields 產生一行摘要：文字以「：」串接，數字顯示為「× n」
+ * 開始日期配的結束日期（摘要寫「12/21（一）～12/23（三）」）：🗓️ 時間設定選的「到哪一天」，
+ *   不然照名字：「開始日期」配「結束日期」、「起日」配「迄日」
+ */
+export function pairedEndDate(flow, key) {
+  const fields = flow?.fields || [];
+  const f = fields.find((x) => x.key === key);
+  if (f?.type !== 'date') return null;
+  if (flow.conflict?.date === key && flow.conflict.end_date) return fields.find((x) => x.key === flow.conflict.end_date) || null;
+  const label = String(f.label || '');
+  if (!/開始|起/.test(label)) return null;
+  const want = [label.replace('開始', '結束'), label.replace('起', '迄'), label.replace('起', '止')];
+  return fields.find((x) => x.type === 'date' && x.key !== key && want.includes(x.label)) || null;
+}
+/** 2026-12-21～2026-12-23 → 3（含頭尾；結束比開始早或日期不對＝null） */
+export function spanDays(from, to) {
+  const ms = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? '').trim()); return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null; };
+  const a = ms(from), b = ms(to);
+  if (a === null || b === null || b < a) return null;
+  return Math.round((b - a) / 86_400_000) + 1;
+}
+/**
+ * 📅「天數」跟著日期算：申請時填的「天數」數字欄位＋一組開始～結束日期 → { days, from, to }（欄位 key）；沒有＝null
+ *   填單時改了日期就自動算（含頭尾），申請人可以改小（扣掉假日）；不能比日期還多（validateFormData 擋）
+ */
+export function daysLink(flow) {
+  const fields = (flow?.fields || []).filter((f) => !f.fill_at);
+  const days = fields.find((f) => ['stepper', 'number'].includes(f.type) && /天數/.test(f.label || ''));
+  if (!days) return null;
+  const c = flow.conflict?.date;
+  const from = (c && pairedEndDate(flow, c) && fields.find((f) => f.key === c)) || fields.find((f) => f.type === 'date' && pairedEndDate(flow, f.key));
+  const to = from && pairedEndDate(flow, from.key);
+  return from && to && !to.fill_at ? { days: days.key, from: from.key, to: to.key } : null;
+}
+/** 數字欄位在摘要上：「3 天」「× 2」（數量）「人數 5」 */
+function numSummary(f, v) {
+  const label = String(f.label || '');
+  const unit = /^(天|人|次|晚|夜|節|堂|時|小時)數$/.exec(label)?.[1];
+  if (unit) return `${v} ${unit === '時' ? '小時' : unit}`;
+  if (!label || /數量|件數|個數|份數|張數|盒數|箱數|包數|瓶數/.test(label)) return `× ${v}`;
+  return `${label} ${v}`;
+}
+
+/**
+ * 依 summary_fields 產生一行摘要：文字以「：」串接；日期寫「12/21（一）」，開始～結束日期連在一起；數字「3 天」「× 2」
  * @param {{ full?: boolean }} [opts] full：品項全部列出（通知用：倉庫要知道全部要備什麼）；平常只列前 2 樣「等 5 樣」
  */
 export function summarize(flow, data = {}, { full = false } = {}) {
   if (!flow) return '';
-  const keys = flow.summary_fields?.length ? flow.summary_fields : [flow.fields[0]?.key];
+  const keys = flow.summary_fields?.length ? [...flow.summary_fields] : [flow.fields[0]?.key];
+  const empty = (v) => v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length);
   let s = '';
+  const used = new Set();
   for (const key of keys) {
+    if (used.has(key)) continue;
+    used.add(key);
     const f = flow.fields.find((x) => x.key === key);
     const v = data[key];
-    if (!f || v === '' || v === undefined || v === null || (Array.isArray(v) && !v.length)) continue;
+    if (!f || empty(v)) continue;
     if (isItemList(f)) s += `${s ? '：' : ''}${full ? linesText(v) : linesShort(v)}`; // 一張單好幾樣：「原子筆 × 2、膠帶 × 1 等 5 樣」
     else if (f.type === 'calc') s += `${s ? '・' : ''}${f.label} ${calcText(f, v)}`; // 🧮「總額 15,000 元」
-    else s += f.type === 'stepper' ? ` × ${v}` : `${s ? '：' : ''}${v}`;
+    else if (f.type === 'stepper' || f.type === 'number') { const t = numSummary(f, v); s += t.startsWith('×') ? ` ${t}` : `${s ? '・' : ''}${t}`; }
+    else if (f.type === 'date') {
+      const end = pairedEndDate(flow, key);
+      if (end) used.add(end.key);
+      const to = end && !empty(data[end.key]) && data[end.key] !== v ? `～${dayLabel(data[end.key])}` : '';
+      s += `${s ? '：' : ''}${dayLabel(v)}${to}`;
+    } else s += `${s ? '：' : ''}${v}`;
   }
   return s.trim();
 }

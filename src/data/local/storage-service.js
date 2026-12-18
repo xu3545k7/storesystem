@@ -16,7 +16,8 @@ import { DEFAULT_ITEMS } from '../../domain/inventory.js';
 import { DEFAULT_WAREHOUSES, DEFAULT_WAREHOUSE_ID } from '../../domain/warehouses.js';
 import { ELECTRONIC_ARCHIVE } from '../../domain/archives.js';
 import { DEFAULT_RANKS, DEFAULT_UNIT_TITLES, guessRankId, createOrg, orgNames } from '../../domain/org.js';
-import { DEFAULT_WORKFLOWS, restockWorkflow } from '../../domain/workflows.js';
+import { DEFAULT_WORKFLOWS, restockWorkflow, addQuotaGate, waitFieldFor } from '../../domain/workflows.js';
+import { TIME_PREFIX } from '../../domain/conditions.js';
 import { toMultiItem } from '../../domain/item-lines.js';
 import { slotLabel } from '../../domain/assignees.js';
 import { normalizeTerms } from '../../domain/terms.js';
@@ -96,6 +97,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     registerRows: `${prefix}registerRows`,       // register_rows（登記表的每一列）
     files: `${prefix}files`,                     // files（📎 附件的資料：檔名、大小、誰上傳；檔案本身在 server/data/files/）
     drafts: `${prefix}drafts`,                   // drafts（📝 填到一半的申請單：一個人每個業務一張）
+    todos: `${prefix}todos`,                     // todos（📌 每個人自己記的待辦）
     session: `${prefix}session`,                 // sessions（sessionStorage）
     upgrades: `${prefix}upgrades`,               // 已經做過的一次性升級（不在資料庫裡，部署時改用 migration）
   };
@@ -138,6 +140,80 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       svc.upgradeOnce('report-view-head', svc.upgradeReportViewHead);
       svc.upgradeOnce('restock-workflow', svc.upgradeRestockWorkflow);
       svc.upgradeOnce('announce-expiry', svc.upgradeAnnounceExpiry);
+      svc.upgradeOnce('quota-gate-in-flow', svc.upgradeQuotaGateInFlow);
+      svc.upgradeOnce('time-rules-in-flow', svc.upgradeTimeRulesInFlow);
+      svc.upgradeOnce('confirm-wait-date', svc.upgradeConfirmWait);
+    },
+
+    /**
+     * 升級：📊 超量審核畫到流程圖上。以前超過單位上限時，送出時系統自己在最前面插一關「超量審核」（單位主管）；
+     * 現在是流程圖上的「🔀 超過單位上限 → ✅ 超量審核」，走法一樣，看得到也改得到（例如改成直接駁回）
+     */
+    upgradeQuotaGateInFlow() {
+      const list = read(KEYS.workflows, []);
+      let changed = false;
+      list.forEach((wf) => {
+        if (wf.deleted || !addQuotaGate(wf)) return;
+        wf.version = (Number(wf.version) || 1) + 1;
+        changed = true;
+      });
+      if (changed) write(KEYS.workflows, list);
+    },
+
+    /**
+     * 升級：⏱️ 時間規則改成流程圖上的條件。原本「擋下來」的規則 → 申請後面「🔀 那條規則 → 🚫 駁回」（送出時就擋，跟原本一樣）；
+     * 「只提醒」的拿掉（流程要提醒就接 📣 通知或多一關審核）；時間設定（哪一天、同一個什麼）和 👥 每天至少幾筆留著
+     */
+    /**
+     * 升級：⏳ 事情結束後才確認的（已銷假、已回來、已還車…）→ 等「結束日期」過了才請申請人按（以前一核准就請他按）
+     *   只改流程設定（之後送出的單）；已經送出的照原本的走
+     */
+    upgradeConfirmWait() {
+      const list = read(KEYS.workflows, []);
+      let changed = false;
+      list.forEach((wf) => {
+        if (wf.deleted) return;
+        let hit = false;
+        (wf.stages || []).forEach((st) => (st.tasks || []).forEach((t) => {
+          if (t.type !== 'CONFIRM' || t.wait_field) return;
+          const f = waitFieldFor(t.action_text, wf.fields || []);
+          if (f) { t.wait_field = f.key; hit = true; }
+        }));
+        if (hit) { wf.version = (Number(wf.version) || 1) + 1; changed = true; }
+      });
+      if (changed) write(KEYS.workflows, list);
+    },
+
+    upgradeTimeRulesInFlow() {
+      const list = read(KEYS.workflows, []);
+      const regs = read(KEYS.registers, []);
+      const srcName = (src) => { const [k, id] = String(src).split(':'); return (k === 'reg' ? regs : list).find((x) => x.id === id)?.name || ''; };
+      let changed = false;
+      list.forEach((wf) => {
+        const c = wf.conflict;
+        if (!c || wf.deleted) return;
+        const rules = Array.isArray(c.rules) ? c.rules : [{ id: 'r1', type: 'overlap', n: 1, mode: 'block' }]; // 舊的沒有 rules＝時間不能重疊
+        const keep = rules.filter((r) => r.type === 'cover');
+        const block = c.enabled ? rules.filter((r) => r.type !== 'cover' && r.mode !== 'warn' && (r.type !== 'cross' || r.source)) : [];
+        const ids = new Set((wf.stages || []).flatMap((st) => (st.tasks || []).map((t) => t.id)));
+        const stages = block.map((r, i) => {
+          let id = `rj${i + 1}`;
+          while (ids.has(id)) id = `${id}x`;
+          ids.add(id);
+          const cond = { field: TIME_PREFIX + r.type, op: 'hit' };
+          if (r.n !== undefined) cond.n = r.n;
+          if (r.per) cond.per = r.per;
+          if (r.source) { cond.source = r.source; const name = srcName(r.source); if (name) cond.name = name; }
+          return { when: [cond], tasks: [{ id, type: 'REJECT', label: '駁回' }] };
+        });
+        if (!stages.length && keep.length === rules.length && Array.isArray(c.rules)) return;
+        wf.conflict = { ...c, rules: keep };
+        changed = true;
+        if (!stages.length) return;
+        wf.stages = [...stages, ...(wf.stages || [])];
+        wf.version = (Number(wf.version) || 1) + 1;
+      });
+      if (changed) write(KEYS.workflows, list);
     },
 
     /**
@@ -464,6 +540,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.registers, []);
       write(KEYS.registerRows, []);
       write(KEYS.files, []);
+      write(KEYS.todos, []);
     },
 
     /**
@@ -480,7 +557,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.rankPermissions, seed.rankPermissions);
       write(KEYS.assetCategories, seed.assetCategories);
       [KEYS.workflows, KEYS.records, KEYS.notifications, KEYS.archiveTargets, KEYS.workflowTemplates, KEYS.warehouses, KEYS.items, KEYS.movements,
-        KEYS.announcements, KEYS.passwordResets, KEYS.signups, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks, KEYS.drafts].forEach((k) => write(k, []));
+        KEYS.announcements, KEYS.passwordResets, KEYS.signups, KEYS.permissionGrants, KEYS.delegations, KEYS.assets, KEYS.assetChecks, KEYS.drafts, KEYS.todos].forEach((k) => write(k, []));
       write(KEYS.rotations, {});
       write(KEYS.sequences, {});
       write(KEYS.settings, { setupPending: true }); // 管理員第一次登入：帶他匯入人員、領物
@@ -732,6 +809,9 @@ export function createStorageService(prefix = 'wfproto.v9.') {
     /* ---------- drafts：📝 申請單草稿（送出後刪掉） ---------- */
     getDrafts() { return read(KEYS.drafts, []); },
     saveDrafts(list) { write(KEYS.drafts, list); },
+    /* ---------- todos：📌 每個人自己記的待辦 ---------- */
+    getTodos() { return read(KEYS.todos, []); },
+    saveTodos(list) { write(KEYS.todos, list); },
     saveDelegations(list) { write(KEYS.delegations, list); },
 
 
@@ -856,6 +936,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
           relations: read(KEYS.relations, { groups: [], dismissed: [] }),
           registers: read(KEYS.registers, []), registerRows: read(KEYS.registerRows, []),
           files: read(KEYS.files, []), // 📎 只有檔名等資料；檔案本身在 server/data/files/（要一起複製）
+          todos: read(KEYS.todos, []),
         },
       };
     },
@@ -908,6 +989,7 @@ export function createStorageService(prefix = 'wfproto.v9.') {
       write(KEYS.registers, Array.isArray(t.registers) ? t.registers : []); // 舊備份沒有
       write(KEYS.registerRows, Array.isArray(t.registerRows) ? t.registerRows : []);
       write(KEYS.files, Array.isArray(t.files) ? t.files : []); // 舊備份沒有
+      write(KEYS.todos, Array.isArray(t.todos) ? t.todos : []); // 舊備份沒有
       if (Array.isArray(t.assetCategories)) write(KEYS.assetCategories, t.assetCategories);
       else { localStorage.removeItem(KEYS.assetCategories); write(KEYS.assetCategories, buildSeedData().assetCategories); }
       if (Array.isArray(t.warehouses)) write(KEYS.warehouses, t.warehouses);

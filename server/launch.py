@@ -12,6 +12,8 @@
   - Windows：自動在防火牆開放這個系統（只限同一個網路；要按一次「是」，只有第一次）
   - 系統開在背景（server/background.py）：關掉這個視窗也不會停；訊息記在程式資料夾的「系統紀錄.log」
   - 開機自動開啟（預設開著）：登入電腦後自己在背景開（--autostart，不開網頁、不跳任何視窗）
+  - 🔒 server/https/ 有憑證（雙擊 https.command 做的）：http 照常，另外多開 https（443，不能用就 8443～），手機用；
+    IP 換了、憑證快到期會自動換新（server/https_cert.py）
 關閉、重新啟動：系統管理員在網頁右上角「🛠️ 系統管理 → 🖥️ 系統開關」按（要舊的方式：--foreground，視窗關掉就停）
 
     python server/launch.py [--foreground] [--autostart] [--restart] [--data 資料夾] [--demo]
@@ -70,6 +72,7 @@ def explain(e):
 try:
     import autosetup  # noqa: E402
     import background  # noqa: E402
+    import https_cert  # noqa: E402  🔒 https 憑證（server/https/）
     import lan_info  # noqa: E402
     import server as srv  # noqa: E402  （只拿找引擎的函式；不會啟動伺服器）
 except BaseException:
@@ -131,6 +134,27 @@ def pick_port(hosts):
     return None
 
 
+def https_args(hosts, port):
+    """🔒 server/https/ 有憑證 → 另外開 https（手機用）；自己發的憑證：IP 換了、快到期就先換新。
+    回傳（給 server.py 的參數, https 的 port）"""
+    if not https_cert.wanted():
+        return [], None
+    try:
+        rows = lan_info.addresses()
+    except Exception:
+        rows = []
+    served = [h for h in hosts if h not in ('127.0.0.1', '0.0.0.0')] or ([r['ip'] for r in rows] if '0.0.0.0' in hosts else [])
+    pair = https_cert.ensure(served, [lan_info.computer_name()], log=print, extra_ips=[r['ip'] for r in rows])
+    if not pair:
+        return [], None
+    hp = https_cert.pick_port(hosts, avoid=(port,))
+    if not hp:
+        print(f'⚠ https 的 port（{https_cert.PORTS[0]}、{https_cert.PORTS[1]}～{https_cert.PORTS[-1]}）都被佔走了，這次只有 http' if len(https_cert.PORTS) > 1
+              else f'⚠ https 的 port {https_cert.PORTS[0]} 被佔走了，這次只有 http')
+        return [], None
+    return ['--https-port', str(hp), '--cert', pair[0], '--key', pair[1]], hp
+
+
 def open_page(port):
     if not os.environ.get('NO_OPEN'):
         webbrowser.open(lan_info.url('127.0.0.1', port))
@@ -180,7 +204,8 @@ def ensure_firewall(port, wired=True):
     state = autosetup.firewall_state(port, wired=wired)
     if state == 'READY':
         return True
-    print('🛡 讓同事連得進來：要在 Windows 防火牆開放這個系統（只開 {port}、只限同一個網路{w}）。'.format(port=port, w='、只限網路線' if wired else ''))
+    shown = '、'.join(str(p) for p in port) if isinstance(port, (list, tuple)) else port
+    print('🛡 讓同事連得進來：要在 Windows 防火牆開放這個系統（只開 {port}、只限同一個網路{w}）。'.format(port=shown, w='、只限網路線' if wired else ''))
     print('   等一下 Windows 會問「要允許此應用程式變更您的裝置嗎？」請按「是」（只有第一次）。')
     state = autosetup.firewall_setup(port, wired=wired)
     if state == 'READY':
@@ -279,16 +304,20 @@ def main():
         if auto:
             return 0
         old = running_old_version(port)
-        if old:
-            print('🆕 程式更新過了（例如 git pull），正在跑的還是舊版：自動重新啟動套用新版（大約 10 秒，大家會斷線一下）…')
-            if restart_running(port, old):
-                print('✅ 已經換成新版了。')
+        ctl = background.read_control(port) or {}
+        # 🔒 做好了 https 憑證，正在跑的還沒開 https → 重新啟動一次就有
+        no_https = not old and ctl.get('token') and https_cert.wanted() and not ctl.get('https') and not ctl.get('httpsTried')
+        if old or no_https:
+            print('🆕 程式更新過了（例如 git pull），正在跑的還是舊版：自動重新啟動套用新版（大約 10 秒，大家會斷線一下）…' if old
+                  else '🔒 https 憑證準備好了，正在跑的還沒開 https：自動重新啟動（大約 10 秒，大家會斷線一下）…')
+            if restart_running(port, old or ctl):
+                print('✅ 已經換成新版了。' if old else '✅ 重新啟動好了。')
             else:
                 print('⚠ 沒有重新啟動成功：請系統管理員在網頁「🛠️ 系統管理 → 🖥️ 系統開關」按「🔄 重新啟動」。')
                 print(f'   訊息紀錄：{background.log_path()}')
         else:
             print('✅ 系統已經在背景執行了。')
-        lan_info.show(port, wired_only=wired_only)
+        lan_info.show(port, wired_only=wired_only, https_port=(background.read_control(port) or {}).get('https'))
         print(f'   開機自動開啟：{autostart_text(auto_state)}')
         print('   要關閉或重新啟動：系統管理員登入網頁 → 右上角「🛠️ 系統管理」→「🖥️ 系統開關」')
         open_page(port)
@@ -306,19 +335,21 @@ def main():
         extra += ['--data', os.path.abspath(_arg('--data'))]
     if '--demo' in sys.argv:
         extra.append('--demo')
-    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), *net, '--keep-awake', *extra]
+    secure, https_port = https_args(hosts, port)
+    cmd = [sys.executable, os.path.join(HERE, 'server.py'), str(port), *net, '--keep-awake', *secure, *extra]
     print('行政管理系統')
     print('第一次（資料夾是空的）：只建一個系統管理員 admin，暫時密碼會顯示在下面（第一次登入要改）')
     firewall = None
+    fw_ports = [port, https_port] if https_port else port
     if net and not auto:
-        firewall = ensure_firewall(port, wired_only)  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
+        firewall = ensure_firewall(fw_ports, wired_only)  # 要在伺服器開始接連線之前（不然 Windows 會先跳出防火牆視窗）
     elif net and os.name == 'nt':
-        firewall = autosetup.firewall_state(port, wired=wired_only) == 'READY'
+        firewall = autosetup.firewall_state(fw_ports, wired=wired_only) == 'READY'
     if sys.platform == 'darwin' and net and not auto:
         print('macOS 如果問「要讓 Python 接受連入的連線嗎？」請按「允許」，不然別人連不進來。')
     print()
     if foreground:
-        return run_foreground(cmd, port, url, firewall, wired_only)
+        return run_foreground(cmd, port, url, firewall, wired_only, https_port)
 
     # 開在背景：關掉這個視窗也不會停；伺服器的訊息寫到「系統紀錄.log」，開好之前一邊照樣顯示在這裡
     log_file = background.log_path()
@@ -358,10 +389,10 @@ def main():
         save_error('伺服器沒有開起來，訊息：\n\n' + tail[-6000:])
         return proc.poll() or 1
     if auto:
-        print(time.strftime('%H:%M:%S'), f'已在背景開啟：{url}')
+        print(time.strftime('%H:%M:%S'), f'已在背景開啟：{url}' + (f'（https：{https_port}）' if https_port else ''))
         return 0
     print()
-    lan_info.show(port, firewall_ready=firewall, wired_only=wired_only)
+    lan_info.show(port, firewall_ready=firewall, wired_only=wired_only, https_port=https_port)
     print(f'   這台電腦自己用：{url}')
     print('   連不進去：對方要和這台在同一個辦公室網路' + ('、用網路線' if wired_only else '（訪客 Wi-Fi 通常不行）') + '；這台電腦不能睡著或闔上。')
     print()
@@ -373,7 +404,7 @@ def main():
     return 0
 
 
-def run_foreground(cmd, port, url, firewall, wired_only):
+def run_foreground(cmd, port, url, firewall, wired_only, https_port=None):
     """舊的方式（--foreground）：伺服器跟著這個視窗，Ctrl + C 或關掉視窗就停"""
     # 伺服器的錯誤訊息（stderr）一邊照樣顯示、一邊記下來：沒開起來就存成「啟動錯誤.txt」
     proc = subprocess.Popen(cmd, cwd=ROOT, stderr=subprocess.PIPE)
@@ -398,7 +429,7 @@ def run_foreground(cmd, port, url, firewall, wired_only):
             time.sleep(0.5)
         if proc.poll() is None:
             print()
-            lan_info.show(port, firewall_ready=firewall, wired_only=wired_only)
+            lan_info.show(port, firewall_ready=firewall, wired_only=wired_only, https_port=https_port)
             print(f'   這台電腦自己用：{url}')
             print('   連不進去：對方要和這台在同一個辦公室網路' + ('、用網路線' if wired_only else '（訪客 Wi-Fi 通常不行）') + '；這台電腦不能睡著或闔上。')
         if proc.poll() is None:

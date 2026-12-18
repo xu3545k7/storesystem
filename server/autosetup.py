@@ -141,17 +141,25 @@ def _rules():
     return '@(' + ', '.join(_q(r) for r in (RULE, *OLD_RULES)) + ')'
 
 
+def _ports(port):
+    """一個 port，或 [http, https] 兩個"""
+    return [int(p) for p in (port if isinstance(port, (list, tuple)) else [port]) if p]
+
+
 def firewall_check_script(port, exe, wired=True):
     iface = "-and (($r | Get-NetFirewallInterfaceTypeFilter).InterfaceType -eq 'Wired')" if wired else ''
+    need = ', '.join(f"'{p}'" for p in _ports(port))
     return f"""
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $exe = {_q(exe)}
+$need = @({need})
 $ok = $false
 foreach ($r in @(Get-NetFirewallRule -DisplayName {_rules()} -ErrorAction SilentlyContinue)) {{
   if ($r.Enabled -ne 'True' -or $r.Action -ne 'Allow' -or $r.Direction -ne 'Inbound') {{ continue }}
   $app = ($r | Get-NetFirewallApplicationFilter).Program
   $ports = @(($r | Get-NetFirewallPortFilter).LocalPort)
-  if ($app -ieq $exe -and $ports -contains '{int(port)}' {iface}) {{ $ok = $true }}
+  $missing = @($need | Where-Object {{ $ports -notcontains $_ }})
+  if ($app -ieq $exe -and $missing.Count -eq 0 {iface}) {{ $ok = $true }}
 }}
 # 之前在防火牆視窗按過「取消」會留下封鎖規則（封鎖比允許優先）
 $blocked = @(Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -ieq $exe }} | Get-NetFirewallRule |
@@ -168,7 +176,7 @@ Get-NetFirewallRule -DisplayName {_rules()} -ErrorAction SilentlyContinue | Remo
 Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -ieq $exe }} | Get-NetFirewallRule |
   Where-Object {{ $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }} | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName {_q(RULE)} -Description {_q(RULE_DESC)} -Direction Inbound -Action Allow `
-  -Program $exe -Protocol TCP -LocalPort {int(port)} -RemoteAddress LocalSubnet -Profile Any{iface} | Out-Null
+  -Program $exe -Protocol TCP -LocalPort {','.join(str(p) for p in _ports(port))} -RemoteAddress LocalSubnet -Profile Any{iface} | Out-Null
 """
 
 

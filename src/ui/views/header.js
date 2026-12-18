@@ -78,7 +78,7 @@ export function mobileMenuSheet({ user, access, view = 'home', warehouses = [], 
       <section>
         <h3 class="mb-2 font-extrabold text-slate-700">👤 我</h3>
         <div class="grid grid-cols-2 gap-2">
-          <button onclick="UI.closeModal(); App.openNotifications()" class="min-h-[56px] rounded-2xl border-2 border-slate-200 bg-white text-lg font-bold">🔔 通知</button>
+          <button onclick="UI.closeModal(); App.openNotifications()" class="min-h-[56px] rounded-2xl border-2 border-slate-200 bg-white text-lg font-bold">🔔 通知・📌 待辦</button>
           <button onclick="UI.closeModal(); App.openAccountMenu()" class="min-h-[56px] rounded-2xl border-2 border-slate-200 bg-white text-lg font-bold">⚙️ 我的帳號</button>
         </div>
         ${access?.can(user, 'notify.quick') ? '<button onclick="UI.closeModal(); App.openQuickNotify()" class="mt-2 w-full min-h-[56px] rounded-2xl border-2 border-rose-500 bg-white text-lg font-bold text-rose-800">📣 快速通知</button>' : ''}
@@ -248,7 +248,7 @@ export function headerView({
         ${themeToggle()}
         ${access?.can(user, 'notify.quick') ? `<button onclick="App.openQuickNotify()" aria-label="快速通知：直接發通知給選的人" title="📣 快速通知"
           class="topbar-btn w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">📣</button>` : ''}
-        <button onclick="App.openNotifications()" aria-label="通知中心，${unread} 則未讀"
+        <button onclick="App.openNotifications()" aria-label="通知中心（📌 待辦＋通知），${unread} 則未讀" title="🔔 通知・📌 待辦"
           class="topbar-btn relative w-12 h-12 shrink-0 rounded-full text-2xl flex items-center justify-center">
           🔔${unread ? `<span class="topbar-badge absolute -top-0.5 -right-0.5 min-w-[24px] h-6 rounded-full bg-red-600 border-2 text-sm font-bold flex items-center justify-center px-1">${unread}</span>` : ''}
         </button>

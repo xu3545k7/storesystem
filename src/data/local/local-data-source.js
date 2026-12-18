@@ -10,6 +10,7 @@ import { referencedUserIds, activeTasks, findTask } from '../../domain/workflows
 import { resolveSlots, parseSlot, slotMatches, WAREHOUSE_MANAGERS, UNIT_SUPERVISOR, APPLICANT_UNIT } from '../../domain/assignees.js';
 import { warehouseIdOf, warehouseIdsOf, recordWarehouseId, requisitionWorkflow, nextWarehousePrefix } from '../../domain/warehouses.js';
 import { recordWarehouseIds, linesOf, multiItem } from '../../domain/item-lines.js';
+import { SUBFLOW_ENDED } from '../../domain/subflow.js';
 import { defaultArchiveTargetId, placesOf, withPlaces, wantsFile, wantsRecordFile } from '../../domain/archives.js';
 import { isVisible, sortAnnouncements, serviceAnnouncement, ANNOUNCE_MAX_OPTIONS, ANNOUNCE_DEFAULT_MAX, defaultExpiry } from '../../domain/announcements.js';
 import { validateAnnouncement } from '../../core/announcements.js';
@@ -30,6 +31,10 @@ import { nowISO, ymd, toDateInput, fmtTime } from '../../shared/time.js';
 import { uid } from '../../shared/id.js';
 import { shortestName, RELATION_NAME_MAX } from '../../domain/relations.js';
 import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, rowsWithCalcs, withCalcs, IMPORT_MAX } from '../../domain/registers.js';
+import { conflictOn, findConflicts, spanOf, spanText, overlapHead } from '../../domain/conflicts.js';
+import { checkRules, ruleIssues, personOf, sameText, dayCounts } from '../../domain/time-rules.js';
+import { flowConflict, setSourceNamer, quotaOverAction, leafRules, checkSig, DUP_FIELD, SUM_FIELD, SUM_SAME, SUM_PER } from '../../domain/conditions.js';
+import { cleanTodo, todoRemindAt, todoReminderText, TODO_LIMITS } from '../../domain/todos.js';
 import { createStorageService } from './storage-service.js';
 import { crossesLow, stockStatus } from '../../domain/inventory.js';
 import { itemCategory, withTypes, warehouseTypes, resolveType, splitWords, OTHER_GROUP, TYPE_NAME_MAX, TYPE_MAX } from '../../domain/item-groups.js';
@@ -90,6 +95,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
   /** ↩ 剛剛的核准可以收回（只記在記憶體：重開伺服器就沒了，本來就只給按錯的人馬上反悔用） */
   const undoLog = new Map();
   const UNDO_MS = 10 * 60 * 1000;
+  /** 📒 登記表直接改（🗓️ 排班表拖曳）的 ↩ 復原：改之前跟哪幾列重疊（改回去不擋）；一樣只記在記憶體、10 分鐘 */
+  const regUndo = new Map();
   /** ⏳ 公告最長顯示幾天（「公告期限規則」；0 = 不限制） */
   const announceMax = () => { const v = db.getSettings().announceMaxDays; return ANNOUNCE_MAX_OPTIONS.includes(v) ? v : ANNOUNCE_DEFAULT_MAX; };
   const permsOf = (u, rp = db.getRankPermissions(), org = orgNow()) => permissionsFor(u, rp, org, db.getPermissionGrants(), nowMs());
@@ -120,6 +127,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     if (!u) throw Errors.unauthorized();
     sweepTrash(); // 過了保留天數的已刪除資料：順便永久刪除（最多一分鐘一次）
     sweepTimeouts(); // ⏰ 放太久沒人處理的步驟：照流程設定處理（最多一分鐘一次）
+    sweepTodos(); // 📌 待辦到期：提醒（最多一分鐘一次）
+    passStuckSupervisorsOnce(); // ⏭ 改版前卡在「沒有人負責」的主管審核：跳過（只跑一次）
     if (u.mustChangePassword) throw Errors.passwordChangeRequired(); // 用暫時密碼登入：先改密碼
     return u;
   };
@@ -307,8 +316,16 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     if (!force && Math.abs(now - lastTimeoutSweep) < 60000) return 0;
     lastTimeoutSweep = now;
     let n = 0;
+    const open = db.getRecords().filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status));
+    // ⏳ 等日期的確認（請假結束後才請申請人確認銷假）：日期到了就通知
+    open.filter((r) => Object.values(r.tasks || {}).some((st) => st?.status === 'active' && st.waitUntil && !st.woken)).forEach((r) => {
+      try {
+        const res = engine().wakeHeld(r);
+        if (res) { commit(res); n++; }
+      } catch { /* 下次再試 */ }
+    });
     const list = db.getRecords().filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status) && (r.snapshot?.stages || []).some((st) => st.tasks.some((t) => t.timeout)));
-    if (!list.length) return 0;
+    if (!list.length) return n;
     list.forEach((r) => {
       try {
         const res = engine().checkTimeouts(r); // 每張重新建：前一張可能改了輪流分派、流水號
@@ -316,6 +333,69 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       } catch { /* 這張先跳過（例如扣庫存失敗），下次再試 */ }
     });
     return n;
+  };
+
+  /**
+   * 📌 待辦到期提醒：有日期、還沒做、還沒提醒過，時間到了 → 🔔 通知那個人一次
+   *   做完超過 30 天的自動清掉；平常每個請求順便檢查（最多一分鐘一次），伺服器另外每小時叫一次
+   * @returns {number} 提醒了幾件
+   */
+  /**
+   * ⏭ 升級（一次）：改版前送出、卡在「沒有人負責」的主管審核（申請人沒有主管）→ 照新的規則跳過，單子繼續往下
+   *   之後新送出的單在建立時就會跳過；平常不再檢查（主管改到一半不能被當成沒有主管）
+   * ⏭ 升級（一次）：主管自己送的單，「申請人的單位主管」以前交給上級單位的主管 → 改成跳過（自己就是單位主管）
+   *   只看申請人是自己單位主管的單；不跳的話，之後有人改主管、重算往上的主管時會卡在「沒有人負責」
+   * 👤 升級（一次）：同一個人剛在前一關核准過、還在等他再按一次的審核 → 自動通過
+   */
+  let stuckChecked = false;
+  const passStuckSupervisorsOnce = () => {
+    if (stuckChecked) return;
+    stuckChecked = true;
+    const pass = (r) => {
+      try {
+        const res = engine().passMissingSupervisors(r);
+        if (res) commit(res);
+      } catch { /* 這張先不動 */ }
+    };
+    const open = () => db.getRecords().filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status));
+    db.upgradeOnce('no-supervisor-skip', () => open().forEach(pass));
+    db.upgradeOnce('self-supervisor-skip', () => {
+      const units = db.getUnits();
+      open().filter((r) => (units.find((x) => x.id === r.unitId)?.supervisors || []).includes(r.applicantId)).forEach(pass);
+    });
+    // 👤 同一個人剛在前一關核准過（超量審核→領貨審核）：還在等的那一關自動通過
+    db.upgradeOnce('repeat-approver-pass', () => open().forEach((r) => {
+      try {
+        const res = engine().passRepeatedApprovers(r);
+        if (res) commit(res);
+      } catch { /* 這張先不動 */ }
+    }));
+  };
+
+  let lastTodoSweep = 0;
+  const sweepTodos = ({ force = false } = {}) => {
+    const now = nowMs();
+    if (!force && Math.abs(now - lastTodoSweep) < 60000) return 0;
+    lastTodoSweep = now;
+    const list = db.getTodos();
+    if (!list.length) return 0;
+    const users = new Map(db.getUsers().map((x) => [x.id, x]));
+    const keepFrom = now - TODO_LIMITS.keepDoneDays * 86400000;
+    const next = list.filter((t) => !(t.done && Date.parse(t.doneAt || t.updatedAt || 0) < keepFrom));
+    let changed = next.length !== list.length;
+    const notes = [];
+    next.forEach((t) => {
+      if (t.done || t.remindedAt || !t.due) return;
+      const at = todoRemindAt(t);
+      if (at == null || at > now) return;
+      t.remindedAt = nowISO();
+      changed = true;
+      const who = users.get(t.userId);
+      if (who && who.active && !who.deleted) notes.push({ userId: t.userId, recordId: '', cat: 'todo', link: { view: 'todos' }, text: todoReminderText(t) });
+    });
+    if (changed) db.saveTodos(next);
+    if (notes.length) db.addNotifications(notes);
+    return notes.length;
   };
 
   /** 暫時密碼是否已過期 */
@@ -414,7 +494,42 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     db.addNotifications(notifications);
     db.saveRotations(rotations);
     db.saveSequences(sequences);
-    return { record, events };
+    // 🧩 子流程：開另一張單；這張是別的單開的、結束了 → 告訴那張
+    const spawned = (events || []).filter((e) => e.type === 'spawn');
+    spawned.forEach((ev) => spawnChild(record.id, ev));
+    tellParent(record);
+    return { record: spawned.length ? db.getRecord(record.id) || record : record, events };
+  };
+  /** 🧩 往上找開這張單的單（防止 A 開 B、B 又開 A 一直開下去） */
+  const ancestors = (rec) => {
+    const out = [];
+    for (let p = rec?.parent; p && out.length < 10; p = db.getRecord(p.id)?.parent) out.push(db.getRecord(p.id));
+    return out.filter(Boolean);
+  };
+  /** 🧩 幫申請人開另一個業務的單（申請人一樣；開不成也要告訴原本那張） */
+  const spawnChild = (parentId, ev) => {
+    const parent = db.getRecord(parentId);
+    if (!parent) return;
+    const wf = findWorkflow(ev.workflowId);
+    const applicant = db.getUsers().find((x) => x.id === parent.applicantId && !x.deleted);
+    const chain = [parent, ...ancestors(parent)];
+    let child = null;
+    let error = '';
+    if (!wf || !wf.active) error = '要開的業務已經停用或刪除';
+    else if (!applicant?.active) error = '申請人的帳號已停用';
+    else if (chain.length >= 5 || chain.some((r) => r.workflowId === wf.id)) error = `「${wf.name}」已經在前面開過了（會一直開下去）`;
+    else {
+      const who = sanitize(applicant);
+      try { child = submitRecord(who, wf, ev.data || {}, { parent: { id: parentId, taskId: ev.taskId, name: parent.snapshot?.name || '' } }, null, who).record; } catch (e) { error = e?.message || '開單失敗'; }
+    }
+    const res = engine().childSpawned(db.getRecord(parentId), ev.taskId, child && db.getRecord(child.id), error);
+    if (res) commit(res);
+  };
+  const tellParent = (rec) => {
+    if (!rec?.parent || !SUBFLOW_ENDED.includes(rec.status)) return;
+    const parent = db.getRecord(rec.parent.id);
+    const res = parent && engine().childDone(parent, rec);
+    if (res) commit(res);
   };
 
   /** 📒 登記表：這個人能管理／看全部／登記／修改全部的列嗎 */
@@ -580,19 +695,143 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     if (next.length !== list.length) db.saveDrafts(next);
   };
   /** u＝申請人（上限、主管、通知都照他）；by＝實際送出的人（幫別人填單時是自己；附件是 by 上傳的） */
-  const submitRecord = (u, wf, input, { quotaReason = '', warehouseId = '' } = {}, previous = null, by = u) => {
+  /**
+   * ⏱️ 時間不能重疊（流程設定 conflict）：跟同一個業務還有效的單（進行中、已歸檔、退回補正中）比；重疊就擋下來
+   *   駁回、撤回、作廢的不算；補正重送時不跟自己比
+   */
+  const RECORD_HOLDS_TIME = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'RETURNED'];
+  /** 名字（不含職稱）：📏 規則的訊息、🔗 跟別的表比名字用 */
+  const plainName = (id) => db.getUsers().find((x) => x.id === id)?.name || '';
+  /** 流程還有效的單 → 規則要的樣子 */
+  const recordRuleRows = (wf, exceptId = '') => db.getRecords().filter((r) => r.workflowId === wf.id && r.id !== exceptId && RECORD_HOLDS_TIME.includes(r.status))
+    .map((r) => ({ id: r.id, data: r.data || {}, who: { '@applicant': r.applicantId }, names: { '@applicant': plainName(r.applicantId) || r.applicantName || '' } }));
+  /** 登記表的列 → 規則要的樣子 */
+  const registerRuleRows = (reg, except = '') => db.getRegisterRows().filter((x) => x.registerId === reg.id && !x.deleted && x.id !== except)
+    .map((x) => ({ id: x.id, data: x.data || {}, who: { '@by': x.createdBy }, names: { '@by': plainName(x.createdBy) || x.createdByName || '' } }));
+  /** 🔗 不能跟別的表撞：那個表（reg:登記表、wf:流程）的時段；那個表沒開時間規則或刪掉了＝不比 */
+  const crossSource = (rule) => {
+    const [kind, id] = String(rule.source || '').split(':');
+    const src = kind === 'reg' ? db.getRegisters().find((x) => x.id === id && !x.deleted) : kind === 'wf' ? findWorkflow(id) : null;
+    if (!src || !conflictOn(src.conflict)) return null;
+    const c = src.conflict;
+    const rows = (kind === 'reg' ? registerRuleRows(src) : recordRuleRows(src)).map((o) => {
+      const sp = spanOf(c, o.data);
+      return sp && !sp.bad ? { name: personOf(c, src.fields, o.data, o.names), who: sameText(c, src.fields, o.data, o.names), from: sp.from, to: sp.to, text: spanText(c, o.data), where: kind === 'wf' ? o.id : '' } : null;
+    }).filter(Boolean);
+    return { label: src.name, rows };
+  };
+  // 🔀 條件「撞到「值班表」」的名字（伺服器這邊的說明、駁回原因用）
+  setSourceNamer((src) => {
+    const [kind, id] = String(src || '').split(':');
+    return (kind === 'reg' ? db.getRegisters().find((x) => x.id === id && !x.deleted) : kind === 'wf' ? findWorkflow(id) : null)?.name || '';
+  });
+  /** 同一次檢查裡同一個表只算一次 */
+  const memoCross = () => { const m = new Map(); return (rule) => { if (!m.has(rule.source)) m.set(rule.source, crossSource(rule)); return m.get(rule.source); }; };
+  /**
+   * 📏 時間規則：擋下來的丟錯誤（整句寫在日期下面）；只提醒的回傳文字
+   * @param {{ relax?: boolean, allow?: Set<string> }} [opt] relax：↩ 復原（只擋時間重疊，其他規則變成提醒）；allow：時間重疊不算的列
+   */
+  const enforceRules = (c, fields, data, others, who, names, { relax = false, allow = null, nameOf = () => '', cross = memoCross() } = {}) => {
+    if (!conflictOn(c)) return [];
+    const res = checkRules(c, data, others, who, { fields, names, cross, nameOf, allow });
+    if (res.bad) throw Errors.invalid(`⏱️ ${res.bad}，請檢查`, { fields: { [c.end_date || c.end || c.date]: res.bad }, [c.end_date || c.end || c.date]: res.bad });
+    const block = relax ? res.block.filter((b) => b.type === 'overlap') : res.block;
+    const warn = relax ? [...res.block.filter((b) => b.type !== 'overlap'), ...res.warn] : res.warn;
+    if (block.length) {
+      const msg = block.map((b) => b.text).join('\n');
+      throw Errors.invalid(msg, { fields: { [c.date]: block[0].type === 'overlap' ? overlapHead(c) : '⚠ 不符合時間規則' }, [c.date]: msg });
+    }
+    return warn.map((w) => w.text);
+  };
+  /**
+   * 🚦 流程的 ⏱️ 時間規則（寫在流程圖的 🔀 條件上）：送出時算好哪幾條不符合 → { 規則代碼: 說明 }，交給引擎照箭頭判斷
+   *   接到 🚫 駁回的＝擋下來（引擎丟錯誤）；其他（例如走主管審核）＝照走，單上記著給審核的人看
+   *   日期填錯（結束比開始早）一律擋
+   */
+  const recordTimeHits = (wf, data, applicantId, exceptId = '') => {
+    const c = flowConflict(wf);
+    if (!conflictOn(c) || !c.rules.some((r) => r.type !== 'cover')) return {};
+    const res = checkRules({ ...c, rules: c.rules.filter((r) => r.type !== 'cover').map((r) => ({ ...r, mode: 'block' })) }, data, recordRuleRows(wf, exceptId),
+      { '@applicant': applicantId }, { fields: wf.fields, names: { '@applicant': plainName(applicantId) }, cross: memoCross(), nameOf: (o) => o.id });
+    if (res.bad) throw Errors.invalid(`⏱️ ${res.bad}，請檢查`, { [c.end_date || c.end || c.date]: res.bad });
+    return Object.fromEntries(res.block.map((b) => [b.id, b.text]));
+  };
+
+  /**
+   * 🧾 跟別張單重複、➕ 累計超過（寫在流程圖的 🔀 條件上）：送出時查別的單算好 → { 規則代碼: 說明 }，跟時間規則一起交給引擎
+   *   重複：這個業務自己的單（駁回、作廢的不算）、登記表的列、別的流程的單；別的表照「欄位名稱一樣」對欄位；沒填的不算重複
+   *   累計：這一期（今天、這週一起、這個月、今年）送出的單加上這一張
+   */
+  const recordCheckHits = (wf, data, u, unitId, exceptId = '', now = new Date()) => {
+    const rules = new Map();
+    (wf.stages || []).forEach((st) => [st, ...(st.tasks || [])].forEach((x) => leafRules(x.when).forEach((r) => {
+      if (r.field === DUP_FIELD || r.field === SUM_FIELD) rules.set(checkSig(r), r);
+    })));
+    if (!rules.size) return {};
+    const out = {};
+    const norm = (v) => String(v ?? '').trim().replace(/\s+/g, '').toUpperCase();
+    const labelNorm = (s) => String(s || '').replace(/[\s（）()：:]/g, '');
+    const fieldOf = (k) => wf.fields.find((f) => f.key === k);
+    const live = (id) => db.getRecords().filter((r) => r.workflowId === id && r.id !== exceptId && RECORD_HOLDS_TIME.includes(r.status));
+    for (const [sig, r] of rules) {
+      if (r.field === DUP_FIELD) {
+        const keys = (r.keys || []).filter((k) => fieldOf(k));
+        if (!keys.length || keys.some((k) => norm(data[k]) === '')) continue; // 沒填：不算重複
+        let rows = [];
+        let where = '';
+        const [kind, id] = String(r.source || '').split(':');
+        if (!r.source) rows = live(wf.id).map((x) => ({ id: x.id, get: (k) => x.data?.[k] }));
+        else {
+          const src = kind === 'reg' ? db.getRegisters().find((x) => x.id === id && !x.deleted) : kind === 'wf' ? findWorkflow(id) : null;
+          if (!src) continue;
+          // 別的表：照欄位名稱對（「財產編號」對「財產編號」）；對不到就不比
+          const map = Object.fromEntries(keys.map((k) => [k, (src.fields || []).find((f) => labelNorm(f.label) === labelNorm(fieldOf(k).label))?.key]));
+          if (keys.some((k) => !map[k])) continue;
+          where = src.name;
+          rows = kind === 'reg'
+            ? db.getRegisterRows().filter((x) => x.registerId === src.id && !x.deleted).map((x) => ({ id: '', get: (k) => x.data?.[map[k]] }))
+            : live(src.id).map((x) => ({ id: x.id, get: (k) => x.data?.[map[k]] }));
+        }
+        const hit = rows.find((row) => keys.every((k) => norm(row.get(k)) !== '' && norm(row.get(k)) === norm(data[k])));
+        if (!hit) continue;
+        const what = keys.map((k) => `「${fieldOf(k).label}」${data[k]} `).join('＋');
+        out[sig] = where ? `🧾 ${what}在「${where}」已經有了` : `🧾 ${what}跟 ${hit.id} 重複`;
+      } else {
+        const f = fieldOf(r.key);
+        if (!f) continue;
+        const start = new Date(now);
+        start.setHours(0, 0, 0, 0);
+        if (r.per === 'week') start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+        if (r.per === 'month') start.setDate(1);
+        if (r.per === 'year') start.setMonth(0, 1);
+        const same = r.same ?? '@applicant';
+        const others = live(wf.id).filter((x) => new Date(x.createdAt) >= start
+          && (same === '@applicant' ? x.applicantId === u.id : same === '@unit' ? !!unitId && x.unitId === unitId : true));
+        const mine = Number(data[r.key]) || 0;
+        const total = others.reduce((n, x) => n + (Number(x.data?.[r.key]) || 0), 0) + mine;
+        if (total > Number(r.n)) out[sig] = `➕ ${SUM_SAME[same] || ''}${SUM_PER[r.per] || '每月'}「${f.label}」加起來 ${total}（這次 ${mine}），超過 ${r.n}`;
+      }
+    }
+    return out;
+  };
+
+  const submitRecord = (u, wf, input, { quotaReason = '', warehouseId = '', parent = null } = {}, previous = null, by = u) => {
     const { ok, data, errors } = validateFormData(wf, input);
     if (!ok) throw Errors.invalid('表單資料有誤，請檢查標示的欄位', errors);
+    const timeHits = recordTimeHits(wf, data, u.id, previous?.id || '');
     claimFiles(by, data, fileIdsIn(previous?.data));
     const { q, unit } = quotaFor(wf, u, data);
+    Object.assign(timeHits, recordCheckHits(wf, data, u, unit?.id || u.unitId || '', previous?.id || ''));
     let quota = q.applies ? q : null;
     if (q.over) {
       // 需求說明：流程有指定欄位（例如「用途」）就用那個欄位，平常選填、超量時必填；沒指定就用另外的「額外需求說明」
+      //   流程圖上超過上限是 🚫 駁回或照常走（沒有超量審核）：不用寫（引擎會擋或照走）
       const rf = wf.quota?.reason_field;
       const rfLabel = wf.fields.find((f) => f.key === rf)?.label || '用途';
       const reason = String(rf ? data[rf] ?? '' : quotaReason ?? '').trim();
-      if (!reason && rf) throw Errors.invalid(`超過單位領用上限，請在「${rfLabel}」說明需求（給主管審核）`, { [rf]: '超過單位上限：請說明為什麼需要這麼多' });
-      if (!reason) throw Errors.invalid('超過單位領用上限，請說明額外需求', { quota_reason: '請說明為什麼需要超過上限' });
+      const review = quotaOverAction(wf.stages || []) === 'review';
+      if (!review) { /* 不用需求說明 */ } else if (!reason && rf) throw Errors.invalid(`超過單位領用上限，請在「${rfLabel}」說明需求（給主管審核）`, { [rf]: '超過單位上限：請說明為什麼需要這麼多' });
+      else if (!reason) throw Errors.invalid('超過單位領用上限，請說明額外需求', { quota_reason: '請說明為什麼需要超過上限' });
       if (reason.length > 300) throw Errors.invalid('額外需求說明最多 300 字', rf ? { [rf]: '最多 300 字' } : { quota_reason: '最多 300 字' });
       const { supervisors, supervisorNames, ...rest } = q;
       quota = { ...rest, reason };
@@ -603,9 +842,14 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     const id = previous ? previous.id : db.nextRecordId(wf.prefix, ymd(nowISO()));
     let result;
     try { result = previous
-      ? engine().resubmit(previous, { workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || '') })
-      : engine().create({ id, workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || ''), filedBy: by.id !== u.id ? by : null }); }
+      ? engine().resubmit(previous, { workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || ''), timeHits })
+      : engine().create({ id, workflow: wf, data, user: u, unit, quota, warehouseId: String(warehouseId || ''), filedBy: by.id !== u.id ? by : null, timeHits, parent }); }
     catch (err) {
+      // 🚫 送出時就被駁回（時間規則）：原因寫在日期下面
+      if (err.details?.autoReject && err.details.time && wf.conflict?.date) {
+        const c = wf.conflict;
+        err.details = { ...err.details, [c.end_date || c.date]: err.message };
+      }
       // 庫存不夠：看不到該倉庫的人不給數字
       if (err.details?.stock && !stockViewer(by)(err.details.stock.warehouseId)) {
         const { available, ...rest } = err.details.stock;
@@ -613,6 +857,9 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       }
       throw err;
     }
+    // 🚦 不符合的時間規則（沒被駁回的，例如走了主管審核）：記在單上（審核的人看得到），送出的人也會跳提醒
+    const ruleWarnings = Object.values(result.record.timeHits || {});
+    if (ruleWarnings.length) result.record.ruleWarnings = ruleWarnings; else delete result.record.ruleWarnings;
     const out = redactResult(commit(result), by);
     if (!previous) dropDraft(by.id, wf.id);
     return out;
@@ -725,6 +972,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     /** 伺服器每小時、啟動時叫一次：過了保留天數的已刪除資料永久刪除（不是 API，畫面不會用到） */
     _sweepTrash: () => sweepTrash({ force: true }),
     _sweepTimeouts: () => sweepTimeouts({ force: true }),
+    _sweepTodos: () => sweepTodos({ force: true }),
     /**
      * 正式開始：清掉假資料，只建一個系統管理員（admin），給暫時密碼（不會過期），第一次登入要改
      * 只有伺服器在「全新的資料夾、沒加 --demo」第一次啟動時呼叫（server/engine.mjs）
@@ -1887,6 +2135,37 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const canSee = stockViewer(u);
         return db.getRecords().filter((r) => access.canView(u, r) && matchRecord(r, query)).map((r) => redactStock(r, canSee));
       },
+      /**
+       * 🗓️ 流程的排班表：這個業務還有效的單（審核中、已完成、退回補正中）
+       *   看不到的單：「同一個」是下拉選單（會議室…）或沒選時，只給時間＋那個選項（busy: true，看得出哪天被借走）；同一個是人的，不給
+       *   📏 不符合規則（issues）用全部的單算（看不到的也算進去，只是不列出來）；附件欄位不給
+       */
+      async schedule(workflowId) {
+        const u = requireUser();
+        const access = serverAccess();
+        const wf = findWorkflow(workflowId);
+        if (!wf) throw Errors.notFound('找不到這個申請業務');
+        if (!conflictOn(wf.conflict)) throw Errors.invalid('這個業務沒有開「🗓️ 時間・排班表」，沒有排班表');
+        const fc = flowConflict(wf); // 規則寫在流程圖的 🔀 條件上
+        const issues = ruleIssues(fc, recordRuleRows(wf), { fields: wf.fields, cross: memoCross() });
+        const keep = new Set(wf.fields.filter((f) => f.type !== 'file').map((f) => f.key));
+        const c = wf.conflict;
+        // 🔒 看不到的單：「同一個」都是下拉選單（會議室、公務車）或沒選的，只給時間和那個選項（排班表上看得出哪天被借走了，看不到是誰、做什麼）
+        const busyOk = (c.same || []).every((k) => wf.fields.find((f) => f.key === k)?.type === 'select');
+        const busyKeys = [c.date, c.end_date, c.start, c.end, ...(c.same || [])].filter(Boolean);
+        let busy = 0;
+        const rows = db.getRecords().filter((r) => r.workflowId === wf.id && RECORD_HOLDS_TIME.includes(r.status)).map((r) => {
+          if (!access.canView(u, r)) return busyOk ? { id: `busy-${++busy}`, busy: true, status: r.status, data: Object.fromEntries(busyKeys.map((k) => [k, r.data?.[k]])) } : null;
+          const list = issues.get(r.id) || [];
+          return {
+            id: r.id, status: r.status, applicantId: r.applicantId, applicantName: plainName(r.applicantId) || r.applicantName || '',
+            data: Object.fromEntries(Object.entries(r.data || {}).filter(([k]) => keep.has(k))),
+            ...(list.length ? { issues: list, ...(list.some((i) => i.type === 'overlap') ? { conflict: true } : {}) } : {}),
+          };
+        }).filter(Boolean);
+        const counts = dayCounts(fc, recordRuleRows(wf)); // 👥 每天至少幾筆：用全部的單算
+        return { workflow: { id: wf.id, name: wf.name, icon: wf.icon, fields: wf.fields, conflict: fc, canApply: access.canStart(u, wf.id) }, rows, ...(counts ? { dayCounts: counts } : {}) };
+      },
       async get(id) {
         const u = requireUser();
         const r = db.getRecord(id);
@@ -2043,6 +2322,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           actorId: u.id, actorName: displayName(u), note: text, time,
         });
         db.saveRecord(r);
+        tellParent(r); // 🧩 別的單開的：告訴那張
         const notify = [...new Map(waiting.map((x) => [x.id, x])).values()];
         db.addNotifications(notify.map((x) => ({ userId: x.id, recordId: r.id, text: `【${r.snapshot.name}】${r.id} 已由申請人撤回，不用處理了${text ? `：${text}` : ''}` })));
         return redactResult({ record: r, events: [] }, u);
@@ -2081,6 +2361,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           ...(r.stockOut ? { stock: r.stockOut.in ? '已經入庫的不會自動扣回，要更正請到 📦 庫存調整' : '已經出庫的東西不會自動加回庫存，要的話請到 📦 庫存登記' } : {}),
         });
         db.saveRecord(r);
+        tellParent(r); // 🧩 別的單開的：告訴那張
         const tell = [...new Map([
           ...users.filter((x) => x.id === r.applicantId || x.id === r.filedBy?.id).map((x) => [x.id, `【${r.snapshot.name}】${r.id}｜🚫 這張申請已由 ${name} 作廢：${text}`]),
           ...waiting.filter((x) => x.id !== r.applicantId).map((x) => [x.id, `【${r.snapshot.name}】${r.id}｜🚫 已由 ${name} 作廢，不用處理了：${text}`]),
@@ -2179,6 +2460,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         const wf = findWorkflow(workflowId);
         if (!wf) throw Errors.notFound('找不到此流程');
         const { q } = quotaFor(wf, onBehalfTarget(u, wf, onBehalfOf), input); // 🤝 代別人申請：上限看他的單位
+        if (q.applies) q.overAction = quotaOverAction(wf.stages || []); // 超過上限時流程圖上怎麼走：駁回／超量審核／照走
         const { supervisors, ...publicInfo } = q; // 不回傳主管 id
         // 庫存提示：只回傳這個（這些）品項的數量，不回傳其他人的單據
         const inv = wf.inventory;
@@ -3668,6 +3950,62 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       };
     })(),
 
+    /* ---------- 📌 我的待辦：每個人自己記的事情（只有自己看得到；有日期的到時候 🔔 提醒） ---------- */
+    todos: (() => {
+      const mine = (me) => db.getTodos().filter((t) => t.userId === me.id);
+      /** 提醒時間已經過了（例如補記昨天的事）：不用再提醒 */
+      const remindedIfPast = (v) => { const at = todoRemindAt(v); return at != null && at <= nowMs() ? nowISO() : ''; };
+      const check = ({ value, errors }) => {
+        if (errors.length) throw Errors.invalid(errors.join('；'), { list: errors });
+        return value;
+      };
+      const find = (me, id) => {
+        const list = db.getTodos();
+        const i = list.findIndex((t) => t.id === id && t.userId === me.id);
+        if (i < 0) throw Errors.notFound('找不到這件待辦（可能已經刪掉了）');
+        return { list, i };
+      };
+      return {
+        /** 我的待辦（排序交給畫面：domain/todos.js sortTodos） */
+        async list() {
+          const me = requireUser();
+          return mine(me);
+        },
+        /** 加一件 { text, due?, time?, done? }（↩ 復原刪除也用這個） */
+        async add(input = {}) {
+          const me = requireUser();
+          const value = check(cleanTodo(input));
+          if (mine(me).length >= TODO_LIMITS.perUser) throw Errors.conflict(`待辦最多 ${TODO_LIMITS.perUser} 件，先刪掉一些做完的`);
+          const t = nowISO();
+          const todo = { id: `td_${uid().slice(0, 12)}`, userId: me.id, ...value, doneAt: value.done ? t : '', remindedAt: remindedIfPast(value), createdAt: t, updatedAt: t };
+          const list = db.getTodos();
+          list.push(todo);
+          db.saveTodos(list);
+          return todo;
+        },
+        /** 改一件：只改送來的（text、due、time、done）；改了日期時間＝重新提醒 */
+        async update(id, patch = {}) {
+          const me = requireUser();
+          const { list, i } = find(me, String(id || ''));
+          const prev = list[i];
+          const value = check(cleanTodo(patch, prev));
+          const t = nowISO();
+          const moved = value.due !== (prev.due || '') || value.time !== (prev.time || '');
+          list[i] = { ...prev, ...value, doneAt: value.done ? (prev.done ? prev.doneAt : t) : '', remindedAt: moved ? remindedIfPast(value) : prev.remindedAt || '', updatedAt: t };
+          db.saveTodos(list);
+          return list[i];
+        },
+        /** 刪掉一件（回傳刪掉的那件，畫面 ↩ 復原時再加回去） */
+        async remove(id) {
+          const me = requireUser();
+          const { list, i } = find(me, String(id || ''));
+          const [gone] = list.splice(i, 1);
+          db.saveTodos(list);
+          return gone;
+        },
+      };
+    })(),
+
     delegations: (() => {
       const DAY = 86400000;
       const userById = (id) => db.getUsers().find((y) => y.id === id) || null;
@@ -3921,7 +4259,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       const brief = (reg, u, r) => {
         const rows = rowsOf(reg, u, r);
         return {
-          id: reg.id, name: reg.name, icon: reg.icon || '📒', desc: reg.desc || '', active: reg.active !== false, fields: reg.fields, places: reg.places || [], sort: reg.sort || null,
+          id: reg.id, name: reg.name, icon: reg.icon || '📒', desc: reg.desc || '', active: reg.active !== false, fields: reg.fields, places: reg.places || [], sort: reg.sort || null, conflict: reg.conflict || null,
           ...r, count: rows.length, missing: rows.filter((x) => rowMissing(reg, x).length).length,
           lastAt: rows.reduce((m, x) => (x.createdAt > m ? x.createdAt : m), ''),
         };
@@ -3943,7 +4281,22 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         }
         return { row, reg, r };
       };
-      const rowOut = (reg, u, r, x) => ({ ...x, mine: x.createdBy === u.id, canEdit: canEditRow(u, reg, r, x), canRemove: r.canManage || (r.canEditOwn && x.createdBy === u.id), missing: rowMissing(reg, x) });
+      /**
+       * 給畫面的一列：conflict＝⏱️ 時間跟別的列重疊；issues＝📏 不符合哪些規則（排班表、清單標出來；含設定之前就有的、流程帶進來的）
+       * @param {Map} [issues] ruleIssues 算好的（一次算好整份，不要每一列重算）
+       */
+      const rowOut = (reg, u, r, x, issues = null) => {
+        const list = (issues || issuesOf(reg)).get(x.id) || [];
+        return { ...x, mine: x.createdBy === u.id, canEdit: canEditRow(u, reg, r, x), canRemove: r.canManage || (r.canEditOwn && x.createdBy === u.id), missing: rowMissing(reg, x),
+          ...(list.some((i) => i.type === 'overlap') ? { conflict: true } : {}), ...(list.length ? { issues: list } : {}) };
+      };
+      /** 📏 已經有的列裡不符合規則的 */
+      const issuesOf = (reg) => (conflictOn(reg.conflict) ? ruleIssues(reg.conflict, registerRuleRows(reg), { fields: reg.fields, cross: memoCross() }) : new Map());
+      /**
+       * 新增、修改前檢查：擋下來的丟錯誤；回傳只提醒的
+       * @param {{ allow?: Set<string>, relax?: boolean, cross? }} [opt] ↩ 復原：本來就跟這幾列重疊（allow）、其他規則只提醒（relax）
+       */
+      const checkRowRules = (reg, data, by, except = '', opt = {}) => enforceRules(reg.conflict, reg.fields, data, registerRuleRows(reg, except), { '@by': by }, { '@by': plainName(by) }, opt);
       return {
         /** 看得到的登記表（能登記、看全部、管理其中一個就看得到）；也給流程設定選用 */
         async list({ all = false } = {}) {
@@ -3958,7 +4311,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         /** 流程設定 → 🗄️ 歸檔 → 📒 同時登記到登記表：全部的登記表（名稱和欄位） */
         async options() {
           requireAnyPermission('workflow.manage');
-          return db.getRegisters().map((r) => ({ id: r.id, name: r.name, icon: r.icon || '📒', active: r.active !== false, fields: r.fields }));
+          return db.getRegisters().map((r) => ({ id: r.id, name: r.name, icon: r.icon || '📒', active: r.active !== false, fields: r.fields, conflict: r.conflict || null }));
         },
         /** 一個登記表＋看得到的列（新的在上面）；管理的人另外拿到 add_by／view_by／managers */
         async get(id) {
@@ -3967,10 +4320,12 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           const r = rights(u, reg);
           if (!r.canManage && !r.canAdd && !r.canViewAll && !rowsOf(reg, u, r).length) throw Errors.forbidden('您沒有使用這個登記表的權限');
           const rows = rowsOf(reg, u, r).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+          const issues = issuesOf(reg);
           return {
             register: { ...brief(reg, u, r), ...(r.canManage ? { add_by: reg.add_by || [], view_by: reg.view_by || [], managers: reg.managers || [], edit_by: reg.edit_by || [], own_edit: reg.own_edit !== false } : {}) },
-            rows: rowsWithCalcs(reg, rows).map((x) => rowOut(reg, u, r, x)), // 🧮 照現在的公式算；canEdit／canRemove：這個人能不能改、刪這一列
+            rows: rowsWithCalcs(reg, rows).map((x) => rowOut(reg, u, r, x, issues)), // 🧮 照現在的公式算；canEdit／canRemove：這個人能不能改、刪這一列；conflict／issues：⏱️ 時間重疊、📏 不符合規則
             usedBy: r.canManage ? db.getWorkflows().filter((w) => usesRegister(w, reg.id)).map((w) => ({ id: w.id, name: w.name, icon: w.icon })) : [],
+            ...(() => { const n = dayCounts(reg.conflict, registerRuleRows(reg)); return n ? { dayCounts: n } : {}; })(), // 👥 每天至少幾筆：用全部的列算（只看得到自己的也算得準）
           };
         },
         /** 新增或修改登記表（欄位、誰可以登記／看全部／管理）；新增需要 register.manage */
@@ -4025,10 +4380,11 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (!rights(u, reg).canAdd) throw Errors.forbidden(reg.active === false ? '這個登記表已停用' : '您沒有在這個登記表登記的權限');
           const { ok, value, errors } = validateRow(reg, data);
           if (!ok) throw Errors.invalid(`請檢查：${reg.fields.filter((f) => errors[f.key]).map((f) => `${f.label}（${errors[f.key]}）`).join('、')}`, { fields: errors });
+          const warnings = checkRowRules(reg, value, u.id);
           claimFiles(u, value);
           const row = { id: `rr_${uid()}`, registerId: reg.id, data: value, createdBy: u.id, createdByName: displayName(u), createdAt: nowISO() };
           db.saveRegisterRow(row);
-          return { ...row, mine: true, canEdit: canEditRow(u, reg, rights(u, reg), row), missing: [] };
+          return { ...row, mine: true, canEdit: canEditRow(u, reg, rights(u, reg), row), missing: [], ...(warnings.length ? { warnings } : {}) };
         },
         /**
          * ⬆ 匯入好幾列（畫面上先用 importPlan 比對過；這裡再檢查一次）
@@ -4046,18 +4402,26 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           const added = [];
           let dup = 0;
           let bad = 0;
+          let clash = 0; // ⏱️ 時間跟已經有的（或前面匯入的）重疊、不符合擋下來的規則：略過
+          const held = conflictOn(reg.conflict) ? registerRuleRows(reg) : null;
+          const cross = memoCross();
           rows.forEach((data) => {
             const { ok, value } = validateRow(reg, data && typeof data === 'object' ? data : {});
             if (!ok) { bad++; return; }
             reg.fields.filter((f) => f.type === 'file').forEach((f) => { delete value[f.key]; }); // 匯入不能帶附件
             const sig = rowSignature(reg, value);
             if (seen.has(sig)) { dup++; return; }
+            if (held) {
+              const res = checkRules(reg.conflict, value, held, { '@by': u.id }, { fields: reg.fields, names: { '@by': plainName(u.id) }, cross });
+              if (res.bad || res.block.length) { clash++; return; }
+            }
             seen.add(sig);
             const row = { id: `rr_${uid()}`, registerId: reg.id, data: value, createdBy: u.id, createdByName: displayName(u), createdAt: t, ...(file ? { importedFrom: file } : {}) };
             db.saveRegisterRow(row);
             added.push(row.id);
+            held?.push({ id: row.id, data: value, who: { '@by': u.id }, names: { '@by': plainName(u.id) } });
           });
-          return { added, dup, bad };
+          return { added, dup, bad, conflict: clash };
         },
         /**
          * 一次刪掉好幾列（匯入後 ↩ 復原用）：管理者可以刪任何一列；自己登記的（開關打開時），
@@ -4084,35 +4448,62 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
           if (row.deleted) throw Errors.notFound('這一列已經刪除了');
           const { ok, value, errors } = validateRow(reg, data);
           if (!ok) throw Errors.invalid(`請檢查：${reg.fields.filter((f) => errors[f.key]).map((f) => `${f.label}（${errors[f.key]}）`).join('、')}`, { fields: errors });
+          const warnings = checkRowRules(reg, value, row.createdBy, row.id);
           claimFiles(u, value, fileIdsIn(row.data));
           const next = { ...row, data: value, updatedAt: nowISO(), updatedBy: u.id, updatedByName: displayName(u) };
           db.saveRegisterRow(next);
-          return rowOut(reg, u, r, next);
+          return { ...rowOut(reg, u, r, next), ...(warnings.length ? { warnings } : {}) };
         },
         /**
          * ✏️ 直接改一格（表格上點一下就改）：只檢查這一格，其他格照舊（待補的列也能先改一格）
          * 附件、自動計算的欄位不能這樣改；allowEmpty：↩ 復原時可以改回空白（本來就沒填的必填）
-         * @param {string} rowId @param {{ key: string, value: any, allowEmpty?: boolean }} input
-         * @returns 改好的那一列＋before（改之前的值，↩ 復原用）
+         * 🗓️ 排班表拖到別的格子：set 一次改好幾格（日期＋結束日期＋值班人員），一起檢查重疊
+         * @param {string} rowId @param {{ key?: string, value?: any, set?: object, allowEmpty?: boolean }} input
+         * @returns 改好的那一列＋before（改之前的值，↩ 復原用；用 set 改的是 { 欄位: 值 }）、key（用 set 的是 keys）
          */
-        async updateCell(rowId, { key, value, allowEmpty = false } = {}) {
+        async updateCell(rowId, { key, value, set = null, allowEmpty = false } = {}) {
           const u = requireUser();
           const { row, reg, r } = rowFor(rowId, u, 'edit');
           if (row.deleted) throw Errors.notFound('這一列已經刪除了');
-          const f = reg.fields.find((x) => x.key === key);
-          if (!f) throw Errors.invalid('找不到這個欄位（登記表的欄位可能剛改過），請重新整理');
-          if (f.type === 'file' || f.type === 'calc') throw Errors.invalid(`「${f.label}」不能直接改${f.type === 'file' ? '，請按 ✏️ 修改' : '（自動計算）'}`);
-          // 這一格：照一般的規則檢查（必填、數字、日期…）
-          const one = validateRow({ fields: [allowEmpty ? { ...f, required: false } : f] }, { [key]: value });
-          if (!one.ok) throw Errors.invalid(`${f.label}：${one.errors[key]}`, { fields: one.errors });
+          const many = !!set && typeof set === 'object' && !Array.isArray(set);
+          const vals = many ? set : { [key]: value };
+          const keys = Object.keys(vals);
+          if (!keys.length || keys.length > 20) throw Errors.invalid('沒有要改的欄位');
+          const fs = keys.map((k) => {
+            const f = reg.fields.find((x) => x.key === k);
+            if (!f) throw Errors.invalid('找不到這個欄位（登記表的欄位可能剛改過），請重新整理');
+            if (f.type === 'file' || f.type === 'calc') throw Errors.invalid(`「${f.label}」不能直接改${f.type === 'file' ? '，請按 ✏️ 修改' : '（自動計算）'}`);
+            return f;
+          });
+          // 這幾格：照一般的規則檢查（必填、數字、日期…）
+          const one = validateRow({ fields: fs.map((f) => (allowEmpty ? { ...f, required: false } : f)) }, vals);
+          if (!one.ok) throw Errors.invalid(fs.filter((f) => one.errors[f.key]).map((f) => `${f.label}：${one.errors[f.key]}`).join('、'), { fields: one.errors });
           // 其他格照舊（待補、流程帶進來不在選項裡的值都留著）
-          const { value: data } = validateRow(reg, { ...row.data, [key]: value }, { partial: true });
-          if (one.value[key] === undefined) delete data[key]; else data[key] = one.value[key];
+          const { value: data } = validateRow(reg, { ...row.data, ...vals }, { partial: true });
+          keys.forEach((k) => { if (one.value[k] === undefined) delete data[k]; else data[k] = one.value[k]; });
+          const was = (k) => (row.data?.[k] === undefined ? '' : row.data[k]);
+          const c = reg.conflict;
+          const timeKeys = [c?.date, c?.end_date, c?.start, c?.end, ...(c?.same || [])];
+          const timed = conflictOn(c) && keys.some((k) => timeKeys.includes(k));
+          // ↩ 復原（同一個人、10 分鐘內，改回剛剛的值）：本來就跟哪幾列重疊，改回去不擋（例如把重疊的拖開又復原）
+          const un = regUndo.get(row.id);
+          const same = (a, b) => JSON.stringify(a ?? '') === JSON.stringify(b ?? '');
+          const restoring = timed && allowEmpty && un?.by === u.id && nowMs() - un.at < UNDO_MS && keys.every((k) => same(vals[k], un.before[k]));
+          const warnings = timed ? checkRowRules(reg, data, row.createdBy, row.id, restoring ? { allow: new Set(un.clashWith), relax: true } : {}) : [];
           withCalcs(reg, data);
-          const before = row.data?.[key];
+          if (timed) {
+            regUndo.delete(row.id);
+            if (!restoring) {
+              const clashWith = findConflicts(c, row.data || {}, registerRuleRows(reg, row.id), { '@by': row.createdBy }, { limit: 500 }).hits.map((h) => h.id);
+              if (regUndo.size > 200) regUndo.forEach((v, k) => { if (nowMs() - v.at >= UNDO_MS) regUndo.delete(k); });
+              if (clashWith.length) regUndo.set(row.id, { by: u.id, at: nowMs(), before: Object.fromEntries(keys.map((k) => [k, was(k)])), clashWith });
+            }
+          }
           const next = { ...row, data, updatedAt: nowISO(), updatedBy: u.id, updatedByName: displayName(u) };
           db.saveRegisterRow(next);
-          return { ...rowOut(reg, u, r, rowsWithCalcs(reg, [next])[0]), before: before === undefined ? '' : before, key };
+          const out = rowOut(reg, u, r, rowsWithCalcs(reg, [next])[0]);
+          const w = warnings.length ? { warnings } : {};
+          return many ? { ...out, ...w, before: Object.fromEntries(keys.map((k) => [k, was(k)])), keys } : { ...out, ...w, before: was(key), key };
         },
         /** 刪除一列（可以 ↩ 復原；過了保留天數自動永久刪除） */
         async removeRow(rowId) {
@@ -4253,6 +4644,8 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       },
       /** 🖥️ 系統開關：開機自動開啟、關閉、重新啟動在伺服器（server.py）做，這裡只確認權限 */
       serverInfo: async () => { requireAnyPermission('server.manage'); return { local: true }; },
+      /** 🔒 另外開的 https（server.py 自己回答，不經過引擎）；瀏覽器試用版沒有 */
+      httpsInfo: async () => ({ port: null, ca: false, secure: false }),
       setAutostart: async () => { requireAnyPermission('server.manage'); throw Errors.invalid('瀏覽器試用版沒有伺服器，沒有開機自動開啟可以設定；請用 start.command／start.bat 啟動'); },
       serverPower: async () => { requireAnyPermission('server.manage'); throw Errors.invalid('瀏覽器試用版沒有伺服器可以關閉或重新啟動'); },
       async serverAllowed() {

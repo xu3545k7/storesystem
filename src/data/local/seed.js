@@ -162,10 +162,10 @@ export function buildSeedData(nowMs = Date.now()) {
   at(2 * 1440 - 30); act(r, 'u1', 'wr_pickup', 'confirm', '已於 B1 倉庫領取');
 
   // ⑤ 兩天前：超量申請（紙尿褲 12 箱，超過單次 5、每月 10）→ 組長核准超量 → 正常流程 → 歸檔（超量紀錄保留）
+  //   「領貨審核」第 1 位也是陳美玲：剛核准過超量，自動通過，直接輪到張淑芬
   markRead = true;
   at(2 * 1440 + 30); r = create('warehouse_req', { item: '成人紙尿褲(箱)', qty: 12, purpose: '一堂新入住 4 位住民' }, 'u1', '本週新入住 4 位住民，需求量暫時增加');
-  at(2 * 1440 + 20); r = act(r, 'u2', 'quota_gate', 'approve', '確認新住民名單，同意本次超量');
-  at(2 * 1440 + 15); r = act(r, 'u2', 'wr_approve', 'approve', '');
+  at(2 * 1440 + 20); r = act(r, 'u2', 'wr_quota', 'approve', '確認新住民名單，同意本次超量'); // 流程圖上的「📊 超過單位上限 → 超量審核」
   at(2 * 1440 + 10); r = act(r, 'u5', 'wr_approve', 'approve', '');
   at(2 * 1440 + 5);  r = act(r, 'u2', 'wr_stock', 'execute', '');
   at(2 * 1440);      act(r, 'u1', 'wr_pickup', 'confirm', '');

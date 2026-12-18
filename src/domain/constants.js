@@ -20,6 +20,8 @@ export const STEP_TYPES = {
   EXECUTE: { icon: '🛠️', name: '處理',     auto: false, chip: 'bg-blue-50 text-blue-900 border-blue-500' },
   CONFIRM: { icon: '👍', name: '確認',     auto: false, chip: 'bg-teal-50 text-teal-900 border-teal-500' },
   REGISTER: { icon: '📒', name: '紀錄歸檔', auto: true,  chip: 'bg-lime-50 text-lime-900 border-lime-600' },
+  REJECT:  { icon: '🚫', name: '駁回',     auto: true,  chip: 'bg-red-50 text-red-900 border-red-500' },
+  SUBFLOW: { icon: '🧩', name: '開另一張單', auto: true, chip: 'bg-violet-50 text-violet-900 border-violet-500' }, // 子流程：幫申請人開別的業務的單（見 domain/subflow.js） // 接在條件後面：符合就駁回（見 domain/conditions.js）
   ARCHIVE: { icon: '🗄️', name: '歸檔',     auto: true,  chip: 'bg-green-50 text-green-900 border-green-600' },
   AMEND:   { icon: '✏️', name: '資料修正', auto: true,  chip: 'bg-purple-50 text-purple-900 border-purple-500' },
 };
@@ -67,4 +69,9 @@ export const isActive = (rec) => ACTIVE_STATUSES.includes(rec.status);
 export const titleLabel = (u) => (!u ? '' : u.role === 'admin' ? (u.title ? `${u.title}（系統管理員）` : '系統管理員') : (u.title || ''));
 
 /** 人員顯示名稱：姓名 + 職稱（職稱是後綴），例如「陳美玲 組長」「王小明 主管（系統管理員）」 */
+/**
+ * 「請確認「確認銷假」」→「請確認銷假」：步驟名稱開頭就是那個動作，不要說兩次
+ * @param {string} pre 前面的字（「請」「請你」「已」「請重新」）  @param {string} act 動作（確認、審核、處理）
+ */
+export const actText = (pre, act, label) => (String(label || '').startsWith(act) ? `${pre}${label}` : `${pre}${act}「${label}」`);
 export const displayName = (u) => (!u ? '—' : titleLabel(u) ? `${u.name} ${titleLabel(u)}` : u.name);

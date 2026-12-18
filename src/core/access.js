@@ -6,7 +6,7 @@
  */
 import { isActive } from '../domain/constants.js';
 import { slotMatches } from '../domain/assignees.js';
-import { findTask, activeTasks } from '../domain/workflows.js';
+import { findTask, activeTasks, heldUntil } from '../domain/workflows.js';
 
 /**
  * @param {(user: object) => string[]} permissionsOf   取得某使用者擁有的權限清單
@@ -40,7 +40,7 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
   function isAssignee(user, rec, taskId) {
     const st = rec?.tasks?.[taskId];
     const def = findTask(rec, taskId);
-    if (!user || !st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER') return false;
+    if (!user || !st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER' || def.type === 'SUBFLOW') return false; // 🧩 開另一張單：系統做的，沒有人要按
     // 已經核准過（自己按的，或代理人代他按的）不能再核准一次
     if ((st.approvals || []).some((a) => a.userId === user.id || a.onBehalfOf === user.id)) return false;
     if (def.exclude_applicant && user.id === rec.applicantId) return false; // 不能審核自己的超量申請
@@ -70,7 +70,7 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
     if (!user || !rec || !isActive(rec)) return false;
     const st = rec.tasks?.[taskId];
     const def = findTask(rec, taskId);
-    if (!st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER') return false;
+    if (!st || !def || st.status !== 'active' || def.type === 'NOTIFY' || def.type === 'REGISTER' || def.type === 'SUBFLOW') return false; // 🧩 開另一張單：系統做的，沒有人要按
     return isMine(user, rec, taskId) || can(user, 'record.proxy_act');
   }
 
@@ -86,8 +86,10 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
    *          請假的人指定你當職務代理人時，輪到他的也算你的（畫面標「代 某某」）
    * 「代理」：不是自己負責，但有「代理處理」權限（record.proxy_act）可以幫忙，例如承辦人請假、或沒有人負責
    */
-  const ownTasks = (user, rec) => actableTasks(user, rec).filter(({ def }) => isMine(user, rec, def.id));
-  const proxyTasks = (user, rec) => actableTasks(user, rec).filter(({ def }) => !isMine(user, rec, def.id));
+  const ownTasks = (user, rec) => actableTasks(user, rec).filter(({ def, state }) => !heldUntil(state) && isMine(user, rec, def.id));
+  const proxyTasks = (user, rec) => actableTasks(user, rec).filter(({ def, state }) => !heldUntil(state) && !isMine(user, rec, def.id));
+  /** ⏳ 還在等日期的確認（請假結束後才請申請人確認銷假）：不算待辦，單據詳情裡要提早按也可以 */
+  const laterTasks = (user, rec) => actableTasks(user, rec).filter(({ def, state }) => heldUntil(state) && isMine(user, rec, def.id));
 
   const isProxy = (user, rec, taskId) => canActTask(user, rec, taskId) && !isMine(user, rec, taskId);
 
@@ -114,5 +116,5 @@ export function createAccess(permissionsOf, findWorkflow = () => null, org = nul
   const canViewWarehouse = (user, wh) => !!user && !!wh
     && (can(user, 'inventory.view') || canManageWarehouse(user, wh) || (wh.viewers || []).some((slot) => slotMatches(slot, user, null, org)));
 
-  return { org, can, canStart, canView, canViewAllOf, isAssignee, delegateFor, canActTask, actableTasks, canAct, ownTasks, proxyTasks, isProxy, canManageWarehouse, canViewWarehouse };
+  return { org, can, canStart, canView, canViewAllOf, isAssignee, delegateFor, canActTask, actableTasks, canAct, ownTasks, proxyTasks, laterTasks, isProxy, canManageWarehouse, canViewWarehouse };
 }

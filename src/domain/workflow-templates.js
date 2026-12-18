@@ -16,17 +16,42 @@
  */
 import { APPLICANT, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, EVERYONE } from './assignees.js';
 import { warehouseIdsOf } from './warehouses.js';
+import { isTimeRule, QUOTA_FIELD, leafRules } from './conditions.js';
+import { addQuotaGate } from './workflows.js';
 
 /** 模板會帶走的流程設定 */
-export const TEMPLATE_FLOW_KEYS = ['icon', 'desc', 'category', 'fields', 'stages', 'summary_fields', 'start_by', 'archive', 'quota', 'inventory'];
+export const TEMPLATE_FLOW_KEYS = ['icon', 'desc', 'category', 'fields', 'stages', 'summary_fields', 'start_by', 'archive', 'quota', 'inventory', 'conflict'];
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+/** 模板帶得走的條件：🚦 送出時檢查（⏱️ 時間、📊 超過單位上限）不用對應欄位、步驟，放到哪個流程都一樣 */
+const portable = (r) => isTimeRule(r?.field) || r?.field === QUOTA_FIELD;
+/**
+ * 模板的階段：只留步驟和 🚦 送出時檢查的條件（申請內容、前面步驟結果的條件不帶，插進去再設定）；
+ * 條件都沒了的 🚫 駁回拿掉（不然每一張都會被駁回）；留下條件的不符合就直接往下走
+ */
+export function templateStages(stages = []) {
+  return stages.map((st) => {
+    const when = (Array.isArray(st.when) ? st.when : []).filter(portable);
+    const tasks = (Array.isArray(st.tasks) ? st.tasks : []).filter((t) => t && typeof t === 'object' && !Array.isArray(t)).map((t) => {
+      const { when: tw, otherwise, ...rest } = t;
+      const keep = (Array.isArray(tw) ? tw : []).filter(portable);
+      return keep.length ? { ...rest, when: keep } : rest;
+    }).filter((t) => t.type !== 'REJECT' || t.when?.length || when.length);
+    const out = { tasks };
+    if (when.length) Object.assign(out, { when, else: 'skip' });
+    if (tasks.some((t) => t.when?.length)) out.branch_else = 'skip';
+    return out;
+  }).filter((st) => st.tasks.length);
+}
 
 /** 流程（或編輯中的草稿）→ 模板的內容 */
 export function templateFromFlow(flow = {}) {
   const out = {};
   TEMPLATE_FLOW_KEYS.forEach((k) => { if (flow[k] !== undefined) out[k] = clone(flow[k]); });
   (out.fields || []).forEach((f) => { delete f.auto_options; });
+  if (Array.isArray(out.stages)) out.stages = templateStages(out.stages.filter((st) => st && typeof st === 'object'));
+  if (out.conflict && !out.conflict.enabled) delete out.conflict;
   return out;
 }
 
@@ -41,6 +66,7 @@ export function draftFromTemplate(tpl, blank) {
   draft.archive = { ...blank.archive, ...(flow.archive || {}) };
   draft.quota = { ...blank.quota, ...(flow.quota || {}) };
   draft.inventory = { ...blank.inventory, ...(flow.inventory || {}) };
+  if (flow.conflict || blank.conflict) draft.conflict = { ...(blank.conflict || {}), ...(flow.conflict || {}) };
   draft.start_by = flow.start_by?.length ? flow.start_by : blank.start_by;
   draft.fromTemplate = tpl?.name || '';
   return draft;
@@ -63,6 +89,8 @@ export const BUILTIN_TEMPLATES = [
       // 扣庫存掛在「確認已領到」下面
       inventory: { enabled: true, warehouse_id: '', item_field: 'item', qty_field: '', deduct_task_id: 'sp_pickup' },
       stages: [
+        // 📊 超過單位上限 → 先給單位主管審（不符合就直接往下走）
+        { when: [{ field: '@quota', op: 'over' }], else: 'skip', tasks: [{ id: 'sp_quota', type: 'APPROVE', label: '超量審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true }] },
         { tasks: [{ id: 'sp_approve', type: 'APPROVE', label: '領用審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true }] },
         { tasks: [
           { id: 'sp_notify', type: 'NOTIFY', label: '通知申請人領取', targets: [APPLICANT] },
@@ -144,7 +172,7 @@ const mapKey = (map, k) => (k && map[k]) || '';
  */
 export function templateFromSelection(draft = {}, { tasks = [], fields = [] } = {}) {
   const pickT = new Set(tasks);
-  const stages = (draft.stages || []).map((s) => ({ tasks: (s.tasks || []).filter((t) => pickT.has(t.id)) })).filter((s) => s.tasks.length);
+  const stages = templateStages((draft.stages || []).map((s) => ({ ...s, tasks: (s.tasks || []).filter((t) => pickT.has(t.id)) })).filter((s) => s.tasks.length));
   const keys = new Set(fields.filter((k) => (draft.fields || []).some((f) => f.key === k)));
   const autoFields = [];
   const inv = draft.inventory || {};
@@ -158,6 +186,9 @@ export function templateFromSelection(draft = {}, { tasks = [], fields = [] } = 
   const outFields = (draft.fields || []).filter((f) => keys.has(f.key));
   const flow = templateFromFlow({ fields: outFields, stages, summary_fields: (draft.summary_fields || []).filter((k) => keys.has(k)) });
   if (withInv) flow.inventory = clone(inv);
+  if (draft.conflict?.enabled && stages.some((s) => [s, ...s.tasks].some((x) => leafRules(x.when).some((r) => isTimeRule(r.field))))) {
+    flow.conflict = clone(draft.conflict); // 用到 ⏱️ 時間的條件：時間設定一起帶（欄位沒選的，插進去再選）
+  }
   const q = draft.quota || {};
   if (q.enabled && keys.has(q.item_field) && (!q.qty_field || keys.has(q.qty_field))) flow.quota = { ...clone(q), reason_field: keys.has(q.reason_field) ? q.reason_field : '' };
   return { flow, counts: { stages: stages.length, tasks: stages.reduce((n, s) => n + s.tasks.length, 0), fields: outFields.length }, autoFields };
@@ -179,7 +210,7 @@ export function applyTemplateAsBase(draft, tpl, blank, makeId) {
   const base = draftFromTemplate(tpl, blank);
   const { stages, idMap } = renewTaskIds(base.stages, makeId);
   const out = clone(draft);
-  ['fields', 'summary_fields', 'quota'].forEach((k) => { out[k] = clone(base[k] ?? blank[k]); });
+  ['fields', 'summary_fields', 'quota', 'conflict'].forEach((k) => { if (base[k] !== undefined || blank[k] !== undefined) out[k] = clone(base[k] ?? blank[k]); });
   if (!draft.id) ['icon', 'desc', 'category', 'start_by'].forEach((k) => { if (flow[k] !== undefined) out[k] = clone(base[k]); });
   out.stages = stages;
   out.archive = flow.archive
@@ -191,6 +222,7 @@ export function applyTemplateAsBase(draft, tpl, blank, makeId) {
     warehouse_ids: whIds, warehouse_id: whIds[0] || '',
     deduct_task_id: mapKey(idMap, base.inventory.deduct_task_id),
   };
+  addQuotaGate(out); // 舊的模板：數量管控開著、流程圖上沒有「超過單位上限」→ 補上超量審核
   return out;
 }
 
@@ -214,11 +246,18 @@ export function insertTemplate(draft, tpl, pos = null, { makeId, makeKey }) {
     if (same) { keyMap[f.key] = same.key; continue; }
     const key = out.fields.some((x) => x.key === f.key) ? makeKey() : f.key;
     keyMap[f.key] = key;
-    out.fields.push({ ...f, key });
+    // 名稱一樣、類型不同：換個名字（不然存不了）
+    let label = f.label;
+    for (let i = 2; label && out.fields.some((x) => x.label === label); i++) label = `${f.label}${i}`;
+    out.fields.push({ ...f, key, label });
     addedFields += 1;
   }
   // 步驟：換新代碼後插入
   const { stages, idMap } = renewTaskIds(flow.stages || [], makeId);
+  // 🧩 開另一張單：帶過去的資料改成這邊的欄位代碼
+  stages.forEach((st) => st.tasks.forEach((t) => {
+    if (t.type === 'SUBFLOW' && t.field_map) t.field_map = Object.fromEntries(Object.entries(t.field_map).map(([to, from]) => [to, String(from).startsWith('@') ? from : mapKey(keyMap, from)]).filter(([, from]) => from));
+  }));
   const at = pos == null ? out.stages.length : Math.max(0, Math.min(Number(pos), out.stages.length));
   out.stages.splice(at, 0, ...stages);
   // 庫存連動、數量管控、摘要欄位
@@ -244,6 +283,18 @@ export function insertTemplate(draft, tpl, pos = null, { makeId, makeKey }) {
       };
     }
   }
+  if (flow.conflict?.enabled) {
+    if (out.conflict?.enabled) kept.push('時間・排班表');
+    else {
+      const c = flow.conflict;
+      out.conflict = {
+        ...(out.conflict || {}), ...clone(c), enabled: true,
+        date: mapKey(keyMap, c.date), end_date: mapKey(keyMap, c.end_date), start: mapKey(keyMap, c.start), end: mapKey(keyMap, c.end),
+        same: (c.same || []).map((k) => (String(k).startsWith('@') ? k : mapKey(keyMap, k))).filter(Boolean),
+      };
+    }
+  }
+  addQuotaGate(out); // 帶進來的數量管控：流程圖上沒有「超過單位上限」→ 補上超量審核
   if (!(out.summary_fields || []).length) out.summary_fields = (flow.summary_fields || []).map((k) => keyMap[k]).filter(Boolean);
   const tasks = stages.reduce((n, s) => n + s.tasks.length, 0);
   return { draft: out, added: { stages: stages.length, tasks, fields: addedFields }, kept };

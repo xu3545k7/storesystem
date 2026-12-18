@@ -4,7 +4,7 @@ import { deductTaskOf, stockOutText } from '../../domain/workflows.js';
 import { relTime } from '../../shared/time.js';
 import { isActive, displayName } from '../../domain/constants.js';
 import { slotLabel, APPLICANT } from '../../domain/assignees.js';
-import { flowOf, summaryOf, activeTasks, namesOnRecord, waitingSince, returnTargets } from '../../domain/workflows.js';
+import { flowOf, summaryOf, activeTasks, namesOnRecord, waitingSince, returnTargets, heldUntil, heldText } from '../../domain/workflows.js';
 import { QUOTA_DECISIONS } from '../../domain/units.js';
 import { deadlineTargets } from '../../domain/conditions.js';
 import { UI } from '../components.js';
@@ -12,6 +12,7 @@ import { groupPicker, peopleGroups } from './group-picker.js';
 
 /** 某個進行中的步驟正在等誰 */
 export function waitingFor(rec, def, st) {
+  if (def.type === 'SUBFLOW') return st.child ? `「${st.child.name}」${st.child.id} 辦完` : '開單中'; // 🧩 等開出去的那張
   if (st.unassigned) return '沒有符合的人員，需由管理員代理處理';
   const names = namesOnRecord(rec);
   // 申請人本人：直接寫名字（例如「等 王小明 照服員（申請人）確認」）
@@ -37,21 +38,21 @@ export function activeTasksHtml(rec) {
     <ul class="rounded-lg bg-slate-100 px-3 py-2 text-slate-800 space-y-1">
       ${list.length > 1 ? '<li class="text-sm font-semibold text-slate-600">⇉ 以下步驟同時進行</li>' : ''}
       ${list.map(({ def, state }) => `
-        <li>⏳ <b>${esc(def.label)}</b>：等待 ${esc(waitingFor(rec, def, state))}${def.type === 'CONFIRM' ? ' 確認' : ''}${state.problem ? ' <span class="font-semibold text-amber-900">⚠️ 回報有問題</span>' : ''}</li>`).join('')}
+        <li>⏳ <b>${esc(def.label)}</b>：${heldUntil(state) ? `${esc(heldText(state.waitUntil))}再請 ${esc(waitingFor(rec, def, state))} 確認<span class="block text-sm text-slate-600">（要提早確認，打開「查看詳情」按）</span>` : `等待 ${esc(waitingFor(rec, def, state))}${def.type === 'CONFIRM' ? ' 確認' : ''}`}${state.problem ? ' <span class="font-semibold text-amber-900">⚠️ 回報有問題</span>' : ''}</li>`).join('')}
     </ul>`;
 }
 
 /**
  * 此人可以處理的每個步驟各一組按鈕
  *   承辦（自己負責的）在前面、實心按鈕；代理（不是自己負責的）在後面、外框按鈕並標「🤝 代理」
- * @param {'all'|'own'|'proxy'} [only] 只顯示承辦或代理的（首頁兩區分開用）
+ * @param {'all'|'own'|'proxy'|'later'} [only] 只顯示承辦或代理的（首頁兩區分開用）；later＝⏳ 還沒到日期的確認（詳情裡提早按）
  */
 /** 我是不是被臨時請來加簽／會簽的（而且現在輪到我） */
 const mineExtra = (st, user) => (st?.extra || []).find((x) => x.userId === user?.id && !x.done && (x.kind === 'cosign' || st.baseDone)) || null;
 
 export function actionButtons(rec, { user, access }, only = 'all') {
-  const own = only === 'proxy' ? [] : access.ownTasks(user, rec);
-  const proxy = only === 'own' ? [] : access.proxyTasks(user, rec);
+  const own = only === 'later' ? access.laterTasks(user, rec) : only === 'proxy' ? [] : access.ownTasks(user, rec); // later：⏳ 還沒到日期、要提早按的
+  const proxy = only === 'own' || only === 'later' ? [] : access.proxyTasks(user, rec);
   if (!own.length && !proxy.length) return '';
   const multi = own.length + proxy.length > 1;
   const id = esc(rec.id);
@@ -77,7 +78,7 @@ export function actionButtons(rec, { user, access }, only = 'all') {
       ? `${state.problem ? `<p class="w-full rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-1.5 text-amber-900"><b>⚠️ ${esc(state.problem.name)} 回報過有問題：</b>${esc(state.problem.note)}<span class="block text-sm">處理好了就按「${esc(def.action_text || '確認沒問題')}」</span></p>` : ''}
          <button onclick="App.confirmTask('${id}', '${tid}')" class="flex-1 min-h-[48px] px-4 rounded-xl font-bold ${asProxy ? 'border-2 border-teal-700 bg-white text-teal-800 hover:bg-teal-50' : 'bg-teal-700 hover:bg-teal-800 text-white'}">👍 ${verb}${esc(def.action_text || '確認沒問題')}</button>
          <button onclick="App.reportProblem('${id}', '${tid}')" class="flex-1 min-h-[48px] px-4 rounded-xl border-2 border-amber-600 text-amber-900 hover:bg-amber-50 font-bold">⚠️ ${verb}${esc(def.problem_text || '有問題')}</button>`
-      : `<button onclick="App.execute('${id}', '${tid}')" class="flex-1 min-h-[48px] px-4 rounded-xl font-bold ${asProxy ? 'border-2 border-blue-700 bg-white text-blue-800 hover:bg-blue-50' : 'bg-blue-700 hover:bg-blue-800 text-white'}">🛠️ ${verb}${esc(def.action_text || '完成')}</button>${back}`;
+      : `<button onclick="App.execute('${id}', '${tid}')" class="flex-1 min-h-[48px] px-4 rounded-xl font-bold ${asProxy ? 'border-2 border-blue-700 bg-white text-blue-800 hover:bg-blue-50' : 'bg-blue-700 hover:bg-blue-800 text-white'}">🛠️ ${verb}${esc(def.action_text || '完成')}</button>${def.can_fail ? `<button onclick="App.failTask('${id}', '${tid}')" class="w-full sm:w-auto min-h-[48px] px-4 rounded-xl border-2 border-red-600 bg-white text-red-800 hover:bg-red-50 font-bold">🚧 ${verb}${esc(def.fail_text || '無法處理')}</button>` : ''}${back}`;
     // 扣庫存的步驟：提醒按下去會自動扣
     const stockTip = def.id === deductTaskOf(rec.snapshot) && !rec.stockOut
       ? `<p class="w-full text-sm font-semibold text-blue-900">📦 按下後系統會自動${esc(stockOutText(rec))}</p>` : '';

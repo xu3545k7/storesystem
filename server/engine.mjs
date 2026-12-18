@@ -162,11 +162,16 @@ const ROUTES = [
   ['GET', '/records/on-behalf', (p, qs) => ds.records.onBehalfOptions(qs.workflowId || '')],
   ['GET', '/records/search', (p, qs) => ds.records.search(q(qs))],
   ['GET', '/records', (p, qs) => ds.records.list(q(qs))],
+  ['GET', '/records/schedule', (p, qs) => ds.records.schedule(qs.workflowId || '')],
   ['GET', '/records/:id', (p) => ds.records.get(p.id)],
   ['POST', '/records', (p, qs, b) => ds.records.create(b.workflowId, b.data || {}, { quotaReason: b.quotaReason || '', warehouseId: b.warehouseId || '', onBehalfOf: b.onBehalfOf || '' })],
   ['GET', '/drafts', () => ds.drafts.list()],
   ['PUT', '/drafts/:workflowId', (p, qs, b) => ds.drafts.save(p.workflowId, b)],
   ['DELETE', '/drafts/:workflowId', (p) => ds.drafts.remove(p.workflowId)],
+  ['GET', '/todos', () => ds.todos.list()],
+  ['POST', '/todos', (p, qs, b) => ds.todos.add(b)],
+  ['PATCH', '/todos/:id', (p, qs, b) => ds.todos.update(p.id, b)],
+  ['DELETE', '/todos/:id', (p) => ds.todos.remove(p.id)],
   ['POST', '/records/:id/actions', (p, qs, b) => ds.records.act(p.id, b)],
   ['POST', '/records/:id/withdraw', (p, qs, b) => ds.records.withdraw(p.id, b)],
   ['POST', '/records/:id/void', (p, qs, b) => ds.records.void(p.id, b)],
@@ -448,6 +453,7 @@ async function handle(msg) {
     bridge.beginRequest(null);
     const purged = ds._sweepTrash();
     try { ds._sweepTimeouts(); } catch { /* 下次再試 */ } // ⏰ 逾時的步驟（沒人用的時候也會處理）
+    try { ds._sweepTodos(); } catch { /* 下次再試 */ } // 📌 待辦到期提醒
     bridge.endRequest();
     return { ok: true, purged, changes: bridge.takeChanges() };
   }

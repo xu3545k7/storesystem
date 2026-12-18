@@ -62,7 +62,7 @@
 //   "user:u2"        指定人員
 //   "title:水電師傅"  某職稱的所有人
 //   "applicant"      申請人本人
-//   "unit_supervisor" 申請人的單位主管：依申請人所屬單位的主管設定決定，不含申請人自己（自己就是主管時往上級單位找）
+//   "unit_supervisor" 申請人的單位主管：依申請人所屬單位的主管設定決定，不含申請人自己（自己就是主管＝沒有這一層、跳過；單位沒設主管才往上級單位找）
 //   "unit_supervisor:2"～":5" 往上第 2～5 層主管（主管的主管…，沿著單位的 parent_id 往上找）
 //   "everyone"       所有人（只用在 start_by）
 
@@ -73,7 +73,7 @@
   "active": true, "version": 3, "createdAt": "…", // createdAt = 上線時間（14 天內標 NEW）
   "people": { "u2": "陳美玲 堂長" },              // GET /workflows 附上流程中指定人員的顯示名稱（申請頁「由誰審核」）
   "start_by": ["everyone"],                      // 誰可以發起（admin 一律可以）
-  "summary_fields": ["item", "qty"],
+  "summary_fields": ["item", "qty"],              // 卡片摘要（summarize）：日期「12/21（一）～12/23（三）」（結束日期自動配對，見 pairedEndDate）、天數「3 天」、數量「× 2」
   "fields": [
     { "key": "item", "label": "領取品項", "type": "select", "required": true, "options": ["成人紙尿褲(箱)", "…"] },
     { "key": "qty", "label": "數量", "type": "stepper", "required": true, "min": 1, "max": 99, "default": 1 },
@@ -96,6 +96,7 @@
       { "id": "wr_pickup", "type": "CONFIRM", "label": "確認已領到", "assignees": ["applicant"], "mode": "any",
         "action_text": "已領到", "problem_notify": [], "notify_assignee": true,
         "problem_text": "沒拿到", "notify_text": "東西發了，拿到請按已領到" }   // 🔘 按鈕與通知文字（選填，見下方）
+      // ⏳ 確認可以加 "wait_field": "<申請時填的日期欄位 key>"：那個日期過了（隔天 0 點）才請他確認，見下方「⏳ 等日期」
     ] }
   ]
 }
@@ -105,7 +106,8 @@
   "id": "WR-20261201-001",
   "workflowId": "warehouse_req",
   "snapshot": { "name": "倉儲領貨", "icon": "📦", "prefix": "WR", "version": 3, "fields": [ … ], "stages": [ … ],
-                "summary_fields": [ … ], "people": { "u2": "陳美玲 堂長", "u5": "張淑芬 主任" } },
+                "summary_fields": [ … ], "people": { "u2": "陳美玲 堂長", "u5": "張淑芬 主任" },
+                "conflict": { … } },           // 有開 🗓️ 時間・排班表時才有（條件文字「同一個人時間重疊」要用 same）
   "applicantId": "u1",
   "applicantName": "王小明 照服員",    // 後端帶出，前端不需要成員名單
   "filedBy": null,                    // 🤝 別人代填時 { id, name }（見「代別人申請」）
@@ -235,6 +237,10 @@
 - 有「庫存連動」的流程，`GET /workflows` 回傳時品項欄位的 `options` 自動等於所選倉庫的啟用中品項，並標 `auto_options: true`；儲存時這個欄位的選項不必送（會清空，讀取時再帶入）。
 - `people` 另含 key `warehouse_managers`：「○○管理人員：姓名」，給申請頁的流程說明用。
 - 單據可見範圍：申請人、經手人、被通知或被指派的人；加上 `record.view_all`（全部業務）或該流程 `viewers` 符合的人。
+- ⏱️ `conflict: { enabled, date, end_date, start, end, same: [欄位key｜"@applicant"], rules? }`（選填，規則見 `src/domain/conflicts.js`、`src/domain/time-rules.js`）：🗓️ 時間・排班表。`date` 必填（日期欄位）；`end_date` 到哪一天（日期）；`start`／`end` 幾點（時間欄位，不填＝整天；只有開始＝那一分鐘；結束比開始早＝跨夜到隔天）；`same` 同一個什麼才算衝突（姓名、下拉、文字、單位、電話欄位，或 `@applicant` 申請人；空的＝任何兩張）。欄位不對、途中才填的欄位 → 422。**流程的時間規則寫在流程圖的 🔀 條件上**（`@time:<type>`，見「🔀 條件分支」）：送出、補正重送時跟同一個業務還有效的單（`PENDING`、`IN_PROGRESS`、`COMPLETED`、`RETURNED`）比，算出 `record.timeHits`，接 🚫 `REJECT` 的符合 → 不能送出（422），接審核的符合 → 多走那一關；結束日期比開始早 → 422。駁回、撤回、作廢的不算。流程的 `conflict.rules` 只留 `cover`（存檔時其他的拿掉）；檢查、排班表用的規則＝`flowConflict(wf)`（流程圖上的時間條件：接駁回的 `mode: "block"`、其他 `warn`，加上 `cover`）。
+  - 📏 `rules: [{ id, type, n?, per?, days?, source?, mode }]`（**登記表**用；流程只有 `cover`。最多 10 條；沒有 `rules`＝只有 `[{ id: "r1", type: "overlap", n: 1, mode: "block" }]`，舊的設定照舊）。`mode: "block"｜"warn"`（`cover` 不用）。`type`：
+    - `overlap` 時間不能重疊（`n`＝同一時間最多幾筆，1～50，只能有一條）；`count` 次數上限（`per: "day"｜"week"｜"month"`，`n` 1～999）；`hours` 時數上限（`per`、`n` 小時；要有 `start`、`end`）；`rest` 中間要休息（`n` 1～72 小時；要有 `start`）；`streak` 最多連續 `n` 天（1～60）；`cover` 每天至少 `n` 筆（`days: "all"｜"weekday"`；只在排班表標缺人、不擋）；`cross` 不能跟別的表撞（`source: "reg:<登記表id>"｜"wf:<流程id>"`，不能是自己；那個表沒開時間規則或刪掉＝不比；比「同一個」第一個的名字，`@applicant`／`@by` 用帳號的名字）。
+    - 數字超出範圍、`per`／`days` 不對、`cross` 沒選、需要的時間欄位沒選 → 422（只在 `enabled` 時檢查）。`id` 沒給或重複會自動給 `r1`、`r2`…。
 
 `announce.enabled` 且流程啟用中時，在同一交易內新增一則公告：新增流程為 `new_service`，修改流程為 `update`。內容由 `serviceAnnouncement` 產生，見 `src/domain/announcements.js`。
 
@@ -247,8 +253,10 @@
 | PUT | `/workflow-templates/:id` | `{ name?, icon?, desc?, flow? }`：沒給的沿用原本的（只給 `flow` = 覆蓋內容） | `200 Template` | `workflow.manage` |
 
 - `Template`：`{ id, name, icon, desc, flow, builtIn?, createdAt, createdBy, createdByName, updatedAt, updatedByName }`。
-- `flow` 只留流程的樣子：`icon, desc, category, fields, stages, summary_fields, start_by, archive, quota, inventory`。`id`、`name`、`prefix`、`viewers`、欄位的 `auto_options` 不存。
-- 模板內容不必完整（例如還沒指定審核人），插入或當基底後在流程裡設定，存流程時才完整檢查。檢查：名稱 1–20 字、不和內建或其他模板同名；說明 ≤ 80 字；至少一個欄位或步驟；步驟類型只能是 NOTIFY / APPROVE / EXECUTE / CONFIRM；JSON ≤ 1000000 字元。
+- `flow` 只留流程的樣子：`icon, desc, category, fields, stages, summary_fields, start_by, archive, quota, inventory, conflict`。`id`、`name`、`prefix`、`viewers`、欄位的 `auto_options` 不存。
+- `stages` 的條件（`stage.when`、`task.when`）只留 `@time:*`、`@quota`（`templateStages`）；看欄位、前面步驟結果的條件拿掉，`otherwise` 也拿掉；只剩這種條件的 `REJECT` 整個拿掉。留下條件的階段 `else: 'skip'`（任務的 `branch_else: 'skip'`）。`conflict.enabled` 為 false 時不存。
+- 插入時 `conflict` 只在這個流程還沒開時帶過來（`fields`／`same` 的欄位代碼跟著換），以此為基底＝換成模板的；兩種都是：有 `quota.enabled` 但流程圖上沒有 `@quota` → 自動在最前面加 `{when:[{field:'@quota',op:'over'}], else:'skip', tasks:[APPROVE 超量審核（UNIT_SUPERVISOR）]}`（`addQuotaGate`）。💬 流程精靈開「從倉庫領」、流程設定打開庫存連動自動開數量管控時也一樣。
+- 模板內容不必完整（例如還沒指定審核人），插入或當基底後在流程裡設定，存流程時才完整檢查。檢查：名稱 1–20 字、不和內建或其他模板同名；說明 ≤ 80 字；至少一個欄位或步驟；步驟類型只能是 NOTIFY / APPROVE / EXECUTE / CONFIRM / REGISTER / REJECT；JSON ≤ 1000000 字元。
 - 內建模板（`tpl_supply`、`tpl_repair`、`tpl_simple`）寫在程式裡：PUT、DELETE → 422。
 - 插入與以此為基底在前端做（`insertTemplate`、`applyTemplateAsBase`），步驟代碼一律換新。
 
@@ -345,7 +353,8 @@ POST 和 PUT 的規則：
 | PUT | `/warehouses/:id/stocktake` | `{ changes: [{ itemId, count?, was?, unit?, note? }] }` | `200 { warehouseId, warehouseName, changes: [{ itemId, name, stock, count?, diff?, unit?, unitFrom?, note?, noteFrom? }], adjusted, updated, warnings }` | ✏️ 直接改本月的盤存表，跟匯入同權限（能管理該倉庫）。`count` = 本月餘存，跟系統不同記成盤點調整（備註「盤存表直接修改：系統 a → b」）；`was` = 畫面上看到的數量，跟系統現在的不同（剛有人進貨／領用）422；單位、備考改品項（備考可清空）；有一列不對整批 422 |
 | POST | `/warehouses/:id/stocktake` | `{ rows: [{ line, name, unit, count, note }], fileName?, title?, label?, month?, apply? }` | `200 { create, change, same, missing, errors, warnings, monthNotice, applied }` | 能管理該倉庫；`apply` 不是 true 時只比對、不寫入；超過 500 列或沒有列 422。**還沒有的倉庫**：`:id` 用 `_new`、帶 `newWarehouse: { name }` 只比對（全部算新品項，需要 `warehouse.manage`；名稱重複 422）；確定匯入時畫面先 `POST /warehouses`（同時建「○○領用」業務），再用新的 id 送 `apply: true` |
 | GET／PUT | `/system/public` | PUT `{ on }` | `200 { on, status: off｜downloading｜starting｜ready｜error, url, error, since, installed, viaTunnel }` | `public.manage`。🌐 公開網址（Cloudflare 臨時通道，`server/tunnel.py`；開關記在資料夾的 `public.json`，重開自動再連）。經過通道的請求：IP 用 `CF-Connecting-IP`（只信任從 127.0.0.1 進來的）、`Origin` 是通道網址也算本站 |
-| GET／PUT | `/system/server` | PUT `{ autostart }` | `200 { autostart: { supported, platform, on, wanted, where, changedBy, changedAt }, startedAt, host, port, urls, background, here, log, platform, backup: { last: { name, time, reason, size }｜null, count, folder }, version: { running, disk: { commit, fp, at }, changed } }` | `server.manage`。🖥️ 系統開關（`server/background.py`）：開機自動開啟（Windows「啟動」資料夾的 .vbs、Mac 的 LaunchAgents、Linux 的 autostart；關掉記在 `server/autostart.json`，之後啟動不會自己打開）。`here`＝按的人就在架系統的電腦上；`background`＝開在背景（關掉視窗不會停） |
+| GET／PUT | `/system/server` | PUT `{ autostart }` | `200 { autostart: { supported, platform, on, wanted, where, changedBy, changedAt }, startedAt, host, port, urls, https: { port, urls, ca, until, daysLeft }｜null, background, here, log, platform, backup: { last: { name, time, reason, size }｜null, count, folder }, version: { running, disk: { commit, fp, at }, changed } }` | `server.manage`。🖥️ 系統開關（`server/background.py`）：開機自動開啟（Windows「啟動」資料夾的 .vbs、Mac 的 LaunchAgents、Linux 的 autostart；關掉記在 `server/autostart.json`，之後啟動不會自己打開）。`here`＝按的人就在架系統的電腦上；`background`＝開在背景（關掉視窗不會停） |
+| GET | `/https` | — | `200 { port: number｜null, ca: boolean, secure: boolean }` | 不用登入。🔒 這台有沒有另外開 https（`server/https/` 有憑證時 start 會帶 `--https-port`）：`port`＝https 的 port、`ca`＝可以下載根憑證（`GET /ca.crt`，`application/x-x509-ca-cert`，只有公開的那一半）、`secure`＝這個請求是不是 https。手機「🔒 改用 https」用它組網址 `https://同一個主機:port/`。https 的登入 cookie 叫 `__Host-wf_sid`（`Secure`），http 的叫 `wf_sid`；https 也認 http 的 |
 | POST | `/system/server/shutdown`、`/system/server/restart` | — | `200 { ok, restart, backup, backupProblem }`（回應送出約 1 秒後才關） | `server.manage`。關閉整個系統（關閉前先自動備份 `db-…-before-shutdown.json`，備份不了照樣關）；重新啟動＝關好後在背景再開（雙擊 start 開的會經過 `launch.py --restart` 重新找網路位址、同一個 port）。`restart` 也接受從 127.0.0.1 帶 `X-Control-Token`（`server/.control-<port>.json` 裡的鑰匙，只有這台電腦的這個使用者讀得到）：更新程式後雙擊 start 用它套用新版。每個回應都帶 `X-Storesystem-Version`（程式版本），網頁看到換了會提醒重新整理 |
 | GET | `/settings/setup` | — | `200 { pending, people?, warehouses?, items? }` | 🚀 剛架好的系統（空資料夾第一次啟動）：有 `user.manage` 的人首頁先顯示「開始使用」（匯入人員、匯入盤存表）；其他人一律 `{ pending: false }` |
 | POST | `/settings/setup/finish` | — | `200 { pending: false }` | `user.manage`（按「完成，開始使用」） |
@@ -592,15 +601,29 @@ POST 和 PUT 的規則：
 - 有庫存連動的業務（倉庫的「領用申請」、「物品領用」模板、新建時開庫存連動）預設 `quota.enabled = true`，品項欄位跟庫存連動同一個。
 - `POST/PUT /workflows` 沒帶 `quota` 時，跟著 `inventory.enabled`；有帶就照送來的（`enabled: false` 可以關）。
 - 舊資料升級一次（`upgradeOnce('quota-default-on')`）：有庫存連動、數量管控沒開的業務 → 打開。之後自己關掉不會再被打開。
+- 舊資料升級一次（`upgradeOnce('quota-gate-in-flow')`）：開了數量管控、流程圖上還沒有 `@quota` 的業務 → 最前面加上「🔀 📊 超過單位上限 → ✅ 超量審核」那一關（意思跟以前系統自己插的一樣），版本 +1。
+- 舊資料升級一次（`upgradeOnce('time-rules-in-flow')`）：流程 `conflict.rules` 裡「擋下來」的規則 → 流程圖最前面的「🔀 `@time:<type>` → 🚫 駁回」（一條一個階段，`cross` 帶 `name`），「只提醒」的拿掉，`conflict.rules` 只留 `cover`；版本 +1。
 - 開著但單位沒設任何上限＝不限：`checkQuota` 回 `{ applies: false, why: 'no_rules' }`，不算用量、不檢查、不顯示上限提示。
 - `GET /workflows` 每筆另含 `quotaLimited`：數量管控開著，**而且**我的單位對這個業務有設上限。填單畫面只在 `true` 時顯示上限提示。
 
+**⏳ 等日期才請他確認（`CONFIRM.wait_field`）：**
+- 驗證：`wait_field` 要是流程裡、申請時就填的（沒有 `fill_at`）`date` 欄位，不然 422「要等的日期欄位不在了…」。
+- 確認步驟啟動時（`holdUntilDate`，`src/core/engine.js`）：那個日期的隔天 0 點（本地時間，`dayAfterISO`）還沒到 → 先不通知，`tasks[id]` 多 `waitUntil`（ISO），`since` 也設成那一刻（⏰ 逾時、「等了多久」從那天算）；歷程 `wait`「等「結束日期」1/6（三）過了，1/7（四）起再請王小明 照服員確認銷假」；事件 `{ type: 'wait', label, note }`。日期已經過了 → 照常。
+- 到了：跟 ⏰ 逾時一起掃（每個請求順便、最多一分鐘一次；伺服器另外定時叫），`wakeHeld` 設 `woken: true` 並照常通知（`announceTurn`）。
+- 還沒到的：`access.ownTasks／proxyTasks` 不算（不列進待辦、不算數字），`access.laterTasks` 列出來給單據詳情「⏳ 1/7（四）起再請你確認」——要提早按照樣 `POST /records/:id/actions`。`heldUntil(state)`（`src/domain/workflows.js`）判斷。
+- 升級（一次，`confirm-wait-date`）：已經有的流程，確認按鈕是已銷假／已回來／已還車／已歸還／已上完課…（`waitFieldFor`）而且有日期欄位 → 補上 `wait_field`（有「結束、回程、歸還」的日期用它，沒有用最後一個日期），流程版本 +1；已經送出的單照原本的走。
+
 **「申請人的單位主管」（`unit_supervisor`）、⬆ 往上第 N 層主管（`unit_supervisor:2`～`:5`）：**
 - 可以用在審核、處理的負責人，以及通知對象、歸檔通知。不能用在「誰可以發起」。
-- 單位有 `parent_id`（⬆ 上級單位，選填）。`supervisorChain`（`src/domain/units.js`）：從申請人的單位沿著 `parent_id` 往上，每個單位取「在職、不是申請人、前面層級沒出現過」的主管當一層；這個單位沒有這種主管（例如申請人自己就是主管）就再往上，不算一層。最多 5 層。
+- 單位有 `parent_id`（⬆ 上級單位，選填）。`supervisorChain`（`src/domain/units.js`）：從申請人的單位沿著 `parent_id` 往上，每個單位取「在職、不是申請人、前面層級沒出現過」的主管當一層；這個單位沒有這種主管（例如沒設主管）就再往上，不算一層。例外：申請人自己就是自己單位的主管（同單位沒有別的在職主管）→ 第 1 層是 `[]`（那一關跳過），上級單位的主管是第 2 層。最多 5 層。🙋 找真人、逾時的 `assignee_supervisor` 用第一個不是空的層（`nearestSupervisors`）。升級（一次，`self-supervisor-skip`）：進行中、申請人是自己單位主管的單，重算後目前的主管審核沒人＝照規則跳過。
   - 例：一堂 → 保健組 → 秘書室；王小明送單 `[[陳美玲], [張淑芬], [周秀英]]`；堂長陳美玲自己送單 `[[張淑芬], [周秀英]]`。
+- 設定畫面的提醒（`chainGaps(level, applicants, units, activeIds)`、`chainGapText`，`src/domain/units.js`）：可以申請的人（`start_by` 展開）裡，`supervisorChain` 不到這一層的 → 單位名稱、人數；流程編輯器的方塊、步驟設定、💬 精靈的選項和最後確認寫「⚠ 組織圖還沒設「上級單位」…這一關會跳過」，附前往組織圖。只是提醒，不擋存檔。
 - 送單時寫入 `record.supervisorChain`（和 `unitSupervisors`）；關卡啟動時再以當下的單位設定更新一次。舊單沒有 `supervisorChain` 時，第 1 層＝`unitSupervisors` 去掉申請人。
-- 比對時排除申請人自己。那一層沒有人時，該關卡標記 `unassigned`，需要代理處理。
+- 比對時排除申請人自己。
+- **👤 同一個人剛核准過**（`passRepeatedApprover`，`src/core/engine.js`）：「審核」啟動時，緊接在前面、有人經手的那一關（中間只有通知、紀錄、略過的、沒主管跳過的就再往前找）全部是審核、都通過了，而且這一關現在排的人裡有人在那裡核准過（或他的職務代理人代他按過）→ 這一關**自動通過**：`approvals` 記 `{ userId: 那個人, auto: true, repeat: true, note }`、`tasks[id].repeat = true`、歷程 `approve` 由「系統」、note「陳美玲 堂長剛在「超量審核」核准過，這一關自動通過」；超量審核 `quota.decision = 'approved'`（`decidedById`＝那個人）；掛在這一步的扣庫存照扣。依序審核只跳過第一位（之後照原本的 `skipRepeatedApprovers`／沒主管跳過），後面還有人就輪下去。不自動的：中間有處理／確認、前一關駁回、這一關有途中要填的欄位（`fill_at`）或是別的步驟的 `timeout.set_by`。事件 `{ type: 'repeat', label, note }`；依序審核只過了第一位、後面還有人時也發，多 `partial: true`（畫面寫「他那一位也一起通過了，接著輪下一位」）。升級（一次，`repeat-approver-pass`）：進行中、還沒有人按的審核照這個規則判斷（`passRepeatedApprovers`）。
+- **⏭ 申請人沒有這一層的主管**（自己就是單位主管、上面沒有更高的主管、單位沒設主管）：「審核」只排了主管（`unit_supervisor`／`:N`，任一人、全部、輪流）→ 那一關**跳過**（`approvals` 記一筆 `{ userId: 'system', auto: true, note }`、歷程 `approve` 由「系統」、`tasks[id].noSupervisor = true`；算通過：後面的路、掛在這一步的扣庫存照通過走；超量審核 `quota.decision = 'approved'`）。依序審核只跳過那一層（`approvals[i].skipped = true`），換下一位；最後一位之後也沒人＝這一關完成。跳過的關不能被「退回到這一步」。送出時的事件 `{ type: 'nosup', label, note }`。
+  - 改版前已經卡在「沒有人負責」的：升級時（`upgradeOnce('no-supervisor-skip')`）照同樣規則跳過一次。之後主管被拿掉的進行中單據**不會**自動跳過（主管改到一半不能被當成沒有主管），照舊標 `unassigned`、由代理處理。
+  - 其他對象（職稱、指定的人…）找不到人：照舊 `unassigned`，需要代理處理。
 - **主管或上級單位異動：** `PUT /units/:id` 改了 `supervisors` 或 `parent_id` 時，同一交易內重算所有進行中單據的 `supervisorChain`（和該單位單據的 `unitSupervisors`）。
 - `parent_id` 驗證：要是另一個存在的單位、不能是自己、不能繞成一圈（422）。是別的單位的上級單位時不能刪除（409）。
 - **依序審核遇到同一人：** 下一位的人選都已經在前面核准過時，自動通過並記錄歷程。例如第一關單位主管、第二關指定人員剛好是同一人。
@@ -616,11 +639,10 @@ POST 和 PUT 的規則：
 - `/quota/check` 只回傳加總數字和主管姓名，不回傳其他人的單據。
 
 **超量流程**（`POST /records`，規則見 `src/core/quota.js` 和 `src/core/engine.js`）：
-1. 依申請人所屬單位用 `checkQuota` 計算。超量時，Body 必須帶 `quotaReason`（額外需求說明，最多 300 字）；沒帶就回 422，`details.quota_reason`。
-2. 在單據快照的流程最前面插入一關「超量審核」：
-   - 步驟 id 為 `quota_gate`，類型 APPROVE，由單位主管「任一人審核」。
-   - 申請人本人不能審自己的超量；沒有其他主管時需代理。
-   - 系統會傳訊息給主管，內容含超量內容與需求說明。
+1. 依申請人所屬單位用 `checkQuota` 計算。超量、而且流程上有超量審核時，Body 必須帶 `quotaReason`（額外需求說明，最多 300 字）；沒帶就回 422，`details.quota_reason`。
+2. 超過時怎麼走**寫在流程圖上**：`{ when: [{ field: "@quota", op: "over" }], else: "skip", tasks: [{ id: "<前綴>_quota", type: "APPROVE", label: "超量審核", assignees: ["unit_supervisor"], mode: "any" }] }`（`addQuotaGate`；內建的領貨、材料領用、倉庫領用、📐 物品領用模板預設就有）。系統不再自己插一關。
+   - 「超量審核」＝`isQuotaGate`：條件寫 `@quota` 的審核（舊單據的 `gate: "quota"`／`quota_gate` 照舊）。申請人本人不能審自己的超量；沒有其他主管時需代理。系統會傳訊息給主管，內容含超量內容與需求說明。
+   - 超量時一定要 `quotaReason`（`quotaOverAction(stages)`＝`review`）；改成接 🚫 `REJECT`（`reject`）＝超過就 422「🚫 不能送出：📊 超過單位上限…」，不用寫說明；都沒有（`none`）＝照常送出，單上標超量。`POST /quota/check` 回應多 `overAction: "review"｜"reject"｜"none"`。
 3. 在同一交易內新增一筆 `quota_exceptions`。
 4. 主管核准或駁回時，更新 `quota_exceptions.decision`、`decided_by`、`decided_at`、`decision_note`，並同步寫入 `records.quota`。紀錄**只新增不刪除**。
 5. 核准後接著跑原本的流程。駁回則整張單結束（依流程設定決定是否歸檔）。
@@ -674,9 +696,10 @@ POST 和 PUT 的規則：
 | GET | `/records/search` | 見下方「搜尋參數」 | `200 Page`（items 為 WorkflowRecord） | 只含 `canView` 為真的單據 |
 | GET | `/records` | `?workflowId=&status=&keyword=` | `200 WorkflowRecord[]`（新到舊） | 只回傳 `canView` 為真的單據 |
 | GET | `/records/on-behalf` | `?workflowId=` | `200 [{ id, name, title, unitId, unitName }]` | `record.on_behalf`（403）。可以代為申請的人：啟用中、能申請這個業務（`canStart`）、不含自己。**路由排在 `/records/:id` 前面** |
+| GET | `/records/schedule` | `?workflowId=` | `200 { workflow: { id, name, icon, fields, conflict, canApply }, rows: [...], dayCounts? }` | 🗓️ 流程的排班表：這個業務還有效的單（`PENDING`、`IN_PROGRESS`、`COMPLETED`、`RETURNED`）。看得到的：`{ id, status, applicantId, applicantName, data（沒有附件欄位）, issues?, conflict? }`；看不到的：「同一個」都是下拉選單或沒選時給 `{ id: "busy-N", busy: true, status, data（只有時間、同一個的欄位） }`，同一個是人的不給。`issues`＝📏 不符合哪些規則 `[{ key, type, mode, text, from, ids }]`（用全部的單算；同一個問題在好幾張單上 `key` 一樣）；`dayCounts`＝有「每天至少幾筆」時每天幾筆 `{ "YYYY-MM-DD": n }`（全部的單）。沒開時間規則 422、找不到 404。**路由排在 `/records/:id` 前面** |
 | GET | `/records/:id` | — | `200 WorkflowRecord` | `canView`，否則 403 |
-| POST | `/records` | `{ workflowId, data, quotaReason?, warehouseId?, onBehalfOf? }` | `201 MutationResult` | `canStart`：流程啟用中，且符合 `start_by`（admin 一律可以）。`data` 用 `validateFormData` 驗證。帶 `onBehalfOf` 見下方「代別人申請」 |
-| POST | `/records/:id/actions` | `{ taskId, decision: "approve"｜"reject"｜"execute"｜"confirm"｜"problem"｜"return", note, data?, deadlines?, to? }`（`data`＝途中填寫的欄位；`deadlines` 見 ⏰ 逾時 `set_by`；`to`＝退回到前面哪一步，見下方） | `200 MutationResult` | `canActTask`：此步驟現在的負責人、他的職務代理人，或有 `record.proxy_act` |
+| POST | `/records` | `{ workflowId, data, quotaReason?, warehouseId?, onBehalfOf? }` | `201 MutationResult` | `canStart`：流程啟用中，且符合 `start_by`（admin 一律可以）。`data` 用 `validateFormData` 驗證（含下方「📅 日期與天數」）。帶 `onBehalfOf` 見下方「代別人申請」 |
+| POST | `/records/:id/actions` | `{ taskId, decision: "approve"｜"reject"｜"execute"｜"fail"｜"confirm"｜"problem"｜"return", note, data?, deadlines?, to? }`（`data`＝途中填寫的欄位；`deadlines` 見 ⏰ 逾時 `set_by`；`to`＝退回到前面哪一步，見下方） | `200 MutationResult` | `canActTask`：此步驟現在的負責人、他的職務代理人，或有 `record.proxy_act` |
 | POST | `/records/:id/undo` | — | `200 MutationResult` | 只有剛剛按核准的那個人；見下方「↩ 收回核准」 |
 | POST | `/records/:id/void` | `{ note }`（必填，≤ 200 字） | `200 MutationResult` | `record.void`（403），而且看得到這張單（403）；只限 `PENDING`／`IN_PROGRESS`／`RETURNED`（409）。見下方「🚫 作廢」 |
 | POST | `/records/:id/withdraw` | `{ note? }` | `200 MutationResult` | **只有申請人**（403）；已結束 409（`RETURNED` 也可以撤回）；已出庫 409 |
@@ -735,6 +758,18 @@ POST 和 PUT 的規則：
 - 通知申請人「↩ 被退回補正…」；同一階段其他還沒處理的人「先不用處理」。事件 `{ type: 'return', recordId, label }`。
 - **重新送出（`/resubmit`）**：同一個單號，用**現在的流程**從第一關重新跑（重新檢查上限、庫存、重新指派）；之前的歷程都保留，加一筆 `action: 'resubmit'`（`note` 列出改了哪些欄位：「數量：5 → 3」）；`rec.returns` 累積每一次的退回；第一關通知加「（補正後重新送出）」。
 
+### 📅 日期與天數、卡片摘要（規則見 `src/domain/workflows.js`）
+
+- 開始／結束日期配對（`pairedEndDate(flow, key)`）：有開 `conflict` 用 `conflict.date`／`conflict.end_date`；否則看名稱「開始→結束」「起→迄」「起→止」（同一個前綴）。
+- `validateFormData` 送單、補正重送時多擋（422，錯誤放在後面那個欄位）：
+  - 結束日期比開始日期早：`{ "<結束日期key>": "「結束日期」不能比「開始日期」早" }`。
+  - 天數比日期多（`daysLink(flow)`：名稱有「天數」的 `stepper`／`number` 欄位，加上一組配對的日期，都不是途中才填）：`{ "<天數key>": "「天數」不能比「開始日期」～「結束日期」的 3 天多" }`。日數用 `spanDays(from, to)`（含頭尾）。天數比較少可以（扣掉假日）。
+- 申請表：天數依日期自動帶（自己改過就不再自動蓋掉）；改開始日期、結束日期比它早時，結束日期跟著改成同一天。
+- 名稱像「職務代理人」「交接」「陪同」「聯絡人」「受訪」「轉給」的人員欄位不預先帶申請人自己（`otherPerson`），可以從同事清單選（同 `GET /delegations/mine` 的 `candidates`：同單位、自己的主管、自己管的單位；不給全部成員名單）。
+- 單據詳情「不會走到」（`knownUnmet(when, rec)`，`src/domain/conditions.js`）：還在跑的單（`PENDING`／`IN_PROGRESS`），還沒走到的階段／步驟，條件裡已經確定不符合的規則：申請內容（途中才填、還沒填的不算）、`_unit`、`@time`、`@quota`；`@task:` 不判斷。有＝畫成略過「這張不會走到這一步（…不符合）」。只是顯示，流程照樣走到時才判斷。
+- `summarize(flow, data)`（卡片、通知的摘要）：照 `summary_fields`；日期寫「12/21（一）」，有配對的結束日期就合成「12/21（一）～12/23（三）」（舊流程沒勾結束日期也會帶上）；名稱是「天數／人數／次數／時數…」寫「3 天」；數量類寫「原子筆 × 2」。精靈建的流程預設勾前 4 個欄位（不含附件、勾選、長文字、人員）。
+- 條件文字的範圍（`scopeText(conflict, fields)`，`src/domain/conflicts.js`）：`same` 只有申請人／登記的人＝「同一個人」，其他＝「同一個「會議室」」；`timeCondText`、`describeWhen`、`flowChecksText` 都帶這個前綴（「⏱️ 同一個人時間重疊」）。
+
 ### 📝 申請單草稿（`drafts`）
 
 填到一半自動存在伺服器，每個人每個業務一份（id `dr_<userId>_<workflowId>`）。只有自己看得到。
@@ -748,6 +783,22 @@ POST 和 PUT 的規則：
 - 不驗證必填（還沒填完）；送出時才驗證。`POST /records` 成功（自己或代別人）會刪掉填的人那個業務的草稿。
 - 前端：開表單自動帶回草稿（退回補正、「再申請一次」不帶），停下來 1 秒存一次、關掉時存；「🗂️ 我的申請」有「📝 草稿」區。
 - 自動存的 `/drafts/…` 成功時**不寫進操作紀錄**（`audit.log`）和主控台，失敗（4xx）照常寫。
+
+### 📌 我的待辦（`todos`，規則見 `src/domain/todos.js`）
+
+每個人自己記的事情，只有自己看得到、改得到（別人的 id → 404）。`Todo = { id, userId, text, due, time, done, doneAt, remindedAt, createdAt, updatedAt }`；`due`＝`YYYY-MM-DD` 或空、`time`＝`HH:MM` 或空（沒有 `due` 就一定是空）。
+
+| 方法 | 路徑 | Body | 回應 | 說明 |
+|---|---|---|---|---|
+| GET | `/todos` | — | `200 Todo[]` | 排序交給畫面（`sortTodos`：過期、今天、明天、之後、沒日期、做完的） |
+| POST | `/todos` | `{ text, due?, time?, done? }` | `200 Todo` | `text` 必填、最多 100 字；日期、時間不對 → 422（`details.list`）；一人最多 300 件（409）。↩ 復原刪除也用這個 |
+| PATCH | `/todos/:id` | `{ text?, due?, time?, done? }` | `200 Todo` | 只改送來的；`done` 改成 true 記 `doneAt`；改了日期或時間＝重新提醒 |
+| DELETE | `/todos/:id` | — | `200 Todo`（刪掉的那件） | 直接刪（不進已刪除）；畫面 ↩ 復原＝再 POST 一次 |
+
+- ⏰ 到期提醒：有 `due`、還沒做、還沒提醒過，到了 `due` + `time`（沒有時間＝那天 08:00，伺服器的時區）→ 通知本人一則 `{ cat: 'todo', link: { view: 'todos' }, text: '📌 待辦（14:00）：…' }`，記 `remindedAt`。新增、改日期時提醒時間已經過了（補記以前的事）就不提醒。每個請求順便檢查（最多一分鐘一次），伺服器另外每小時（`tick`）。
+- 做完超過 30 天的同一個檢查裡自動刪掉。
+- 備份（`⬇ 下載完整備份`、還原）包含 `todos`。
+- 系統的待辦（輪到我處理的單、待補正、財產、補貨）不存資料，畫面從原本的資料算（`App._systemTodos`）。
 
 ### 財產保管（🏷️，規則見 `src/domain/assets.js`、`src/core/assets.js`）
 
@@ -1008,7 +1059,8 @@ POST 和 PUT 的規則：
 
 ### 📒 登記表（規則見 `src/domain/registers.js`）
 
-自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|person|unit|phone|select|check|file|calc, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, edit_by, own_edit, active }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName } }`。
+自己設計欄位的紀錄表。登記表：`{ id, name, icon, desc, fields: [{ key, label, type: text|textarea|number|date|time|person|unit|phone|select|check|file|calc, required, options?, hint?, formula?, decimals?, suffix?, agg? }], add_by, view_by, managers, edit_by, own_edit, active, conflict? }`；一列：`{ id, registerId, data, createdBy, createdByName, createdAt, updatedAt?, source?: { recordId, workflowName }, conflict?: true }`。
+- ⏱️ `conflict`：時間規則・排班表，格式同流程的 `conflict`（含 📏 `rules`；`same` 可以放 `@by`＝登記的人，不放 `@applicant`；`cross` 的 `source` 不能是自己）。登記、整列修改、直接改一格（改到 `conflict` 用到的欄位時）跟其他列照規則比：「擋下來」的不符合 → 422，`details.fields[date欄位]`＝「⏱️ 時間跟已經有的重疊」或「⚠ 不符合時間規則」，`message` 每一條一行、寫跟哪一列撞；「只提醒」的照樣存，回應多 `warnings: string[]`。匯入時不符合「擋下來」規則的列（跟已經有的、同一批前面的）略過，算在 `conflict`。設定之前就有的、流程歸檔帶進來的、別的表後來才撞到的列不擋，`GET /registers/:id` 在那些列給 `issues: [{ key, type, mode, text, from, ids }]`（有時間重疊的另外標 `conflict: true`；表格、排班表標紅黃，「⚠ 不符合規則 N 筆」只看那些）；有「每天至少幾筆」時多一個 `dayCounts: { "YYYY-MM-DD": n }`（用全部的列算，給排班表標缺人）。↩ 復原（10 分鐘內同一個人把剛搬的列搬回去）只擋時間重疊、而且原本就重疊的那幾列不算，其他規則變成 `warnings`。`GET /registers`、`GET /registers/options` 每個登記表也帶 `conflict`。
 - 🧮 `type: "calc"`：`formula`／`decimals`／`suffix` 同流程的計算欄位（只能用排在前面的 `number`、`calc` 欄位；不對 → 422），`required` 一律 false。值由後端算：登記、修改、匯入、流程歸檔時存起來；`GET /registers/:id` 的列一律照現在的公式重算（改公式後舊的列也對）。送來的值忽略。
 - 📊 `agg: "sum"｜"avg"｜"none"`（`number`、`calc` 才有；預設 `sum`，存的時候 `sum` 不寫）：表格最下面那一列的統計（`regTotals`）。匯出（`registerSheet`）多一個 `footer` 列：第一個不是數字的欄寫「合計（共 N 筆）」、數字欄是總和（數字）或「平均 X」；`importPlan` 遇到含「合計（共 N 筆）」的列會略過。
 
@@ -1023,11 +1075,11 @@ POST 和 PUT 的規則：
 | PUT | `/registers/:id` | 登記表 | 管理這個登記表的人；欄位的 `key` 不變，改名不影響舊資料 |
 | DELETE | `/registers/:id` | `{ id, name, usedBy }` | 放到已刪除（保留天數內可以恢復）；流程歸檔時就不再登記 |
 | GET | `/registers/deleted` · POST `/registers/:id/restore` · POST `/registers/:id/purge` | | 需要 `register.manage`；永久刪除連同每一列 |
-| POST | `/registers/:id/import` | `{ added: [id…], dup, bad }` | ⬆ 匯入：`{ rows: [{ 欄位key: 值 }…], fileName }`，一次最多 2000 筆；有問題的、和已經有的一模一樣的略過（畫面上先用 `importPlan` 預覽） |
+| POST | `/registers/:id/import` | `{ added: [id…], dup, bad, conflict }` | ⬆ 匯入：`{ rows: [{ 欄位key: 值 }…], fileName }`，一次最多 2000 筆；有問題的、和已經有的一模一樣的、⏱️ 時間重疊的略過（畫面上先用 `importPlan` 預覽） |
 | POST | `/registers/:id/rows/remove` | `{ removed }` | `{ ids }` 一次刪好幾列（匯入後 ↩ 復原）；自己登記的（`own_edit` 關掉時只有 10 分鐘內的），管理者可以刪任何一列 |
 | POST | `/registers/:id/rows` | 那一列 | `{ 欄位key: 值 }`；必填、數字、日期（YYYY-MM-DD）、時間（HH:MM）、選項不對 → 422，`details.fields` 標出哪一格 |
 | PUT | `/register-rows/:id` | 那一列 | 整列一起改：管理者、`edit_by`、登記的人（`own_edit` 打開時） |
-| PATCH | `/register-rows/:id` | 那一列＋`before`、`key` | ✏️ 直接改一格 `{ key, value, allowEmpty? }`：權限同上；只檢查這一格（其他格照舊，待補的列也能先改一格）；附件、計算欄位 422；`allowEmpty`＝↩ 復原時可以改回空白 |
+| PATCH | `/register-rows/:id` | 那一列＋`before`、`key`（用 `set` 的是 `before: { 欄位: 舊值 }`、`keys`） | ✏️ 直接改一格 `{ key, value, allowEmpty? }`，或一次改好幾格 `{ set: { 欄位: 值… }, allowEmpty? }`（🗓️ 排班表拖到別格：日期＋結束日期＋值班人員一起改、一起檢查重疊）：權限同上；只檢查這幾格（其他格照舊，待補的列也能先改）；附件、計算欄位 422；日期要是真的有的那天（2026-02-30 → 422）；`allowEmpty`＝↩ 復原時可以改回空白。⏱️ 改到時間的欄位、改之前就跟別的列重疊：同一個人 10 分鐘內 `allowEmpty` 改回原本的值時，跟那幾列的重疊不擋（復原回原狀；只記在記憶體） |
 | DELETE | `/register-rows/:id` · POST `/register-rows/:id/restore` | | 刪除（↩ 復原）：管理者、登記的人（`own_edit` 打開時）；過了保留天數自動永久刪除 |
 
 **流程歸檔時同時登記**：流程的 `archive.register_id`、`archive.register_map: { 登記表欄位key: 來源 }`；來源是流程欄位的 key，或 `@id`（單號）`@workflow` `@applicant` `@unit` `@createdAt` `@archivedAt` `@archiveNo` `@status` `@note`（最後的處理備註）`@handler`（最後處理的人）；沒設定的欄位照名稱自動對應。單據歸檔的同一個交易裡寫入一列（`source.recordId`＝單號），必填沒帶到也照樣登記並標「待補」。
@@ -1044,11 +1096,45 @@ POST 和 PUT 的規則：
 ### 🔀 條件分支（寫在箭頭上）、⏰ 逾時、🧮 自動計算
 
 - 箭頭的條件：`stage.when`（進到這個階段的箭頭）、`task.when`（同一階段分岔到這一步的箭頭），格式 `[{ field, op, value }]`，全部符合才走。
-  - `field`＝欄位 key、`_unit`（申請人的單位，`value`＝單位 id）、`@task:<步驟代碼>`（前面階段某一步的結果）。
-  - `op`：數字 `gt gte lt lte eq ne`；下拉／單位 `eq ne`；是／否 `on off`；文字 `has eq filled empty`；附件 `filled empty`；步驟結果：審核 `approved rejected timeout skipped`、確認 `ok problem timeout skipped`、處理 `done timeout skipped`、通知／紀錄歸檔 `done skipped`。
+  - **或**：`when` 裡的一項可以是 `{ any: [規則, 規則…] }`＝其中一個符合就算（只有一層，`any` 裡不能再有 `any`，至少 2 條；存檔時只剩 1 條的攤平），跟其他項「而且」。`leafRules(when)` 攤平成一條一條、`mapRules` 逐條改。
+  - **跟別的東西比**：`{ field, op, ref, add? }`，`ref`＝欄位 key｜`'@today'`（今天；時間欄位＝現在幾點）｜`'@applicant'`（申請人的名字，人員欄位用）；`add`＝日期加幾天（可以負）／數字加多少。比的那一欄沒填＝不符合。例：`{ field: 'end', op: 'before', ref: 'start' }`、`{ field: 'start', op: 'before', ref: '@today', add: 3 }`（要提前 3 天申請）。`ref` 跟 `value` 只能有一個。
+  - `field`＝欄位 key、`_unit`（申請人的單位，`value`＝單位 id）、`@task:<步驟代碼>`（前面階段某一步的結果），或：
+    - `_who`（`op: 'is'|'not'`，`value`＝對象 slot 清單：`user:<id>`、`title:<職稱>`、`unit:<id>`…，同審核人的寫法）＝申請人是誰；建立單據時算好記在 `record.whoHits[whoSig(rule)]`（之後改組織圖不影響這張單）。
+    - `_now`＝走到箭頭時的時間：`op: 'weekday'`（`value: [0..6]`，0＝日）、`'before'|'after'`（`value: 'HH:MM'`）。
+  - 🚦 送出時檢查：
+    - `@time:<type>`（`op: "hit"`，參數寫在條件上）：`overlap`（`n` 同一時間最多幾筆）、`count`（`n`、`per: day|week|month`，預設 month）、`hours`（`n`、`per`，預設 week；要有 `start`、`end`）、`rest`（`n` 小時；要有 `start`）、`streak`（`n` 天）、`cross`（`source: "reg:<id>"｜"wf:<id>"`，不能是自己；存檔時另存 `name`＝那個表的名字，給看不到那個表的人顯示）。要先開 `conflict`（`enabled`＋`date`），否則 422。範圍同登記表的 `rules`。
+    - `@quota`（`op: "over"`）＝超過單位上限；要先開 `quota.enabled`，否則 422。
+    - `@dup`（`op: "hit"`）＝🧾 重複：`{ keys: [欄位 key…], source: ''｜'reg:<id>'｜'wf:<id>' }`。`keys` 全部一樣才算（例如車牌＋日期；文字去空白、不分大小寫），有一欄沒填就不算。`''`＝這個業務自己的單；`reg:`＝登記表的列；`wf:`＝別的流程的單，別的表照**欄位名稱**對欄位（對不到 → 不比）。只算 `PENDING`／`IN_PROGRESS`／`COMPLETED`／`RETURNED`（駁回、撤回、作廢的不算），補正重送不跟自己比。`keys` 最多 4 個，只能是文字、下拉、日期、時間、人員、單位、電話、數字欄位（`DUP_TYPES`），不能是途中才填的（422）；`source` 寫自己＝`''`，存檔時另存 `name`（那個表的名字）；送出時那個表不見了＝不比。
+    - `@sum`（`op: "hit"`）＝➕ 累計超過：`{ key: 數字欄位（申請時填的，不能是品項清單）, n: 上限（≥ 0）, per: 'day'|'week'|'month'|'year'（預設 month）, same: '@applicant'|'@unit'|''（預設 @applicant） }`；這一期（今天／這週一起（週一開始）／這個月／今年）同一個人（單位、全部）還有效的單加上這一張，`> n` 才算。
+    - 送出時算一次：`record.timeHits = { [checkSig(rule)]: "說明" }`（時間規則＝`"<type>:<n>:<per>:<source>"`（`timeSig`）、重複＝`"dup:<keys+>:<source>"`、累計＝`"sum:<key>:<n>:<per>:<same>"`），`record.quota.over`；條件照這兩個判斷。`record.ruleWarnings`＝`timeHits` 的說明（沒有駁回、照樣送出的，給審核的人看）。
+  - 🚫 `REJECT` 步驟 `{ id, type: "REJECT", label, reject_notify? }`：沒有負責的人；一定要有條件（`stage.when` 或 `task.when`），不然 422「駁回前面要有條件…」。只有 `REJECT` 的階段、或分岔都是 `REJECT` 的，不符合就直接往下走（不用 `else`）。
+    - 走到時：`tasks[id].status = 'rejected'`、`record.status = 'REJECTED'`、`record.autoRejected = { taskId, label, reason }`（`reason`＝`reject_notify`＋符合的條件；數字欄位寫成限制的說法 `limitReason`：「「天數」最多 14 天（這次 15 天）」；同一階段其他的駁回分岔也符合 → 原因接在後面，一次講完），歷程 `action: 'reject', auto: true`，通知申請人；`include_rejected` 時歸檔。
+    - 在 `POST /records`（或補正重送）時就走到（前面只有通知、紀錄歸檔、駁回）＝**不建單**：422 `message: "🚫 不能送出：<原因>"`，`details: { autoReject: true, time?: true, [日期欄位]: 說明 }`（同一階段好幾條都符合時，每一條用到的欄位都標）。
+    - 填單畫面先講（`sendLimits(stages, fields)`，`src/domain/conditions.js`）：送出時就會擋的、只看申請內容的數字條件 → `[{ key, text: '最多 14 天', when, cond }]`，欄位下面寫「📏 最多 14 天（不然送不出去）」，填超過當場用 `whenMet(when, { data })` 判斷、紅字提醒。時間規則、單位上限、步驟結果送出時才算，不列。
+    - 時間重疊的開頭（`overlapHead(conflict)`，`src/domain/conflicts.js`）：`same` 只有 `@applicant`＝「⏱️ 跟自己已經申請的時間重疊」、只有 `@by`＝「⏱️ 跟自己已經登記的時間重疊」，其他「⏱️ 時間跟已經有的重疊」。
+    - 💬 流程精靈選了好幾條「什麼情況不能送出」：放在同一個階段，一條一個 `REJECT` 分岔（`task.when`）；只有一條時照舊寫在箭頭上（`stage.when`）。
+    - 駁回往哪裡走（`rejectExit(stages, si, taskId)`，`src/domain/conditions.js`）：後面有階段／步驟寫 `@task:<taskId> rejected`（或同一組的「否則」接得到駁回，`elseRoutesReject`）→ `{ si, task? }`；沒有 → `null`＝駁回就結束（`REJECTED`）。引擎的「駁回後還要不要繼續」（`laterRoutesReject`）和畫面上的「↳ 駁回 → ⛔ 流程結束／往第 N 階段」都用它。`endsOnReject(stages, si, task)`：`REJECT` 一定結束；`APPROVE` 沒人接駁回才結束。`groupOnlyReject(stages, group)`：這一組（`stageGroups`）都只有駁回 → 後面的箭頭標「↪ 沒被駁回」。
+    - 畫面一律畫成「… → ⛔ 流程結束」（`UI.flowEnd(text)`），只有不符合／沒被駁回才接下一步；🌳 樹狀圖裡只有駁回的分岔不接回主線。
+  - `op`：數字 `gt gte lt lte eq ne`；下拉／單位 `eq ne`；是／否 `on off`；文字 `has starts eq ne filled empty fmtbad`（`fmtbad`＝格式不對，`value`＝`digits`｜`mobile`｜`phone`｜`email`｜`twid`（身分證，驗檢查碼）｜`ban`（統編，驗檢查碼），`TEXT_FORMATS`；沒填不算）；人員 `self notself`＋文字的；日期 `before after same`（`value`＝日期或 `ref`）`weekday filled empty`；時間 `before after filled empty`；附件 `filled empty`；步驟結果：審核 `approved rejected timeout skipped`、確認 `ok problem timeout skipped`、處理 `done failed timeout skipped`（`failed`＝🚧 無法處理）、🧩 開另一張單 `done rejected skipped`、通知／紀錄歸檔 `done skipped`。
   - 不符合 → `tasks[id] = { status: 'done', skipped: true }`，歷程 `action: 'skip'`。
   - 有箭頭寫 `@task:X rejected`：X 駁回時 `tasks[X].result = 'rejected'`、`record.rejected = { taskId, label }`，流程繼續；沒寫 X 駁回的步驟都略過，走完 `status = 'REJECTED'`（`include_rejected` 時歸檔）。
   - 存檔時擋：只能用前面階段的結果、值不對、單位不在、條件欄位要到同一或之後的階段才填、扣庫存那一步前面的箭頭有條件。
+- 💬 流程精靈每一步的「需要額外填寫資料？／只在某些情況才需要？／需要期限？」（`ans.extras`，規則見 `src/domain/workflow-wizard.js`；只在最後整個流程點進那一格時出現）：`{ appr|condWho|exec|confirm: { fill?: [{ label, type, required }], when?: { label, op, value? }, deadline?: { days, act } } }`（`appr`＝第一位審核、`condWho`＝多一關、`exec`＝處理、`confirm`＝確認；`EXTRA_KINDS`（`ask`＝白話問句）、`extraKinds(key, ans)`：多一關、沒有能當條件的欄位時沒有 `when`；確認的 `act` 只有 `remind`／`pass`，`extraDeadlineActs`）。
+  - `buildWizardDraft` 套上去：`fill` → 新增欄位（`fill_at`＝那一步的 id；名字跟別的欄位一樣時接數字，`天數2`），申請人的表單不顯示；`when` → 那一步的階段 `when: [rule]`＋`else: 'skip'`；`deadline` → 那一步自己的 `timeout`（`days: 0`＝不設期限，蓋掉最後一題的處理期限）。步驟帶不列舉的 `wizKey`，點進那一格時用它找到是哪一步。
+  - `pruneAnswers` 會拿掉欄位不見了的 `when`；書籤名字不能空、不能跟 `usedLabels(ans)` 重複。
+- 💬 流程精靈最後的整個流程：🎯 點一格改那一格（`src/domain/workflow-wizard.js`）
+  - `blockTarget(draft, si, ti, ans)`：那一步是哪一格（`wizKey`＝`appr`／`condWho`／`exec`／`confirm`／`rejects`／`quota`（超量審核）／`notify`（通知申請人結果）；模板的、在流程上加的＝`task:<id>`）；另外 `form`、`archive`。`blockAt`、`blockName` 找位置、名字。
+  - 點了＝放大那一格：上面「從哪來」（前一格走完怎麼說；前一格是 🚫 不能送出／會被駁回的，用 `describeWhenNot`（`src/domain/conditions.js`：「「天數」沒有超過 14 天」「沒有 ⏱️ 同一個人時間重疊」「「假別」不是「病假」」）講哪些情況沒發生、所以沒擋下來；前一格有條件會跳過時多一條「或是」）、下面「下一步」是誰、駁回／跳過往哪裡；旁邊是那一步的「需要…？」。改完回到這一格（`focus` 留著），「↩ 回到整個流程」才回去、標「✓ 剛改好」；那一格不見了（改成不用）自動回整個流程。
+  - `blockMenu(target, ans, draft, { warehouses, templates })` → `{ name, groups: [{ title, items: [{ label, act }] }] }`（不含「需要…？」：在那一格旁邊）；`act`：`{ edit: 題目 }`（回到那一題，改完回到這一格）、`{ rejects: true }`、`{ drop: target }`、`{ quotaReject: true }`、`{ open: 方塊種類, at? }`（`wizFinish('open', { kind, at })` 打開方塊後接著打開那一個），`mark`＝改完標哪一格。
+  - `dropBlock(ans, target)`：把那一格的回答改成「不用」（審核、多一關、處理、確認、通知、不能送出），回傳說明；畫面上可以 ↩ 復原（還原整份回答）。
+- 💬 聊天在流程上直接改（`src/domain/wizard-ops.js`）：方塊能做的，聊天都能做
+  - 回答組出草稿（`buildWizardDraft`）後，依序套用 `ans.ops`（`applyOps(draft, ops, env)` → `{ ok: boolean[] }`，最後 `tidyDraft`：不符合時怎麼走沒決定的設成跳過、用了 ⏱️ 時間條件但沒設時間的猜一下、扣庫存的那一步不見了改掛最後一個沒條件的步驟、摘要欄位對不上的拿掉）。改前面的回答會重組再套；套不上的（那一步不見了）`ok[i] = false`，畫面提醒、可以拿掉。
+  - 代碼固定：精靈組草稿時步驟代碼＝`w<salt><appr|condWho|exec|confirm|notify|rj0…>`、模板的步驟＝`w<salt>t<n>`、欄位 key＝`f<salt><名稱的雜湊>`（`ans.salt`），新加的步驟、欄位的代碼在開始問時就決定（`op.id`、`op.fk`），所以重組後 op 還找得到。`blockTarget` 沒有 `wizKey` 的步驟＝`task:<id>`。
+  - op：`{ k, t: 步驟 id｜'form'｜'archive', id, fk, ...回答 }`。`OPS[k]` 有 `title`（選單上的字）、`next(d, x, env, at)`（還要問什麼：`{ key, type: 'choice'|'multi'|'people'|'text'|'number', ask, hint?, options?|groups?, special?, units?, min?, max?, unit?, suggest?, value?, none? }`，問完 `null`）、`apply`、`done`（改好怎麼說）。`opNext(draft, op, env)`、`opDone`、`opMenu(draft, t, env)`（那一格可以用聊天改的，依分類）。
+  - 步驟：`who`、`mode`、`label`、`text`（各種按鈕和通知文字）、`note`（辦好一定要寫說明）、`fill`（加／拿掉這一步要填的）、`when`（好幾個「而且」；不符合 `skip`／改做別的＝「否則」／`reject`）、`branch`（同一階段加一條有條件的路；原本的變成「否則」或照常）、`add`（`where: after|before|parallel`，種類：審核、處理、確認、通知、登記、駁回）、`onReject`（後面加一個 `@task:<id> rejected` 的階段）、`rejectAfter`、`timeout`（好幾段、天／小時、`set_by`）、`move`、`drop`（連同這一步要填的欄位、用到它結果的條件）、`deduct`、`wait`、`problem`、`reply`（通知改成要回覆；「通知倉庫」→「倉庫回覆」）、`register`、`regMap`（登記表的欄 → 來源：`register_map[欄] = 欄位 key｜@申請人等｜'-' 不帶入`，`auto` 拿掉＝自動對應）、`ping`（`notify_assignee`）、`need`（同一階段 N 個完成就往下：`n`＝0 都完成／1 其中一個／2…）、`canFail`（🚧 無法處理：`how: 'end'|'task'|'off'`、`text`；`task`＝後面加一個 `when: [{ field: '@task:<id>', op: 'failed' }]`、`else: 'skip'` 的階段，接著問那一步）、`sub`（🧩：`wf`、`wait`、`m_<那邊的 key>`＝對應）、`insert`（📐 插入一整段：`src: 'tpl:<id>'|'wf:<id>'`，`where: after|before`；用 `insertTemplate`，新步驟代碼＝`<op.id>i<n>`、新欄位＝`<op.fk>i<n>`，原本的步驟物件留著；名稱一樣種類不同的欄位自動加 2、3…）。精靈開頭答了「處理期限」時草稿帶 `wizDeadline`（不會存），`add`／`branch`／`onReject` 新加的審核、處理一起套用。
+  - 申請表：`fieldAdd`（任何種類；🧮 `askFormula` 照講的順序算，前面有加減、接著乘除時自動加括號）、`fieldEdit`、`fieldDrop`、`fieldMove`、`startBy`、`viewers`、`summary`、`meta`、`reject`（送出時就擋：好幾個條件同時符合）、`time`（`conflict`：日期、結束日期、幾點、跟誰比、👥 每天至少幾筆）、`stock`（領用／補貨、好幾個倉庫，沒有品項欄位幫你加）、`quota`。結案：`archive`（歸檔到哪裡、駁回的也歸檔、通知誰、同時登記到登記表）、`regMap`、`insert`（插在歸檔前面）。`env`：`units`、`warehouses`、`registers`（含 `fields`）、`archives`、`sources`、`templates`／`flows`（`{ v, name, label, sub, flow }`）、`unitName`、`who`。
+  - 條件一題一題問：`askRules(d, x, ruleSources(d, si), env)`（`r0f` 看什麼 → `r0o` 怎樣 → `r0v` 值（`'='`＝跟別的比，再問 `r0ref`、`r0add`）；時間條件問 `r0n`、`r0per`、`r0src`；🧾 重複問 `r0keys`、`r0src`；➕ 累計問 `r0key`、`r0n`、`r0per`、`r0same`；🙋 申請人是誰問 `r0w`；`r0more: 'and'|'or'|'done'`，連續的 `or` 合成一組 `{ any }`）。題目 `input: 'date'|'time'` 時輸入框換成日期、時間。新加的步驟種類有 `SUBFLOW`（問開哪個流程、等不等、那邊必填的從哪裡帶）。重放舊的回答時新加的題目略過（`_done`）。`ruleSources(d, si)`＝第 si 個階段之前就有的：前面階段步驟的結果、申請時（或前面階段）填的欄位、申請人的單位、⏱️ 時間、📊 上限。
+  - 畫面：「要改哪裡？」的選單常用的直接列，其他收在「⚙️ 進階選項」；同一階段好幾步畫成一個框（🤝 同時進行／🔀 依情況走）；點進那一格旁邊的「需要…？」：精靈問過的審核、多一關、處理、確認用簡單的設定（`ans.extras`，有「⚙️ 更多」接到 op），其他步驟直接用 op。
 - ↪ 否則（排外）：有條件的地方都要決定不符合時怎麼走，否則存檔（上線）422「…請設定不符合時怎麼走」；草稿可以存。
   - 階段：`stage.otherwise: true`＝接在有條件（或也是 otherwise）的階段後面，同一組（`branchStart` 往前找到第一個不是 otherwise 的階段）前面都沒走才走；自己也可以有 `when`（否則如果）。`stage.else: 'skip'`＝不符合就直接往下走（只在有 `when` 時保留）。
   - 同一階段的分岔：`task.otherwise: true`＝同一階段有條件（`task.when`）的步驟都沒走才做（不能自己再有 `when`）；`stage.branch_else: 'skip'`＝都不符合就都不做。
@@ -1063,6 +1149,19 @@ POST 和 PUT 的規則：
     - `set_by` 定的是第 1 段；後面幾段挪一樣多（3／7／14 天，定 5 天 → 5／9／16 天；`off`＝都沒有）。規則見 `src/domain/conditions.js`（`timeoutPlan`、`timeoutDone`）。
   - `targets` 可以用 `assignee_supervisor`（只用在逾時）＝**負責這一步的人的主管**：依當時負責的人（含逾時轉過去的人）各自的單位找主管，他自己是主管就往上一個單位；不含負責的人自己。`notify` 一個人都找不到時，改成再提醒負責的人。
   - `timeout.set_by: <步驟代碼>`＝期限由前面階段那一步（審核／處理／確認）的人定，`after`／`unit` 是預設值；不是前面階段的這種步驟 → 存流程 422。那個人 `POST /records/:id/actions` 時可以帶 `deadlines: { <這一步代碼>: { after, unit } | { off: true } }`（範圍：小時 1–720、天 1–90，超過 422 `details: 'deadline:<代碼>'`）。記在 `record.deadlines[代碼] = { after, unit, byId, byName, time }`（或 `{ off: true, … }`＝不設期限），歷程那一筆有 `deadlines: [{ taskId, label, text }]`。沒帶就用預設值。
+  - 每一段可以有 `text`（`remind`／`notify`／`reassign`，≤ 100 字 `TIMEOUT_TEXT_MAX`）＝自己寫的通知內容，可以放變數（同 `notify_text`，用錯的變數 422）；沒有就用預設的「…已經 N 天沒有處理」。
+- **其中一個（N 個）完成就往下**：`stage.need: N`（1 ≤ N < 這一階段審核／處理／確認／🧩 的數目，`NEED_TYPES`；其他值存檔時拿掉＝都完成才往下，`needOf(stage)`）。完成（核准、辦好、確認、那張辦完；被條件略過的不算）的數到 N → 其他還在 `active` 的改成 `{ status: 'done', skipped: true, enough: true }`、歷程 `action: 'skip'`（note「「X」已經完成（這一關其中一個完成就好），不用做了」），事件 `skip`。駁回照駁回（`@task:X rejected` 有路就走，沒有就結束）。
+- **👤 交給表單裡填的人**：對象 slot `field:<欄位 key>`（人員欄位），審核人、處理人、通知對象、`problem_notify`、逾時 `targets`、歸檔 `notify` 都可以用（`fieldSlotKeys(flow)`）。建立單據時（途中才填的：填好那一刻）照名字找系統裡的人記在 `record.fieldPeople[key] = userId`：找不到 422「要填系統裡的人」、同名好幾位 422「有好幾位叫…」（只在那個欄位被當成對象時才檢查）。途中才填的欄位只能給那一步之後的步驟用（422）。畫面上寫「👤「職務代理人」填的人」（`fieldNames(fields)`）。
+- **🚧 無法處理**：處理（`EXECUTE`）步驟 `can_fail: true`、`fail_text?`（按鈕的字，≤ 10 字，預設「無法處理」）。`POST /records/:id/actions` 的 `decision: 'fail'`（`note` 必填，沒開 `can_fail` 422）：`tasks[id].result = 'failed'`、歷程 `action: 'fail'`（`failText`），通知申請人「「X」無法處理：原因」，事件 `fail`。
+  - 後面有 `@task:<id> failed` 的路（或 `@task:<id> done` 的「否則」，`rejectExit(stages, si, id, 'failed')`）：這一步 `status: 'done'`、`result: 'failed'`，照條件往下走（`failed` 符合、`done` 不符合；沒條件的步驟照常），不設 `record.rejected`。
+  - 沒有：`status = 'REJECTED'`、`record.failed = { taskId, label, text, note }`；`include_rejected` 時歸檔。
+- **🧩 開另一張單**（`SUBFLOW`，規則見 `src/domain/subflow.js`）：`{ id, type: 'SUBFLOW', label, workflow_id, field_map: { 那邊的欄位 key: 這邊的欄位 key｜'@id'（單號）｜'@applicant'（申請人名字） }, wait: true|false }`。沒有負責的人。
+  - 存檔時 422：沒選流程、選自己、流程不在；`field_map` 只留那邊能帶的欄位（不是計算、不是途中才填，`subflowTargets`）和這邊申請時填的欄位；那邊必填的欄位沒對到（`subflowMissing`）。
+  - 走到時引擎發事件 `{ type: 'spawn', recordId, taskId, workflowId, data, label }`，`tasks[id].spawning = true`；資料層用申請人的名義 `submitRecord(…, { parent: { id, taskId, name } })` 開單（照那個流程的規則：必填、上限、🚦 送出時檢查都算；不檢查「誰可以申請」），再 `engine.childSpawned(rec, taskId, child, error)`：
+    - 開好：`tasks[id].child = { id, workflowId, name }`、歷程 `action: 'spawn'`（note「開了一張「X」ID，等它辦完」、`child`）；`wait: false` 直接完成往下。
+    - 開不成（必填沒帶、被 🚫 擋下來…）：歷程 `spawn`（note「沒辦法開單：原因」），這一步算被駁回（`result: 'rejected'`）。
+  - 開出來的單 `record.parent = { id, taskId, name }`（補正重送照留）；那張結束（`COMPLETED`／`REJECTED`／`WITHDRAWN`／`VOIDED`，`SUBFLOW_ENDED`）時資料層呼叫 `engine.childDone(parentRec, child)`：完成 → 這一步完成往下（歷程 `subdone`）；其他 → 歷程 `subfail`，這一步 `result: 'rejected'`（有 `@task:<id> rejected` 的路就走，沒有就整張 `REJECTED`）。
+  - 防止繞圈：往上的 `parent` 超過 5 層、或同一個流程已經在上面 → 開不成。條件 op：`done`（開好了／辦完了）`rejected` `skipped`。
 - 🧮 自動計算欄位：`{ key, label, type: 'calc', formula: string[], decimals: 0–4, suffix? }`，`formula` 是一串 token：`'{欄位key}'`、`+ - * / ( )`、數字。只能用排在前面的 `stepper`、`itemlist`（總數量）、`calc` 欄位；公式不完整、用到不存在或後面的欄位 → 存流程 422。沒有 `required`、`fill_at`。
   - 值由後端算（`applyCalcs`，送單、補正重送、途中填寫之後都重算），送來的值一律忽略；缺值或除以 0＝不存（空白）。四捨五入到 `decimals` 位。
   - 條件裡當數字用（`gt gte lt lte eq ne`）。條件欄位是計算欄位時，以它用到的欄位裡最晚填的那個判斷「要到同一或之後的階段才填」。

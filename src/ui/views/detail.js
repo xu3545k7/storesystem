@@ -1,14 +1,17 @@
 /** 畫面 4：單據詳情與進度時間軸（階段 → 同時進行的步驟 → 多位審核人） */
-import { describeWhen, allStageTasks, describeTimeout, timeoutPlan, timeoutDone } from '../../domain/conditions.js';
+import { describeWhen, allStageTasks, describeTimeout, timeoutPlan, timeoutDone, isQuotaGate, onlyReject, knownUnmet, needText } from '../../domain/conditions.js';
+import { scopeText } from '../../domain/conflicts.js';
+/** ⏱️ 時間規則跟誰比（舊單據沒記時間設定＝只寫「時間重疊」） */
+const scopeOfRec = (rec) => scopeText(rec.snapshot?.conflict, rec.snapshot?.fields || []);
 import { filesView } from './attachments-ui.js';
 import { esc } from '../../shared/html.js';
 import { deductTaskOf, stockOutText } from '../../domain/workflows.js';
 import { fmtTime, fmtDate } from '../../shared/time.js';
 import { isExpired, ARCHIVE_KINDS, kindOf } from '../../domain/archives.js';
 import { limitText, QUOTA_DECISIONS } from '../../domain/units.js';
-import { STEP_TYPES, modesOf, isActive } from '../../domain/constants.js';
+import { STEP_TYPES, modesOf, isActive, actText } from '../../domain/constants.js';
 import { slotLabel } from '../../domain/assignees.js';
-import { flowOf, namesOnRecord, activeTasks } from '../../domain/workflows.js';
+import { flowOf, namesOnRecord, activeTasks, heldText, heldUntil } from '../../domain/workflows.js';
 import { UI } from '../components.js';
 import { isItemList, normalizeLines } from '../../domain/item-lines.js';
 import { actionButtons, activeTasksHtml, waitingFor } from './records.js';
@@ -34,8 +37,8 @@ export function historyRounds(rec) {
 }
 const VERB = {
   submit: '送出申請', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報有問題', remind: '提醒確認',
-  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回', void: '作廢', undo: '收回核准', skip: '條件不符略過', timeout: '逾時',
-  addsign: '臨時加人', unsign: '取消加簽／會簽',
+  notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回', void: '作廢', undo: '收回核准', skip: '條件不符略過', timeout: '逾時', wait: '等日期',
+  addsign: '臨時加人', unsign: '取消加簽／會簽', fail: '無法處理', spawn: '開另一張單', subdone: '那張辦完了', subfail: '那張沒辦成',
 };
 
 const metaLine = (h) => `${esc(fmtTime(h.time))}・${esc(h.actorName)}`;
@@ -52,6 +55,9 @@ const filledBox = (h) => `${h?.filled?.length
   ? `<dl class="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-sm grid grid-cols-[auto_1fr] gap-x-2">${h.filled.map((x) => `<dt class="text-slate-600">${esc(x.label)}</dt><dd class="font-semibold break-words">${esc(x.text)}</dd>`).join('')}</dl>` : ''}${
   h?.deadlines?.length ? `<p class="mt-1 text-sm font-semibold text-orange-900">⏰ 定了期限：${h.deadlines.map((x) => `「${esc(x.label)}」${esc(x.text)}`).join('、')}</p>` : ''}`;
 
+/** 還在跑的單：照現在的內容判斷「不會走到」 */
+const OPEN = ['PENDING', 'IN_PROGRESS'];
+
 function taskHtml(rec, def, ctx = null) {
   const st = rec.tasks?.[def.id];
   const status = st?.status || 'waiting';
@@ -65,11 +71,33 @@ function taskHtml(rec, def, ctx = null) {
   const t = STEP_TYPES[def.type];
   const modeLabel = modesOf(def.type)[def.mode]?.label || '';
   let body = '';
-  const skip = st?.skipped ? entries.find((h) => h.action === 'skip') || { note: '條件不符合，略過這一步' } : null;
   const unitName = (id) => rec.unitId === id ? rec.unitName || id : id;
+  // ➖ 還沒走到，但照現在填的內容已經確定不符合條件（例如請 3 天，「天數 > 3」才加的那一關）：不會走到，不要看起來像待處理
+  const unmet = !st && OPEN.includes(rec.status) ? knownUnmet([...(def.stageWhen || []), ...(def.when || [])], rec) : [];
+  const skip = st?.skipped ? entries.find((h) => h.action === 'skip') || { note: '條件不符合，略過這一步' }
+    : unmet.length ? { note: (() => {
+      const c = describeWhen(unmet, rec.snapshot?.fields || [], unitName, allStageTasks(rec.snapshot?.stages), scopeOfRec(rec));
+      return def.type === 'REJECT' ? `${c} 不符合，不會駁回` : `這張不會走到這一步（${c} 不符合）`;
+    })() } : null;
 
-  if (skip) {
+  if (skip && def.type === 'REJECT') {
+    body = `<p class="font-semibold text-green-800">✓ 通過，不駁回</p><p class="text-sm text-slate-600">${esc(skip.note)}</p>`; // 🚫 駁回的條件沒有符合
+  } else if (skip) {
     body = `<p class="text-slate-600">${esc(skip.note)}</p>`; // 🔀 條件不符合：自動略過
+  } else if (def.type === 'SUBFLOW') {
+    // 🧩 開另一張單：開了哪一張（點了去看）、等它辦完
+    const sp = entries.find((h) => h.action === 'spawn');
+    const end = entries.find((h) => h.action === 'subdone' || h.action === 'subfail');
+    const child = st?.child;
+    body = child
+      ? `<p class="text-slate-700">🧩 開了一張「${esc(child.name)}」<button type="button" onclick="App.openDetail('${esc(child.id)}')" class="min-h-[40px] px-2 font-mono font-semibold text-blue-800 underline">${esc(child.id)} ↗</button></p>
+        ${end ? `<p class="${end.action === 'subdone' ? 'text-green-800' : 'text-red-800'} font-semibold">${end.action === 'subdone' ? '✓' : '✕'} ${esc(end.note)}</p>`
+    : status === 'active' ? '<p class="font-semibold text-amber-800 animate-pulse">⏳ 等那張辦完</p>' : ''}`
+      : sp ? `<p class="font-semibold text-red-800">✕ ${esc(sp.note)}</p>` : status === 'active' ? '<p class="text-amber-800">⏳ 開單中…</p>' : `<p class="text-slate-500">${esc(def.wait === false ? '走到這裡會開一張單' : '走到這裡會開一張單，等它辦完')}</p>`;
+  } else if (def.type === 'REJECT') {
+    // 🚫 駁回：條件符合時系統駁回，寫出原因
+    const rj = entries.find((h) => h.action === 'reject');
+    body = rj ? `<p class="font-semibold text-red-800 whitespace-pre-line">🚫 ${esc(fmtTime(rj.time))}・系統駁回：${esc(rj.note)}</p>` : '<p class="text-slate-500">符合條件時自動駁回</p>';
   } else if (def.type === 'REGISTER') {
     const reg = entries.find((h) => h.action === 'register');
     body = reg ? `<p class="text-slate-700">${esc(fmtTime(reg.time))}・${esc(reg.note)}</p>` : '<p class="text-slate-500">走到這一步時自動登記到登記表</p>';
@@ -86,7 +114,8 @@ function taskHtml(rec, def, ctx = null) {
       const a = baseApprovals[i];
       const rej = (status === 'rejected' || st?.result === 'rejected') && i === st.pointer ? entries.find((h) => h.action === 'reject') : null;
       let line;
-      if (a) line = `<span class="text-green-800 font-semibold">✓ ${esc(a.name)}</span><span class="text-slate-600">・${esc(fmtTime(a.time))}</span>${noteBox(a.note)}`;
+      if (a?.skipped) line = `<span class="text-slate-600">⏭ ${esc(slotLabel(slot, names, rec))}：跳過</span>${noteBox(a.note)}`; // 申請人沒有這一層主管
+      else if (a) line = `<span class="text-green-800 font-semibold">✓ ${esc(a.name)}</span><span class="text-slate-600">・${esc(fmtTime(a.time))}</span>${noteBox(a.note)}`;
       else if (rej) line = `<span class="text-red-800 font-semibold">✕ ${esc(rej.actorName)} ${esc(def.reject_text || '駁回')}</span><span class="text-slate-600">・${esc(fmtTime(rej.time))}</span>${noteBox(rej.note, 'red')}`;
       else if (status === 'active' && i === st.pointer && !st.baseDone) line = `<span class="font-semibold text-amber-800 animate-pulse">⏳ ${esc(st.override?.length ? `${st.override.map((id) => names[id] || id).join('、')}（⏰ 逾時轉給）` : slotLabel(slot, names, rec))} 審核中…</span>`;
       else line = `<span class="text-slate-500">${esc(slotLabel(slot, names, rec))}</span>`;
@@ -97,10 +126,16 @@ function taskHtml(rec, def, ctx = null) {
     const assign = entries.find((h) => h.action === 'assign');
     const doneEntry = entries.find((h) => ['approve', 'execute', 'confirm'].includes(h.action) && !h.sign); // 臨時加簽／會簽的另外列
     const rej = entries.find((h) => h.action === 'reject');
-    if (doneEntry) {
+    const failed = entries.find((h) => h.action === 'fail');
+    if (failed) {
+      body = `<p class="text-red-800 font-semibold">🚧 ${metaLine(failed)} ${esc(failed.failText || def.fail_text || '無法處理')}</p>${noteBox(failed.note, 'red')}${st?.status === 'done' && st.result === 'failed' ? '<p class="mt-1 text-sm font-semibold text-red-800">↪ 依流程走「無法處理」的路</p>' : ''}`;
+    } else if (doneEntry && st?.noSupervisor && doneEntry.actorId === 'system') {
+      body = `<p class="text-slate-700">⏭ 跳過・${esc(fmtTime(doneEntry.time))}</p>${noteBox(doneEntry.note)}${stockBox(doneEntry)}`; // 申請人沒有單位主管
+    } else if (doneEntry) {
       const verb = doneEntry.action === 'confirm' ? `確認${doneEntry.resolved ? '沒問題了' : ''}` : '';
       body = `<p class="text-slate-700">✓ ${metaLine(doneEntry)}${verb ? ` ${esc(verb)}` : ''}</p>${filledBox(doneEntry)}${noteBox(doneEntry.note)}${stockBox(doneEntry)}`;
     } else if (rej) body = `<p class="text-red-800 font-semibold">✕ ${metaLine(rej)} ${esc(def.reject_text || '駁回')}</p>${noteBox(rej.note, 'red')}`;
+    else if (status === 'active' && !st.baseDone && heldUntil(st)) body = `<p class="font-semibold text-slate-700">⏳ ${esc(heldText(st.waitUntil))}再請 ${esc(waitingFor(rec, def, st))} 確認</p>`;
     else if (status === 'active' && !st.baseDone) body = `<p class="font-semibold text-amber-800 animate-pulse">⏳ 等待 ${esc(waitingFor(rec, def, st))}${def.type === 'CONFIRM' ? ' 確認' : ''}</p>`;
     else if (status === 'cancelled') body = `<p class="text-slate-500">已取消（${rec.status === 'WITHDRAWN' ? '申請人撤回' : rec.status === 'VOIDED' ? '單據已作廢' : rec.status === 'RETURNED' ? '退回申請人補正' : '流程被駁回'}）</p>`;
     else body = `<p class="text-slate-500">負責：${esc(def.assignees.map((s) => slotLabel(s, names, rec)).join('、'))}</p>`;
@@ -141,7 +176,7 @@ function taskHtml(rec, def, ctx = null) {
     }).join('')}</ul>`;
   }
   // 🔀 有條件的步驟：還沒走到時先說「只在…時」
-  if (def.when?.length && !skip && status === 'waiting') body += `<p class="mt-1 text-sm font-semibold text-fuchsia-800">🔀 只在 ${esc(describeWhen(def.when, rec.snapshot?.fields || [], unitName, allStageTasks(rec.snapshot?.stages)))} 時才做</p>`;
+  if (def.when?.length && !skip && status === 'waiting') body += `<p class="mt-1 text-sm font-semibold text-fuchsia-800">🔀 只在 ${esc(describeWhen(def.when, rec.snapshot?.fields || [], unitName, allStageTasks(rec.snapshot?.stages), scopeOfRec(rec)))} 時才做</p>`;
   // ⏰ 逾時：發生過的、還在等的提醒
   entries.filter((h) => h.action === 'timeout').forEach((h) => { body += `<p class="mt-1 text-sm font-semibold text-orange-800">${esc(h.note)}・${esc(fmtTime(h.time))}</p>`; });
   // 還沒到的段（好幾段就每一段都寫；進行中的寫到期時間）
@@ -248,14 +283,29 @@ export function timelineHtml(rec, ctx = null) {
       </details>` : ''}`;
     items.push(row('done', '', `🔁 退回重新處理 ${redos.length} 次`, content));
   }
+  // 🚦 只有 🚫 駁回、而且都沒有駁回（通過）的階段：連在一起的收成一列「檢查都通過」，不要一關一關佔版面
+  const passed = (stage) => onlyReject(stage) && stage.tasks.every((t) => rec.tasks?.[t.id]?.skipped);
+  const fieldsOf = rec.snapshot?.fields || [];
+  const unitOf = (id) => (rec.unitId === id ? rec.unitName || id : id);
   flow.stages.forEach((stage, i) => {
-    const state = stageState(stage);
+    if (passed(stage)) {
+      if (i > 0 && passed(flow.stages[i - 1])) return; // 已經收在前面那一列
+      let j = i;
+      while (j + 1 < flow.stages.length && passed(flow.stages[j + 1])) j++;
+      const run = flow.stages.slice(i, j + 1);
+      const list = run.map((st) => `<li class="text-green-800">✓ 沒有 ${esc(describeWhen(st.when || [], fieldsOf, unitOf, allStageTasks(rec.snapshot?.stages), scopeOfRec(rec)) || '駁回的條件')}</li>`).join('');
+      items.push(row('done', '', `${i === j ? `第 ${i + 1} 階段` : `第 ${i + 1}～${j + 1} 階段`}・🚦 檢查都通過`, `<ul class="mt-1 space-y-0.5">${list}</ul>`));
+      return;
+    }
+    const unmetStage = OPEN.includes(rec.status) && stage.tasks.every((t) => !rec.tasks?.[t.id]) ? knownUnmet(stage.when, rec) : [];
+    const state = unmetStage.length ? 'skipped' : stageState(stage);
     const parallel = stage.tasks.length > 1;
-    const gate = stage.tasks[0]?.gate === 'quota' ? ' <span class="text-base font-semibold text-amber-800">⚠ 超量審核（單位主管）</span>' : '';
-    const arrow = stage.when?.length ? `<span class="block text-sm font-semibold text-fuchsia-800">🔀 只在 ${esc(describeWhen(stage.when, rec.snapshot?.fields || [], (id) => (rec.unitId === id ? rec.unitName || id : id), allStageTasks(rec.snapshot?.stages)))} 時走這裡</span>` : '';
-    const title = (parallel ? `第 ${i + 1} 階段 <span class="text-base font-semibold text-blue-800">⇉ ${stage.tasks.length} 個步驟同時進行</span>` : `第 ${i + 1} 階段${gate}`) + arrow;
-    const content = `<div class="mt-2 grid gap-2 ${parallel ? 'sm:grid-cols-2' : ''}">${stage.tasks.map((t) => taskHtml(rec, t, ctx)).join('')}</div>
-      ${state === 'skipped' ? '<p class="text-slate-500 mt-1">流程已終止</p>' : ''}`;
+    const gate = stage.tasks.some((t) => isQuotaGate(t, stage)) && rec.quota?.over ? ' <span class="text-base font-semibold text-amber-800">⚠ 超量審核</span>' : '';
+    const cond = stage.when?.length ? esc(describeWhen(stage.when, rec.snapshot?.fields || [], (id) => (rec.unitId === id ? rec.unitName || id : id), allStageTasks(rec.snapshot?.stages), scopeOfRec(rec))) : '';
+    const arrow = cond ? `<span class="block text-sm font-semibold ${unmetStage.length ? 'text-slate-500' : 'text-fuchsia-800'}">🔀 ${onlyReject(stage) ? `${cond} 就駁回 → ⛔ 流程結束（不符合才往下）` : `只在 ${cond} 時走這裡`}${unmetStage.length ? '・這張不會走到' : ''}</span>` : '';
+    const title = (parallel ? `第 ${i + 1} 階段 <span class="text-base font-semibold text-blue-800">⇉ ${stage.tasks.length} 個步驟同時進行${needText(stage) ? `・${needText(stage)}` : ''}</span>` : `第 ${i + 1} 階段${gate}`) + arrow;
+    const content = `<div class="mt-2 grid gap-2 ${parallel ? 'sm:grid-cols-2' : ''}">${stage.tasks.map((t) => taskHtml(rec, { ...t, stageWhen: stage.when }, ctx)).join('')}</div>
+      ${state === 'skipped' && !unmetStage.length ? '<p class="text-slate-500 mt-1">流程已終止</p>' : ''}`;
     items.push(row(state, i + 1, title, content));
   });
   // 申請人撤回：標在時間軸上
@@ -283,6 +333,18 @@ function stockOutRows(so) {
   const list = so.lines?.length ? so.lines : [so];
   const one = (x) => `${x.itemName} × ${x.qty}${x.balanceAfter !== undefined ? `（結存 ${x.balanceAfter} ${x.unit}）` : ''}`;
   return `${list.map(one).join('\n')}\n${fmtTime(so.time)} ${so.in ? '入庫' : '出庫'}`;
+}
+
+/** 📏 時間規則設「只提醒」的（例如本月超過 N 次、中間休息不夠）：送出時記在單上，審核的人看得到 */
+function ruleWarnSection(rec) {
+  const w = rec.ruleWarnings;
+  if (!w?.length) return '';
+  return `
+    <section class="rounded-2xl border-2 border-amber-500 bg-amber-50 p-4">
+      <h3 class="font-extrabold text-lg mb-1">🚦 送出時檢查：有不符合的</h3>
+      <ul class="list-disc pl-5 space-y-0.5 font-semibold">${w.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      <p class="text-sm text-slate-600 mt-1">流程圖上這種情況沒有駁回，照流程走（例如多一關審核）；審核時請留意。</p>
+    </section>`;
 }
 
 /** 領用上限檢查（超量申請的需求說明與主管決定永久保留） */
@@ -361,9 +423,9 @@ function confirmWaitHtml(rec, ctx) {
   return waiting.map(({ def, state }) => `
     <section class="rounded-2xl border-2 ${state.problem ? 'border-amber-500 bg-amber-50' : 'border-teal-400 bg-teal-50'} p-4">
       <h3 class="font-extrabold text-lg">👍 等待確認：${esc(def.label)}</h3>
-      <p class="text-slate-800">等 ${esc(waitingFor(rec, def, state))} 確認${state.remindedAt ? `<span class="text-sm text-slate-600">（${esc(fmtTime(state.remindedAt))} 提醒過）</span>` : ''}</p>
+      <p class="text-slate-800">${heldUntil(state) ? `${esc(heldText(state.waitUntil))}再請` : '等'} ${esc(waitingFor(rec, def, state))} 確認${state.remindedAt ? `<span class="text-sm text-slate-600">（${esc(fmtTime(state.remindedAt))} 提醒過）</span>` : ''}</p>
       ${state.problem ? `<p class="mt-2 rounded-lg border-2 border-amber-400 bg-white px-3 py-1.5 text-amber-900"><b>⚠️ ${esc(state.problem.name)} 回報有問題：</b>${esc(state.problem.note)}<span class="block text-sm text-slate-700">處理好之後，請他再按一次確認（可以用下面的按鈕提醒他）。</span></p>` : ''}
-      <button onclick="App.remindConfirm('${esc(rec.id)}', '${esc(def.id)}')" class="mt-3 w-full sm:w-auto min-h-[48px] px-4 rounded-xl border-2 border-teal-700 bg-white text-teal-900 font-bold hover:bg-teal-100">🔔 提醒確認</button>
+      ${heldUntil(state) ? '' : `<button onclick="App.remindConfirm('${esc(rec.id)}', '${esc(def.id)}')" class="mt-3 w-full sm:w-auto min-h-[48px] px-4 rounded-xl border-2 border-teal-700 bg-white text-teal-900 font-bold hover:bg-teal-100">🔔 提醒確認</button>`}
     </section>`).join('');
 }
 
@@ -386,12 +448,41 @@ function returnedHtml(rec, ctx) {
     </section>`;
 }
 
+/** 2026-12-21 → 2026/12/21（一） */
+const dateWeek = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v ?? ''));
+  return m ? `${m[1]}/${m[2]}/${m[3]}（${'日一二三四五六'[new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getDay()]}）` : v;
+};
+
 export function detailDrawer(rec, ctx, animate) {
   const wf = flowOf(rec);
   const own = ctx.access.ownTasks(ctx.user, rec);
   const proxy = ctx.access.proxyTasks(ctx.user, rec);
+  const later = ctx.access.laterTasks?.(ctx.user, rec) || []; // ⏳ 還沒到日期的確認（請假結束後才請你確認銷假）
   const htmlRow = (k, html) => `<div class="py-2 grid grid-cols-3 gap-2"><dt class="text-slate-600 font-semibold">${esc(k)}</dt><dd class="col-span-2 min-w-0">${html}</dd></div>`;
   const row = (k, v) => `<div class="py-2 grid grid-cols-3 gap-2"><dt class="text-slate-600 font-semibold">${esc(k)}</dt><dd class="col-span-2 font-semibold break-words whitespace-pre-wrap">${esc(v === '' || v == null ? '—' : v)}</dd></div>`;
+  const progressHtml = `
+          <section class="bg-white rounded-2xl border-2 border-slate-200 p-4">
+            <h3 class="font-extrabold text-lg mb-4">🚚 處理進度</h3>
+            <ol>${timelineHtml(rec, ctx)}</ol>
+          </section>`;
+  const detailsHtml = `
+          <section class="bg-white rounded-2xl border-2 border-slate-200 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 class="font-extrabold text-lg">📄 申請明細</h3>
+              ${ctx.access.can(ctx.user, 'data.manage') ? `<button onclick="App.openAmend('${esc(rec.id)}')" class="min-h-[44px] px-3 rounded-xl border-2 border-purple-600 text-purple-800 font-semibold hover:bg-purple-50">✏️ 修正資料</button>` : ''}
+            </div>
+            <dl class="divide-y divide-slate-200">
+              ${wf.fields.map((f) => f.type === 'file' ? htmlRow(f.label, filesView(rec.data[f.key])) : row(f.label, isItemList(f) || Array.isArray(rec.data[f.key]) ? normalizeLines(rec.data[f.key]).map((l) => `${l.item} × ${l.qty}`).join('\n') : f.type === 'date' ? dateWeek(rec.data[f.key]) : rec.data[f.key])).join('')}
+              ${row('申請人', rec.applicantName)}
+              ${rec.filedBy ? row('🤝 代填', `由 ${rec.filedBy.name} 代 ${rec.applicantName} 申請`) : ''}
+              ${rec.parent ? `<div class="py-2 grid grid-cols-3 gap-2"><dt class="text-slate-600 font-semibold">🧩 從哪裡開的</dt><dd class="col-span-2 font-semibold break-words">「${esc(rec.parent.name)}」<button type="button" onclick="App.openDetail('${esc(rec.parent.id)}')" class="min-h-[36px] px-1 font-mono text-blue-800 underline">${esc(rec.parent.id)} ↗</button></dd></div>` : ''}
+              ${rec.unitName ? row('單位', rec.unitName) : ''}
+              ${rec.stockOut ? row(rec.stockOut.in ? '到貨入庫' : '庫存出庫', stockOutRows(rec.stockOut)) : ''}
+              ${row('申請時間', fmtTime(rec.createdAt))}
+              ${row('最後更新', fmtTime(rec.updatedAt))}
+            </dl>
+          </section>`;
 
   return `
     <div class="fixed inset-0 z-40 ${animate ? 'anim-fade' : ''}">
@@ -419,11 +510,17 @@ export function detailDrawer(rec, ctx, animate) {
               <p class="text-slate-700">這${proxy.length > 1 ? '些' : '一'}步不是你承辦的；承辦人請假、或沒有人負責時，你可以代理處理，紀錄會標「（代理）」。</p>
               <div class="flex flex-col gap-3 mt-3">${actionButtons(rec, ctx, 'proxy')}</div>
             </section>` : ''}
-          ${!own.length && !proxy.length && isActive(rec) ? activeTasksHtml(rec) : ''}
+          ${later.length ? `
+            <section class="rounded-2xl border-2 border-slate-300 bg-white p-4">
+              <h3 class="font-extrabold text-lg">⏳ ${esc(heldText(later[0].state.waitUntil))}再請你${esc(actText('', '確認', later[0].def.label))}</h3>
+              <p class="text-slate-700">還沒到時間，不會列在待辦，到時候會通知你；已經好了也可以現在就按。</p>
+              <div class="flex flex-col gap-3 mt-3">${actionButtons(rec, ctx, 'later')}</div>
+            </section>` : ''}
+          ${!own.length && !proxy.length && !later.length && isActive(rec) ? activeTasksHtml(rec) : ''}
           ${confirmWaitHtml(rec, ctx)}
           ${rec.applicantId === ctx.user.id && isActive(rec) && !rec.stockOut ? `
             <section class="rounded-2xl border-2 border-slate-300 bg-white p-3 flex flex-wrap items-center gap-2">
-              <p class="flex-1 min-w-[200px] text-slate-700">不需要了嗎？還沒出庫前可以撤回，之後也能再申請一次。</p>
+              <p class="flex-1 min-w-[200px] text-slate-700">不需要了嗎？${rec.snapshot?.inventory?.enabled ? '還沒出庫前' : '還沒辦完之前'}可以撤回，之後也能再申請一次。</p>
               <button onclick="App.withdrawRecord('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl border-2 border-slate-500 font-bold hover:bg-slate-100">↩ 撤回申請</button>
             </section>` : ''}
           ${returnedHtml(rec, ctx)}
@@ -444,29 +541,9 @@ export function detailDrawer(rec, ctx, animate) {
               <button onclick="App.reapply('${esc(rec.id)}')" class="min-h-[48px] px-4 rounded-xl border-2 border-blue-700 bg-white text-blue-800 hover:bg-blue-50 font-bold">📝 照這張再申請</button>
             </section>` : ''}
 
-          <section class="bg-white rounded-2xl border-2 border-slate-200 p-4">
-            <h3 class="font-extrabold text-lg mb-4">🚚 處理進度</h3>
-            <ol>${timelineHtml(rec, ctx)}</ol>
-          </section>
-
-          ${quotaSection(rec)}
-          ${archiveSection(rec)}
-
-          <section class="bg-white rounded-2xl border-2 border-slate-200 p-4">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <h3 class="font-extrabold text-lg">📄 申請明細</h3>
-              ${ctx.access.can(ctx.user, 'data.manage') ? `<button onclick="App.openAmend('${esc(rec.id)}')" class="min-h-[44px] px-3 rounded-xl border-2 border-purple-600 text-purple-800 font-semibold hover:bg-purple-50">✏️ 修正資料</button>` : ''}
-            </div>
-            <dl class="divide-y divide-slate-200">
-              ${wf.fields.map((f) => f.type === 'file' ? htmlRow(f.label, filesView(rec.data[f.key])) : row(f.label, isItemList(f) || Array.isArray(rec.data[f.key]) ? normalizeLines(rec.data[f.key]).map((l) => `${l.item} × ${l.qty}`).join('\n') : rec.data[f.key])).join('')}
-              ${row('申請人', rec.applicantName)}
-              ${rec.filedBy ? row('🤝 代填', `由 ${rec.filedBy.name} 代 ${rec.applicantName} 申請`) : ''}
-              ${rec.unitName ? row('單位', rec.unitName) : ''}
-              ${rec.stockOut ? row(rec.stockOut.in ? '到貨入庫' : '庫存出庫', stockOutRows(rec.stockOut)) : ''}
-              ${row('申請時間', fmtTime(rec.createdAt))}
-              ${row('最後更新', fmtTime(rec.updatedAt))}
-            </dl>
-          </section>
+          ${(own.length || proxy.length) /* 要處理的人先看內容（在核准什麼），再看進度 */
+            ? `${detailsHtml}${ruleWarnSection(rec)}${quotaSection(rec)}${progressHtml}${archiveSection(rec)}`
+            : `${progressHtml}${ruleWarnSection(rec)}${quotaSection(rec)}${archiveSection(rec)}${detailsHtml}`}
 
           ${amendSection(rec)}
           ${ctx.access.can(ctx.user, 'record.void') && ['PENDING', 'IN_PROGRESS', 'RETURNED'].includes(rec.status) ? `

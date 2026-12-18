@@ -374,6 +374,12 @@
  * @property {(d: {userId?: string, delegateId: string, from?: string, until: string, reason?: string}) => Promise<Object>} delegations.create POST /api/delegations（自己的：所有人；別人的：delegation.manage；最長 366 天）
  * @property {(id: string) => Promise<Object>}                        delegations.cancel POST /api/delegations/:id/cancel（本人、代理人、設定的人、delegation.manage）
  *
+ * @property {Object} todos                                            📌 我的待辦：每個人自己記的事情（只有自己看得到；規則見 domain/todos.js）
+ * @property {() => Promise<Object[]>}                                 todos.list    GET    /api/todos
+ * @property {(t: {text: string, due?: string, time?: string, done?: boolean}) => Promise<Object>} todos.add POST /api/todos
+ * @property {(id: string, patch: {text?: string, due?: string, time?: string, done?: boolean}) => Promise<Object>} todos.update PATCH /api/todos/:id
+ * @property {(id: string) => Promise<Object>}                         todos.remove  DELETE /api/todos/:id（回傳刪掉的那件，↩ 復原時再 add）
+ *
  * @property {Object} data                                             資料庫管理，需要 data.manage
  * @property {() => Promise<Object>}                                   data.stats     GET  /api/admin/stats
  * @property {(table: string, query?: Object) => Promise<Page>}        data.browse    GET  /api/admin/tables/:table?keyword=&sort=&dir=&page=&pageSize=
@@ -388,7 +394,8 @@
  * @property {() => Promise<void>}                                     system.reset  POST /api/system/reset（需 system.reset；僅測試環境）
  * @property {() => Promise<{on, status, url, error, installed}>}      system.publicLink    GET /api/system/public（🌐 公開網址，需 public.manage）
  * @property {(on: boolean) => Promise<{on, status, url, error}>}     system.setPublicLink PUT /api/system/public（開／關 Cloudflare 臨時通道）
- * @property {() => Promise<{autostart, startedAt, host, port, urls, background, here, log, platform, local?}>} system.serverInfo GET /api/system/server（🖥️ 系統開關，需 server.manage；backup＝最近一次自動備份）
+ * @property {() => Promise<{autostart, startedAt, host, port, urls, background, here, log, platform, local?}>} system.serverInfo GET /api/system/server（🖥️ 系統開關，需 server.manage；backup＝最近一次自動備份；https＝{port, urls, ca, until, daysLeft} 或 null）
+ * @property {() => Promise<{port: number|null, ca: boolean, secure: boolean}>} system.httpsInfo GET /api/https（不用登入）：這台有沒有另外開 https（手機改用 https、下載根憑證 /ca.crt）
  * @property {(on: boolean) => Promise<object>}                         system.setAutostart  PUT /api/system/server（開機自動開啟）
  * @property {(action: 'shutdown'|'restart') => Promise<{ok, restart, backup, backupProblem}>} system.serverPower   POST /api/system/server/shutdown｜restart（回應後才關）
  */
@@ -420,7 +427,8 @@ export const DATA_SOURCE_CONTRACT = {
   inventory: ['catalog', 'summary', 'movements', 'saveTypes', 'saveItem', 'receive', 'adjust', 'transfer', 'stocktake', 'importStocktake', 'editStocktake', 'removeItem', 'deletedItems', 'restoreItem', 'purgeItem'],
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
-  records: ['search', 'list', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
+  // schedule(workflowId)：🗓️ 流程的排班表 { workflow, rows }（有開 ⏱️ 時間規則的業務）
+  records: ['search', 'list', 'schedule', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
   notifications: ['list', 'markRead', 'quick'],
   realtime: ['subscribe'],
   users: ['list', 'access', 'reorder', 'create', 'importMany', 'reissueTemp', 'update', 'remove', 'deleted', 'restore', 'purge'],
@@ -429,6 +437,7 @@ export const DATA_SOURCE_CONTRACT = {
   delegations: ['mine', 'list', 'create', 'cancel'],
   data: ['stats', 'browse', 'amendRecord', 'backup', 'restore', 'autoBackups', 'restoreAutoBackup', 'purgeNotifications'],
   relations: ['overview', 'save', 'remove', 'dismiss'],
+  // updateCell(rowId, { key, value, allowEmpty? } 或 { set: { 欄位: 值… }, allowEmpty? })：set＝🗓️ 排班表拖曳一次改好幾格
   registers: ['list', 'options', 'get', 'save', 'remove', 'deleted', 'restore', 'purge', 'addRow', 'importRows', 'removeRows', 'updateRow', 'updateCell', 'removeRow', 'restoreRow'],
   // 📎 附件：upload(File) → { id, name, size, type }；src(id) → 下載／顯示用的網址（同步）
   files: ['upload', 'src'],

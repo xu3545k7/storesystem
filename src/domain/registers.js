@@ -5,6 +5,7 @@
  *     📊 統計：數字、計算欄位預設在表格最下面算總和（agg: 'sum'｜'avg'｜'none'）；另外一律算筆數；有搜尋／篩選時只算符合的列（見 regTotals）
  *     add_by：誰可以登記（預設所有人）；view_by：誰看得到全部的列（自己登記的一定看得到）；managers：誰可以改欄位、改／刪任何一列
  *     sort：預設排序 { key: 欄位 key | '@createdAt' | '@by', dir: 'asc'|'desc' }（大家打開時、存成的 Excel 都照這個排；見 sortRows）
+ *     conflict：⏱️ 時間不能重疊 { enabled, date, end_date, start, end, same }（值班表：同一個人的時段不能重疊；見 domain/conflicts.js）
  *     places：紙本放哪（跟 🗄️ 歸檔目標一樣；空的＝💾 只做電子）；💽 存成檔案打開時，電子檔在 登記表/<名稱>.xlsx（registerFilePath）
  *   一列：{ id, registerId, data: { key: 值 }, createdBy, createdByName, createdAt, updatedAt?, updatedBy?, source?: { recordId, workflowName }, deleted? }
  *   流程歸檔時也可以順便登記一列（流程設定 → 🗄️ 歸檔 → 📒 同時登記到登記表；欄位從單據帶入，見 recordToRow）
@@ -14,6 +15,7 @@ import { safeFileName } from './archives.js';
 
 import { cleanFiles, filesText, FILE_LIMITS } from './attachments.js';
 import { applyCalcs, calcText, cleanCalc, aggregate, aggOf, AGG_KINDS, numText } from './calc.js';
+import { cleanConflict } from './conflicts.js';
 export const REG_FIELD_TYPES = {
   text: { label: '一行文字', icon: '🔤' },
   textarea: { label: '多行文字', icon: '📝' },
@@ -126,6 +128,12 @@ export function validateRegister(input = {}, { others = [], cleanSlots = (s) => 
     active: input.active !== false,
   };
   value.sort = cleanSort(input.sort, fields); // null＝照登記時間，新的在上面
+  // ⏱️ 時間不能重疊（值班表…）：關掉也留著設定，再打開不用重選
+  if (input.conflict) {
+    const cf = cleanConflict(input.conflict, fields, { extra: ['@by'], self: input.id ? `reg:${input.id}` : '' });
+    errors.push(...cf.errors);
+    value.conflict = cf.value;
+  }
   if (value.places.length > REG_LIMITS.places) errors.push(`紙本最多放 ${REG_LIMITS.places} 個地點`);
   if (value.places.some((n) => n.length > REG_LIMITS.place)) errors.push(`存放地點名稱最多 ${REG_LIMITS.place} 字`);
   return { ok: !errors.length, value, errors };
@@ -139,6 +147,13 @@ const yes = (v) => v === true || v === 'true' || v === '1' || v === 1 || v === '
  * @param {{ partial?: boolean }} [opt] partial：流程帶進來的（必填沒有也先收下，標出來讓人補）
  * @returns {{ ok: boolean, value: object, errors: Record<string, string>, missing: string[] }}
  */
+/** 2026-12-23：格式對、而且真的有這一天（2026-02-30、2026-13-40 不行） */
+const realDate = (v) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+};
 export function validateRow(reg, input = {}, { partial = false } = {}) {
   const errors = {};
   const missing = [];
@@ -170,8 +185,8 @@ export function validateRow(reg, input = {}, { partial = false } = {}) {
       value[f.key] = n;
       return;
     }
-    if (f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) { if (partial) value[f.key] = v; else errors[f.key] = '日期格式不對'; return; }
-    if (f.type === 'time' && !/^\d{2}:\d{2}$/.test(v)) { if (partial) value[f.key] = v; else errors[f.key] = '時間格式不對'; return; }
+    if (f.type === 'date' && !realDate(v)) { if (partial) value[f.key] = v; else errors[f.key] = '日期格式不對'; return; }
+    if (f.type === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$|^24:00$/.test(v)) { if (partial) value[f.key] = v; else errors[f.key] = '時間格式不對'; return; }
     if (f.type === 'select' && !(f.options || []).includes(v) && !partial) { errors[f.key] = '請從選項裡選'; return; }
     value[f.key] = v.slice(0, f.type === 'textarea' ? REG_LIMITS.textarea : REG_LIMITS.text);
   });

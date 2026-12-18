@@ -93,8 +93,21 @@ export const UI = {
       btn.addEventListener('click', () => { remove(); a.onClick(); });
       el.appendChild(btn);
     });
-    $('#toast-root').appendChild(el);
+    const root = $('#toast-root');
+    root.style.bottom = `${UI._bottomBarHeight() + 16}px`; // 不要蓋住下面的「儲存」列、手機的選單列
+    root.appendChild(el);
     setTimeout(remove, duration);
+  },
+
+  /** 畫面最下面貼著的列（流程編輯的「儲存流程」、視窗的按鈕列、手機的選單列）有多高：提示訊息放在它上面 */
+  _bottomBarHeight() {
+    const vh = window.innerHeight;
+    const hs = [...document.querySelectorAll('.sticky.bottom-0, .fixed.bottom-0')]
+      .filter((el) => el.tagName !== 'TFOOT' && el.id !== 'toast-root')
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.height > 0 && r.width > 0 && r.bottom >= vh - 4 && r.top < vh)
+      .map((r) => vh - r.top);
+    return Math.min(Math.max(0, ...hs), vh * 0.5);
   },
 
   /** @param {{ label?: string, wide?: boolean|'xl', onClose?: () => void }} opts onClose：視窗被關掉或換掉之前（例如申請單存草稿） */
@@ -188,5 +201,10 @@ export const UI = {
   stepChip(step) {
     const t = STEP_TYPES[step.type];
     return `<span class="inline-flex items-center gap-1 rounded-lg border-2 px-2 py-1 text-sm font-semibold ${t.chip}">${t.icon} ${esc(step.label)}</span>`;
+  },
+
+  /** ⛔ 流程結束：駁回、不能送出的那條路畫到這裡就停（流程圖都用這一個） */
+  flowEnd(text = '流程結束') {
+    return `<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border-2 border-red-700 bg-red-100 px-2 py-0.5 text-sm font-extrabold text-red-900">⛔ ${esc(text)}</span>`;
   },
 };

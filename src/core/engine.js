@@ -26,27 +26,35 @@
  *   { status: 'active'|'done'|'rejected'|'cancelled', slots: string[], pointer: number,
  *     approvals: [{ userId, name, time, note }], unassigned?: boolean, skipped?: boolean }
  *
+ * 👤 同一個人剛在緊接前面的審核核准過（例如超量審核、領貨審核都是單位主管）→ 這一關自動通過（passRepeatedApprover）
+ * ⏳ 確認可以等到某個日期過了才請他按（請假「結束日期」過了才請申請人確認銷假；holdUntilDate／wakeHeld）
+ * ⏭ 審核只排了「申請人的單位主管／往上第 N 層主管」，申請人卻沒有這一層的主管（自己就是單位主管、上面沒有更高的主管、單位沒設主管）：
+ *   那一關跳過（算通過，系統記一筆原因），不要卡在「沒有人負責」；依序審核的話只跳過那一層，換下一位
  * 🔀 條件分支：箭頭上的條件（stage.when、task.when，見 domain/conditions.js），走到才判斷；不符合就略過（skipped，算完成、歷程記一筆 skip）
+ *   🚦 送出時檢查（⏱️ 時間規則 rec.timeHits、📊 超過單位上限 rec.quota.over）也是條件；🚫 駁回（REJECT）走到就駁回，
+ *   還沒有人經手就走到（例如接在申請後面）＝送出時就擋下來（create 丟錯誤，不產生單據）
  *   審核駁回：後面有「駁回時」的箭頭就往那裡走（st.result = 'rejected'、rec.rejected），走完算駁回；沒有就直接結束
  * ⏰ 逾時：checkTimeouts(rec) 依步驟的 timeout（可以好幾段）再提醒、通知、轉給別人、自動通過或自動駁回（st.timedOut、st.timeoutLevel）
  */
 import { applyCalcs } from '../domain/calc.js';
-import { displayName, isActive } from '../domain/constants.js';
-import { userSlot, resolveSlots, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, ASSIGNEE_SUPERVISOR, isSupervisorSlot } from '../domain/assignees.js';
-import { snapshotOf, fullSummaryOf, findTask, deductTaskOf, stockOutText, activeTasks, returnTargets } from '../domain/workflows.js';
-import { fillNotifyText, hasSummaryVar, hasApplicantVar, trimTail } from '../domain/notify-vars.js';
+import { displayName, isActive, actText } from '../domain/constants.js';
+import { userSlot, resolveSlots, slotMatches, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, ASSIGNEE_SUPERVISOR, isSupervisorSlot, parseSlot, supLevel, fieldSlotKeys } from '../domain/assignees.js';
+import { snapshotOf, fullSummaryOf, findTask, deductTaskOf, stockOutText, activeTasks, returnTargets, dayAfterISO, heldText } from '../domain/workflows.js';
+import { fillNotifyText, hasSummaryVar, hasApplicantVar, trimTail, fmtNotifyDate } from '../domain/notify-vars.js';
 import { archiveSeqKey, buildArchive } from '../domain/archives.js';
-import { QUOTA_TASK_ID, supervisorChain } from '../domain/units.js';
+import { supervisorChain, nearestSupervisors } from '../domain/units.js';
+import { scopeText } from '../domain/conflicts.js';
 import { crossesLow } from '../domain/inventory.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { linesOf, recordLines, multiItem, fieldText } from '../domain/item-lines.js';
+import { subflowData, SUBFLOW_ENDED } from '../domain/subflow.js';
 import { termOf } from '../domain/terms.js';
 import { quotaSummary } from './quota.js';
 import { pickWarehouse } from './inventory.js';
 import { Errors } from '../shared/errors.js';
 import { nowISO } from '../shared/time.js';
 import { MAX_NOTE_LENGTH, validateFormData } from './validation.js';
-import { whenMet, describeWhen, routesReject, elseRoutesReject, branchStart, allStageTasks, describeTimeout, deadlineTargets, cleanDeadline, timeoutPlan, timeoutDone, TIMEOUT_UNITS } from '../domain/conditions.js';
+import { whenMet, describeWhen, describeRule, limitReason, describeOtherwise, routesReject, elseRoutesReject, rejectExit, branchStart, allStageTasks, describeTimeout, deadlineTargets, cleanDeadline, timeoutPlan, timeoutDone, TIMEOUT_UNITS, isQuotaGate, isCheckRule, checkSig, QUOTA_FIELD, isAny, leafRules, WHO_FIELD, whoSig, ruleMet, needOf, NEED_TYPES } from '../domain/conditions.js';
 
 const REMIND_GAP_MS = 10 * 60 * 1000; // 同一步驟「提醒確認」的最短間隔
 /** ➕ 臨時加簽／會簽 */
@@ -130,6 +138,8 @@ export function createEngine({
   };
   /** 一群人分成申請人自己／其他人（其他人的通知多「（申請人・單位）」） */
   const splitApplicant = (rec, list) => [list.filter((u) => u.id === rec.applicantId), list.filter((u) => u.id !== rec.applicantId)];
+  /** 📊 超量審核：箭頭寫「超過單位上限」的審核（舊的單：系統插在最前面的 gate === 'quota'） */
+  const quotaGate = (rec, def) => isQuotaGate(def, rec.snapshot?.stages?.[def?.stageIndex]);
 
   /**
    * 原本流程排的人現在輪到誰：依序審核只有目前順位，其他方式是清單中所有人
@@ -140,7 +150,7 @@ export function createEngine({
     if (st.override?.length) return users().filter((u) => u.active && st.override.includes(u.id));
     const slots = task.mode === 'sequential' ? [st.slots[st.pointer]] : st.slots;
     const people = resolveSlots(slots.filter(Boolean), users(), rec, org);
-    return task.exclude_applicant ? people.filter((u) => u.id !== rec.applicantId) : people;
+    return task.exclude_applicant || quotaGate(rec, task) ? people.filter((u) => u.id !== rec.applicantId) : people;
   }
   /** ➕ 臨時加簽／會簽、現在要簽的：會簽＝馬上；加簽＝原本的人都核准之後 */
   const pendingExtras = (st) => (st.extra || []).filter((x) => !x.done && (x.kind === 'cosign' || st.baseDone));
@@ -161,15 +171,15 @@ export function createEngine({
     watch(rec, people);
     st.unassigned = people.length === 0;
     if ((!task.notify_assignee && !lead) || !people.length) return;
-    const verb = { APPROVE: '請審核', CONFIRM: '請確認' }[task.type] || '請處理';
+    const verb = actText('請', { APPROVE: '審核', CONFIRM: '確認' }[task.type] || '處理', task.label); // 請確認銷假、請審核「主管審核」
     // 扣庫存的步驟：提醒操作者「按下完成時系統會自動扣庫存」
     const stockNote = task.id === deductTaskOf(rec.snapshot) && !rec.stockOut ? `｜📦 完成時系統會自動${stockOutText(rec)}` : '';
     const again = rec.returns?.length ? '（補正後重新送出）' : '';
     const raw = lead ? '' : task.notify_text || '';
     // 通知內容可以自訂（可以放 {下週三}、{申請人}、欄位…）；給別人的加「（申請人・單位）」，最後接完整的申請摘要
-    const textFor = (forApplicant) => (task.gate === 'quota' && rec.quota
+    const textFor = (forApplicant) => (quotaGate(rec, task) && rec.quota?.over
       ? `【${rec.snapshot.name}】${rec.id}｜超量申請請審核${again}（${rec.applicantName}・${rec.unitName}）：${quotaSummary(rec.quota)}｜需求說明：${rec.quota.reason}`
-      : `【${rec.snapshot.name}】${rec.id}｜${lead || `${raw ? fillHead(rec, raw) : `${verb}「${task.label}」`}${again}`}${forApplicant ? '' : whoOf(rec, raw)}${summaryTail(rec, raw)}${stockNote}${tail}`);
+      : `【${rec.snapshot.name}】${rec.id}｜${lead || `${raw ? fillHead(rec, raw) : verb}${again}`}${forApplicant ? '' : whoOf(rec, raw)}${summaryTail(rec, raw)}${stockNote}${tail}`);
     const [self, others] = splitApplicant(rec, people);
     const text = textFor(false);
     if (others.length) send(rec, others, text, out, { cat: 'todo' });
@@ -182,7 +192,7 @@ export function createEngine({
       forDeputy.get(d.id).names.push(p.name);
     }));
     forDeputy.forEach(({ d, names }) => send(rec, [d], `【代 ${names.join('、')}】${text}`, out, { cat: 'todo' }));
-    out.events.push({ type: 'notify', recordId: rec.id, label: `${verb}「${task.label}」`, names: people.map(displayName).join('、') });
+    out.events.push({ type: 'notify', recordId: rec.id, label: verb, names: people.map(displayName).join('、') });
   }
 
   /**
@@ -200,6 +210,121 @@ export function createEngine({
       });
       st.pointer++;
     }
+  }
+
+  /** ⏭ 申請人沒有這一層的主管：為什麼跳過 */
+  const noSupervisorNote = (rec, slot) => {
+    const lv = supLevel(parseSlot(slot).value);
+    const who = rec.applicantName || '申請人';
+    if (lv === 1 && (rec.unitSupervisors || []).includes(rec.applicantId)) return `${who}自己就是${rec.unitName || '單位'}的主管，這一關跳過`;
+    return `${who}沒有${lv > 1 ? `往上第 ${lv} 層的主管（上面已經沒有更高的主管）` : '單位主管（單位沒有設主管）'}，這一關跳過`;
+  };
+  /** 依序審核：輪到「第 N 層主管」但申請人沒有這一層 → 跳過那一層（記一筆，跟其他關一樣排在清單上），換下一位 */
+  function skipMissingSupervisors(rec, task, st) {
+    while (task.type === 'APPROVE' && task.mode === 'sequential' && !st.override?.length && st.pointer < st.slots.length
+      && isSupervisorSlot(st.slots[st.pointer]) && !baseAssignees(rec, task, st).length) {
+      const note = noSupervisorNote(rec, st.slots[st.pointer]);
+      st.approvals.push({ userId: 'system', name: '系統', time: now(), note, auto: true, skipped: true });
+      rec.history.push({ ...systemEntry({ ...task, stageIndex: rec.stageIndex }), action: 'approve', auto: true, note, progress: `${st.pointer + 1}/${st.slots.length}` });
+      st.pointer++;
+    }
+  }
+  /**
+   * ⏭ 這一關只排了申請人的主管、卻一個都找不到 → 整關跳過（算通過：後面的路、扣庫存都照通過走）
+   * @returns {boolean} 跳過了
+   */
+  function passMissingSupervisor(rec, task, st, out) {
+    if (task.type !== 'APPROVE' || st.override?.length) return false;
+    let note;
+    if (task.mode === 'sequential') {
+      const from = st.approvals.length;
+      skipMissingSupervisors(rec, task, st);
+      if (st.pointer < st.slots.length || st.approvals.length === from) return false;
+      note = st.approvals.length > 1 ? `${rec.applicantName || '申請人'}沒有可以審核的主管，這一關跳過` : '';
+    } else {
+      if (!task.assignees.length || !task.assignees.every(isSupervisorSlot) || baseAssignees(rec, task, { ...st, slots: [...task.assignees] }).length) return false;
+      note = noSupervisorNote(rec, task.assignees[0]);
+      st.approvals.push({ userId: 'system', name: '系統', time: now(), note, auto: true });
+    }
+    st.baseDone = true;
+    st.status = 'done';
+    st.noSupervisor = true;
+    const t = now();
+    if (quotaGate(rec, task) && rec.quota?.over) Object.assign(rec.quota, { decision: 'approved', decidedById: 'system', decidedBy: '系統', decidedAt: t, decisionNote: note || noSupervisorNote(rec, UNIT_SUPERVISOR) });
+    const stock = deductTaskOf(rec.snapshot) === task.id && !rec.stockOut ? autoDeduct(rec, task, out, { id: 'system', name: '系統' }) : {};
+    if (note) rec.history.push({ ...systemEntry(task), action: 'approve', auto: true, note, ...stock });
+    else if (stock.stock || stock.stockFail) Object.assign(rec.history[rec.history.length - 1], stock);
+    out.events.push({ type: 'nosup', recordId: rec.id, taskId: task.id, label: task.label, note: note || st.approvals[0]?.note || '' });
+    return true;
+  }
+
+  /**
+   * 👤 緊接在前面、有人經手的那一關是審核：誰核准的（含代理的人代誰按）
+   *   中間只有通知、紀錄、沒走到的、沒有主管跳過的 → 再往前找；中間有人處理、確認、駁回過 → 沒有（要重新審）
+   */
+  function lastApprovers(rec, task) {
+    const stages = rec.snapshot.stages || [];
+    for (let si = task.stageIndex - 1; si >= 0; si--) {
+      const ran = stages[si].tasks.filter((t) => ['APPROVE', 'EXECUTE', 'CONFIRM'].includes(t.type)
+        && rec.tasks[t.id] && !rec.tasks[t.id].skipped && !rec.tasks[t.id].noSupervisor);
+      if (!ran.length) continue;
+      if (ran.some((t) => t.type !== 'APPROVE' || rec.tasks[t.id].status !== 'done' || rec.tasks[t.id].result === 'rejected')) return [];
+      return ran.flatMap((t) => (rec.tasks[t.id].approvals || []).filter((a) => a.userId && a.userId !== 'system' && !a.skipped).map((a) => ({ ...a, label: t.label })));
+    }
+    return [];
+  }
+  /**
+   * 👤 同一個人剛在前一關核准過（例如「超量審核」「領貨審核」都是單位主管）→ 這一關自動通過，不用連按兩次
+   *   只看緊接在前面的審核（lastApprovers）；這一關要填欄位、要定後面的期限 → 照常給他按
+   *   依序審核：只跳過第一位是同一人的，後面還有別人就照常輪下去
+   * @returns {boolean} 整關通過了
+   */
+  function passRepeatedApprover(rec, task, st, out) {
+    if (task.type !== 'APPROVE' || st.override?.length || st.baseDone) return false;
+    if ((rec.snapshot.fields || []).some((f) => f.fill_at === task.id) || deadlineTargets(rec.snapshot, task.id).length) return false;
+    const prev = lastApprovers(rec, task);
+    if (!prev.length) return false;
+    const hit = baseAssignees(rec, task, st).map((u) => prev.find((a) => a.userId === u.id || a.onBehalfOf === u.id)).find(Boolean);
+    if (!hit) return false;
+    const note = `${hit.name}剛在「${hit.label}」核准過，這一關自動通過`;
+    st.approvals.push({ userId: hit.userId, name: hit.name, time: now(), note, auto: true, repeat: true, ...(hit.onBehalfOf ? { onBehalfOf: hit.onBehalfOf } : {}) });
+    const sequential = task.mode === 'sequential';
+    if (sequential) {
+      rec.history.push({ ...systemEntry(task), action: 'approve', auto: true, note, progress: `${st.pointer + 1}/${st.slots.length}` });
+      st.pointer++;
+      for (let p = -1; p !== st.pointer;) { p = st.pointer; skipRepeatedApprovers(rec, task, st); skipMissingSupervisors(rec, task, st); }
+      if (st.pointer < st.slots.length) { // 後面還有別人：照常輪到下一位（也跟按的人說一聲他那一位過了）
+        out.events.push({ type: 'repeat', recordId: rec.id, taskId: task.id, label: task.label, note, partial: true });
+        return false;
+      }
+    }
+    st.baseDone = true;
+    st.status = 'done';
+    st.repeat = true;
+    if (quotaGate(rec, task) && rec.quota?.over) Object.assign(rec.quota, { decision: 'approved', decidedById: hit.userId, decidedBy: hit.name, decidedAt: now(), decisionNote: note });
+    const stock = deductTaskOf(rec.snapshot) === task.id && !rec.stockOut ? autoDeduct(rec, task, out, { id: hit.userId, name: hit.name }) : {};
+    if (!sequential) rec.history.push({ ...systemEntry(task), action: 'approve', auto: true, note, ...stock });
+    else if (stock.stock || stock.stockFail) Object.assign(rec.history[rec.history.length - 1], stock);
+    out.events.push({ type: 'repeat', recordId: rec.id, taskId: task.id, label: task.label, note });
+    return true;
+  }
+
+  /**
+   * 🚫 駁回的原因：自訂的話（reject_notify）＋符合了哪些條件（⏱️ 時間規則寫出跟哪一筆撞、📊 超過多少）
+   *   「否則」的路：寫「不符合…」
+   */
+  function rejectReason(rec, task) {
+    const when = [...(task.stageWhen || []), ...(task.when || [])];
+    const unitName = (id) => units.find(id)?.name || id;
+    const tasks = allStageTasks(rec.snapshot.stages);
+    const one = (r) => (isCheckRule(r.field) && rec.timeHits?.[checkSig(r)])
+      || (r.field === QUOTA_FIELD && rec.quota?.over ? `📊 超過單位上限：${quotaSummary(rec.quota)}` : '')
+      || limitReason(r, rec) // 「天數」最多 14 天（這次 15 天）
+      || describeRule(r, rec.snapshot.fields, unitName, tasks, scopeText(rec.snapshot.conflict, rec.snapshot.fields));
+    // 「或」的一組：只講符合的那幾個
+    const lines = when.flatMap((r) => (isAny(r) ? r.any.filter((x) => ruleMet(x, rec, rec.snapshot.fields)).map(one) : [one(r)]));
+    if (!when.length && (task.stageOtherwise || task.otherwise)) lines.push(describeOtherwise(rec.snapshot.stages, task.stageIndex, rec.snapshot.fields, unitName, task.otherwise ? task : null));
+    return [task.reject_notify ? fillHead(rec, task.reject_notify) : '', ...lines].filter(Boolean).join('\n');
   }
 
   function activateTask(rec, task, out) {
@@ -222,7 +347,7 @@ export function createEngine({
       const unitName = (id) => units.find(id)?.name || id;
       const note = offPath ? `「${rec.rejected.label}」駁回了，不走這條，略過這一步`
         : elseTaken ? '上面的條件符合，不走「否則」這條，略過這一步'
-          : `條件不符合（${describeWhen(when, rec.snapshot.fields, unitName, allStageTasks(rec.snapshot.stages))}），略過這一步`;
+          : `條件不符合（${describeWhen(when, rec.snapshot.fields, unitName, allStageTasks(rec.snapshot.stages), scopeText(rec.snapshot.conflict, rec.snapshot.fields))}），略過這一步`;
       rec.history.push({ ...systemEntry(task), action: 'skip', note });
       out.events.push({ type: 'skip', recordId: rec.id, taskId: task.id, label: task.label });
       return;
@@ -230,6 +355,30 @@ export function createEngine({
     // 「申請人的單位主管」「往上第 N 層主管」以啟動當下的單位設定為準
     if (usesUnitSupervisor(task)) syncChain(rec);
 
+    if (task.type === 'SUBFLOW') {
+      // 🧩 開另一張單（申請人一樣）：資料層收到 spawn 才真的開，開好了由 childSpawned 記下單號；要等的話那張結束（childDone）才往下
+      out.events.push({ type: 'spawn', recordId: rec.id, taskId: task.id, workflowId: task.workflow_id, data: subflowData(rec, task), label: task.label });
+      st.spawning = true;
+      return;
+    }
+    if (task.type === 'REJECT') {
+      // 🚫 駁回：條件符合走到這裡 → 這張單駁回（整張結束）；送出時就走到的，create 會改成擋下來
+      //   同一階段其他的駁回分岔也符合 → 原因一起講（一次改完，不用送一次擋一條）
+      const also = (stages[task.stageIndex]?.tasks || []).filter((t) => t.id !== task.id && t.type === 'REJECT' && !t.otherwise && t.when?.length
+        && whenMet([...(task.stageWhen || []), ...t.when], rec, rec.snapshot.fields))
+        .map((t) => ({ ...t, stageIndex: task.stageIndex, stageWhen: task.stageWhen }));
+      const reason = [rejectReason(rec, task), ...also.map((t) => rejectReason(rec, t))].filter(Boolean).join('\n');
+      st.status = 'rejected';
+      st.result = 'rejected';
+      rec.history.push({ ...systemEntry(task), action: 'reject', auto: true, note: reason });
+      out.notifications.push({ userId: rec.applicantId, recordId: rec.id, text: `【${rec.snapshot.name}】${rec.id}｜申請已被駁回：${reason.replace(/\n/g, '；')}` });
+      out.events.push({ type: 'reject', recordId: rec.id, label: task.label });
+      Object.values(rec.tasks).forEach((s) => { if (s.status === 'active') s.status = 'cancelled'; });
+      rec.status = 'REJECTED';
+      rec.autoRejected = { taskId: task.id, label: task.label, reason };
+      if (rec.snapshot.archive?.include_rejected) archiveRecord(rec, out);
+      return;
+    }
     if (task.type === 'REGISTER') {
       // 📒 紀錄歸檔：自動登記到登記表（寫入在資料層的同一個交易，見 local-data-source 的 commit）
       rec.history.push({ ...systemEntry(task), action: 'register', note: '登記到登記表' });
@@ -256,6 +405,7 @@ export function createEngine({
     if (task.mode === 'round_robin') {
       // 輪流分派：候選人依 id 排序，接續上一次分派的下一位
       const candidates = resolveSlots(task.assignees, users(), rec, org).sort((a, b) => a.id.localeCompare(b.id));
+      if (!candidates.length && passMissingSupervisor(rec, task, st, out)) return;
       if (candidates.length) {
         const key = `${rec.workflowId}:${task.id}${task.assignees.some(isSupervisorSlot) ? `:${rec.unitId || ''}` : ''}`;
         const last = out.rotations[key] ?? rotation.last(key);
@@ -266,8 +416,53 @@ export function createEngine({
       }
     } else {
       st.slots = [...task.assignees];
+      if (passMissingSupervisor(rec, task, st, out)) return;
     }
+    if (passRepeatedApprover(rec, task, st, out)) return;
+    if (holdUntilDate(rec, task, st, out)) return;
     announceTurn(rec, task, st, out);
+  }
+
+  /**
+   * ⏳ 確認要等到某個日期過了（請假「結束日期」過了才請申請人按「已銷假」）：先不通知、不列進待辦（要提早按也可以）
+   *   開始等的時間（since）從那天算：逾時、「等了多久」都從那天起算；到了由 wakeHeld 通知
+   * @returns {boolean} 先等著
+   */
+  function holdUntilDate(rec, task, st, out) {
+    if (task.type !== 'CONFIRM' || !task.wait_field) return false;
+    const until = dayAfterISO(rec.data?.[task.wait_field]);
+    if (!until || Date.parse(until) <= Date.parse(now())) return false;
+    st.waitUntil = until;
+    st.since = until;
+    const people = baseAssignees(rec, task, st);
+    remember(rec, people);
+    watch(rec, people);
+    const f = (rec.snapshot.fields || []).find((x) => x.key === task.wait_field);
+    const day = fmtNotifyDate(new Date(Date.parse(until) - 86400000));
+    const note = `等「${f?.label || '日期'}」${day}過了，${heldText(until)}再請${people.map(displayName).join('、') || '負責的人'}${actText('', '確認', task.label)}`;
+    rec.history.push({ ...systemEntry(task), action: 'wait', note });
+    out.events.push({ type: 'wait', recordId: rec.id, label: task.label, note });
+    return true;
+  }
+
+  /**
+   * ⏳ 等的日期到了：照常通知負責的人（伺服器每分鐘檢查一次，跟 ⏰ 逾時一起）
+   * @returns {{ record, notifications, events } | null}
+   */
+  function wakeHeld(original) {
+    if (!['PENDING', 'IN_PROGRESS'].includes(original?.status)) return null;
+    const t = Date.parse(now());
+    const due = activeTasks(original).filter(({ state }) => state.waitUntil && !state.woken && Date.parse(state.waitUntil) <= t);
+    if (!due.length) return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const out = newOut();
+    due.forEach(({ def }) => {
+      const st = rec.tasks[def.id];
+      st.woken = true;
+      announceTurn(rec, def, st, out);
+    });
+    rec.updatedAt = now();
+    return { record: rec, ...out };
   }
 
   /** 歸檔到流程指定的歸檔目標：產生歸檔編號、保存期限，並通知設定的對象 */
@@ -383,8 +578,13 @@ export function createEngine({
     const stages = rec.snapshot.stages;
     while (rec.stageIndex < stages.length) {
       const tasks = stages[rec.stageIndex].tasks.map((t) => ({ ...t, stageIndex: rec.stageIndex, stageWhen: stages[rec.stageIndex].when, stageOtherwise: !!stages[rec.stageIndex].otherwise }));
-      // 「否則」的步驟最後判斷（要先知道同一階段有條件的分岔有沒有走）
-      [...tasks.filter((t) => !t.otherwise), ...tasks.filter((t) => t.otherwise)].forEach((t) => { if (!rec.tasks[t.id]) activateTask(rec, t, out); });
+      // 「否則」的步驟最後判斷（要先知道同一階段有條件的分岔有沒有走）；🚫 駁回先判斷（駁回了就不用通知同一階段的其他人）
+      const order = [...tasks.filter((t) => !t.otherwise && t.type === 'REJECT'), ...tasks.filter((t) => !t.otherwise && t.type !== 'REJECT'), ...tasks.filter((t) => t.otherwise)];
+      for (const t of order) {
+        if (!rec.tasks[t.id]) activateTask(rec, t, out);
+        if (rec.autoRejected) return; // 🚫 駁回了：整張結束
+      }
+      enoughDone(rec, stages[rec.stageIndex], tasks, out);
       if (tasks.every((t) => rec.tasks[t.id].status === 'done')) {
         rec.stageIndex++;
         continue;
@@ -404,10 +604,51 @@ export function createEngine({
     archiveRecord(rec, out);
   }
 
+  /**
+   * 🤝 同時的好幾個步驟只要其中幾個完成（stage.need）：夠了就把還沒做的收掉（算略過，寫在歷程上）
+   *   被條件略過的不算；通知、登記這種自動的不算
+   */
+  function enoughDone(rec, stage, tasks, out) {
+    const need = needOf(stage);
+    if (!need) return;
+    const humans = tasks.filter((t) => NEED_TYPES.includes(t.type) && rec.tasks[t.id] && !rec.tasks[t.id].skipped);
+    const fin = humans.filter((t) => rec.tasks[t.id].status === 'done');
+    if (!fin.length || fin.length < Math.min(need, humans.length)) return;
+    const who = fin.map((t) => `「${t.label}」`).join('、');
+    humans.filter((t) => rec.tasks[t.id].status === 'active').forEach((t) => {
+      Object.assign(rec.tasks[t.id], { status: 'done', skipped: true, enough: true });
+      rec.history.push({ ...systemEntry(t), action: 'skip', note: `${who}已經完成（這一關${need === 1 ? '其中一個' : ` ${need} 個`}完成就好），不用做了` });
+      out.events.push({ type: 'skip', recordId: rec.id, taskId: t.id, label: t.label });
+    });
+  }
+
+  /**
+   * 👤 表單裡填的人（姓名欄位存名字）→ 對到系統裡的人，記在 rec.fieldPeople
+   *   用在：交給表單裡填的人（'field:<key>'）、條件「是申請人自己」
+   *   流程有交給這一欄的人：填了但對不到（或同名好幾位）就擋下來，請他從清單選
+   */
+  function matchFieldPeople(rec, fields) {
+    const used = new Set(fieldSlotKeys(rec.snapshot));
+    const errs = {};
+    const active = users().filter((u) => u.active);
+    fields.filter((f) => f.type === 'person').forEach((f) => {
+      const v = String(rec.data?.[f.key] ?? '').trim();
+      if (rec.fieldPeople) delete rec.fieldPeople[f.key];
+      if (!v) return;
+      let hits = active.filter((u) => u.name === v || displayName(u) === v);
+      if (hits.length > 1) { const same = hits.filter((u) => u.unitId === rec.unitId); if (same.length === 1) hits = same; }
+      if (hits.length === 1) {
+        rec.fieldPeople = { ...(rec.fieldPeople || {}), [f.key]: hits[0].id };
+        remember(rec, hits);
+      } else if (used.has(f.key)) {
+        errs[f.key] = hits.length ? `「${f.label}」有好幾位「${v}」，請從清單選（含職稱）` : `「${f.label}」要填系統裡的人（從清單選）：找不到「${v}」`;
+      }
+    });
+    if (Object.keys(errs).length) throw Errors.invalid(Object.values(errs)[0], errs);
+  }
+
   /** 後面的箭頭有沒有寫「這一步駁回了」：有的話駁回不直接結束，改走那條路 */
-  const laterRoutesReject = (rec, def) => (rec.snapshot.stages || []).some((stg, si) => si > def.stageIndex
-    && (routesReject(stg.when, def.id) || stg.tasks.some((t) => routesReject(t.when, def.id))
-      || elseRoutesReject(rec.snapshot.stages, si, def.id) || stg.tasks.some((t) => t.otherwise && elseRoutesReject(rec.snapshot.stages, si, def.id, t))));
+  const laterRoutesReject = (rec, def) => !!rejectExit(rec.snapshot.stages || [], def.stageIndex, def.id);
 
   /**
    * 駁回（有人按駁回，或逾時自動駁回）
@@ -432,6 +673,91 @@ export function createEngine({
     if (rec.snapshot.archive?.include_rejected) archiveRecord(rec, out); // 駁回的單據也歸檔
   }
 
+  /**
+   * 🛠️ 無法處理：後面有「X 無法處理」的路（或「X 完成了」的否則）→ 這一步算走完（結果＝failed），照條件往下走：
+   *   「無法處理」那條會走、「完成了」那條略過，之後的步驟照常（例：採購買不到 → 請外包 → 接著開請款單）；
+   *   沒有 → 整張結束（算駁回，原因寫清楚）
+   */
+  function failTask(rec, def, st, out, note) {
+    const what = def.fail_text || '無法處理';
+    out.notifications.push({ userId: rec.applicantId, recordId: rec.id, text: `【${rec.snapshot.name}】${rec.id}｜「${def.label}」${what}：${note}` });
+    out.events.push({ type: 'fail', recordId: rec.id, label: def.label });
+    st.result = 'failed';
+    if (rejectExit(rec.snapshot.stages || [], def.stageIndex, def.id, 'failed')) {
+      st.status = 'done';
+      advance(rec, out);
+      return;
+    }
+    st.status = 'rejected';
+    Object.values(rec.tasks).forEach((s) => { if (s.status === 'active') s.status = 'cancelled'; });
+    rec.status = 'REJECTED';
+    rec.failed = { taskId: def.id, label: def.label, text: what, note };
+    if (rec.snapshot.archive?.include_rejected) archiveRecord(rec, out);
+  }
+
+  /**
+   * 🧩 子流程開好了（或開不成）：記下開的單號；不用等就往下；要等的話那張已經結束就直接接著處理
+   * @param {object|null} child 開好的單（null＝開不成，error 是原因）
+   */
+  function childSpawned(original, taskId, child, error = '') {
+    const def = findTask(original, taskId);
+    if (!def || original.tasks?.[taskId]?.status !== 'active') return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const st = rec.tasks[taskId];
+    const out = newOut();
+    delete st.spawning;
+    if (!child) {
+      rec.history.push({ ...systemEntry(def), action: 'spawn', note: `沒辦法開單：${error}` });
+      subflowFailed(rec, def, st, out, `「${def.label}」沒辦法開單：${error}`);
+    } else {
+      st.child = { id: child.id, workflowId: child.workflowId, name: child.snapshot?.name || '' };
+      rec.history.push({ ...systemEntry(def), action: 'spawn', note: `開了一張「${st.child.name}」${child.id}${def.wait === false ? '' : '，等它辦完'}`, child: st.child });
+      out.notifications.push({ userId: rec.applicantId, recordId: child.id, text: `【${rec.snapshot.name}】${rec.id}｜🧩 已經幫你開了一張「${st.child.name}」${child.id}` });
+      if (def.wait === false) { st.status = 'done'; advance(rec, out); } else if (SUBFLOW_ENDED.includes(child.status)) finishChild(rec, def, st, child, out);
+    }
+    rec.updatedAt = now();
+    return { record: rec, ...out };
+  }
+  /** 🧩 開出去的那張結束了：辦完 → 這一步完成往下；被駁回、撤回、作廢 → 這一步算被駁回 */
+  function childDone(original, child) {
+    const hit = activeTasks(original).find(({ state }) => state.child?.id === child?.id);
+    if (!hit || !SUBFLOW_ENDED.includes(child.status)) return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const out = newOut();
+    finishChild(rec, hit.def, rec.tasks[hit.def.id], child, out);
+    rec.updatedAt = now();
+    return { record: rec, ...out };
+  }
+  function finishChild(rec, def, st, child, out) {
+    const text = `「${st.child?.name || child.snapshot?.name || ''}」${child.id}`;
+    if (child.status === 'COMPLETED') {
+      rec.history.push({ ...systemEntry(def), action: 'subdone', note: `${text} 辦完了` });
+      st.status = 'done';
+      advance(rec, out);
+      return;
+    }
+    const why = { REJECTED: '被駁回了', WITHDRAWN: '撤回了', VOIDED: '作廢了' }[child.status] || '沒有辦成';
+    rec.history.push({ ...systemEntry(def), action: 'subfail', note: `${text} ${why}` });
+    subflowFailed(rec, def, st, out, `${text} ${why}`);
+  }
+  /** 🧩 子流程沒辦成：後面有「那張被駁回」的路就走（走完算駁回），沒有就整張結束、告訴申請人 */
+  function subflowFailed(rec, def, st, out, note) {
+    if (laterRoutesReject(rec, def)) {
+      st.status = 'done';
+      st.result = 'rejected';
+      rec.rejected = { taskId: def.id, label: def.label };
+      advance(rec, out);
+      return;
+    }
+    st.status = 'rejected';
+    st.result = 'rejected';
+    Object.values(rec.tasks).forEach((s) => { if (s.status === 'active') s.status = 'cancelled'; });
+    rec.status = 'REJECTED';
+    out.notifications.push({ userId: rec.applicantId, recordId: rec.id, text: `【${rec.snapshot.name}】${rec.id}｜${note}，這張單結束了` });
+    out.events.push({ type: 'reject', recordId: rec.id, label: def.label });
+    if (rec.snapshot.archive?.include_rejected) archiveRecord(rec, out);
+  }
+
   const newOut = () => ({ notifications: [], events: [], rotations: {}, sequences: {}, stock: [] });
 
   /**
@@ -454,9 +780,11 @@ export function createEngine({
    * @param {{ id: string, workflow: object, data: object, user: object, unit?: object|null, quota?: object|null }} p
    *   data 須已通過 validateFormData；quota 為 checkQuota 的結果（超量時另含 reason、supervisors）
    */
-  function create({ id, workflow, data, user, unit = null, quota = null, previous = null, warehouseId = '', filedBy = null }) {
+  function create({ id, workflow, data, user, unit = null, quota = null, previous = null, warehouseId = '', filedBy = null, timeHits = null, parent = null }) {
     if (!workflow) throw Errors.notFound('找不到流程');
-    if (!access.canStart(user, workflow.id)) throw Errors.forbidden('您沒有發起此流程的權限，或流程已停用');
+    // 🧩 別的單開的（子流程）：流程設計的人決定的，不看「誰可以申請」
+    const link = parent || previous?.parent || null; // 補正後重新送出：還是那張單開的
+    if (!link && !access.canStart(user, workflow.id)) throw Errors.forbidden('您沒有發起此流程的權限，或流程已停用');
     const t = now();
     const name = displayName(user);
     const record = {
@@ -467,6 +795,10 @@ export function createEngine({
       createdAt: t, updatedAt: t,
       history: [{ stageIndex: -1, taskId: 'form', type: 'FORM', label: '建立單據', actorId: user.id, actorName: name, time: t, action: 'submit', note: '' }],
     };
+    if (link) {
+      record.parent = { id: link.id, taskId: link.taskId, name: link.name || '' };
+      if (parent) record.history[0].note = `由「${parent.name || ''}」${parent.id} 開的`;
+    }
     // 🤝 幫別人填單：申請人是 Y（審核、通知、上限都照 Y），送出的是 X
     const by = filedBy && filedBy.id !== user.id ? filedBy : null;
     if (by) {
@@ -479,15 +811,17 @@ export function createEngine({
       const { supervisors, supervisorNames, ...info } = quota;
       record.quota = info;
       if (quota.over) {
-        // 超量：保留申請資訊，並在流程最前面加一關「超量審核」給單位主管
-        record.quota.decision = 'pending';
-        record.history[0].note = `超量申請：${quotaSummary(quota)}｜需求說明：${quota.reason}`;
-        record.snapshot.stages.unshift({ tasks: [{
-          id: QUOTA_TASK_ID, type: 'APPROVE', label: '超量審核', gate: 'quota',
-          assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true, exclude_applicant: true,
-        }] });
+        // 超量：保留申請資訊；流程圖上「📊 超過單位上限 → 審核」那一關＝超量審核（預設給單位主管；設計的人也可以改成 🚫 駁回）
+        if (record.snapshot.stages.some((st) => st.tasks.some((t) => isQuotaGate(t, st)))) record.quota.decision = 'pending';
+        record.history[0].note = `超量申請：${quotaSummary(quota)}${quota.reason ? `｜需求說明：${quota.reason}` : ''}`;
       }
     }
+    // 🚦 ⏱️ 時間規則、🧾 重複、➕ 累計：送出時算好（哪幾條不符合、跟哪一筆撞），箭頭上的條件照這個判斷
+    if (timeHits && Object.keys(timeHits).length) record.timeHits = timeHits;
+    // 🙋 申請人是誰（人、職稱、單位、層級）：送出時照當時的組織算好
+    const whoRules = record.snapshot.stages.flatMap((st) => [st, ...st.tasks]).flatMap((x) => leafRules(x.when)).filter((r) => r.field === WHO_FIELD);
+    if (whoRules.length) record.whoHits = Object.fromEntries(whoRules.map((r) => [whoSig(r), (r.value || []).some((slot) => slotMatches(slot, user, record, org))]));
+    matchFieldPeople(record, record.snapshot.fields || []);
     if (previous) {
       // 補正後重新送出：同一個單號；原本的紀錄都留著，接著寫「補正後重新送出（改了哪些）」，再從第一關重新跑
       const changes = changedFields(workflow, previous.data, data);
@@ -541,6 +875,23 @@ export function createEngine({
     // 🤝 別人幫他填的：讓申請人知道有這張單（之後的進度照樣通知他）
     if (record.filedBy) send(record, users().filter((u) => u.id === record.applicantId), `【${record.snapshot.name}】${record.id}｜🤝 ${record.filedBy.name}幫你送出了申請：${fullSummaryOf(record)}`, out);
     advance(record, out);
+    if (record.autoRejected) {
+      // 🚫 還沒有人經手就走到「駁回」＝送出時就擋下來（不產生單據），申請人當場看到原因、可以改了再送
+      const msg = `🚫 不能送出：${record.autoRejected.reason}`;
+      const keys = new Set();
+      const stage = record.snapshot.stages[record.stageIndex];
+      // 同一階段好幾條駁回都符合的（原因一起講了）：欄位也都標出來
+      const defs = (stage?.tasks || []).filter((t) => t.type === 'REJECT' && (t.id === record.autoRejected.taskId
+        || (!t.otherwise && t.when?.length && whenMet([...(stage.when || []), ...t.when], record, record.snapshot.fields))));
+      const rules = leafRules([...(stage?.when || []), ...defs.flatMap((t) => t.when || [])]).filter((r) => ruleMet(r, record, record.snapshot.fields));
+      const has = (k) => record.snapshot.fields.some((f) => f.key === k);
+      rules.forEach((r) => {
+        // 標在用到的欄位下面：比的那一欄、重複的那幾欄、累計的那一欄
+        [r.field, r.ref, r.key, ...(r.keys || [])].filter((k) => k && has(k)).forEach((k) => keys.add(k));
+        if (r.field === QUOTA_FIELD && record.snapshot.quota?.item_field) keys.add(record.snapshot.quota.item_field);
+      });
+      throw Errors.invalid(msg, { autoReject: true, time: rules.some((r) => String(r.field).startsWith('@time:')), ...Object.fromEntries([...keys].map((k) => [k, msg])) });
+    }
     return { record, ...out };
   }
 
@@ -615,6 +966,7 @@ export function createEngine({
       const { ok, data: filled, errors } = validateFormData(rec.snapshot, data || {}, { step: taskId });
       if (!ok) throw Errors.invalid('請先填好這一步要填的欄位', errors);
       Object.assign(rec.data, filled);
+      matchFieldPeople(rec, fillFields); // 👤 途中填的人：後面的步驟可能要交給他
       applyCalcs(rec.snapshot.fields || [], rec.data); // 🧮 途中填的數字也會影響計算欄位
       entry.filled = fillFields.map((f) => ({ key: f.key, label: f.label, text: fieldText(f, filled[f.key]) })).filter((x) => x.text);
     }
@@ -632,7 +984,7 @@ export function createEngine({
       });
       if (set.length) entry.deadlines = set;
     }
-    if (def.gate === 'quota' && rec.quota && (decision === 'approve' || decision === 'reject')) {
+    if (quotaGate(rec, def) && rec.quota?.over && (decision === 'approve' || decision === 'reject')) {
       // 超量審核的結果永久保留在單據上（核准也留紀錄）
       Object.assign(rec.quota, {
         decision: decision === 'approve' ? 'approved' : 'rejected',
@@ -678,7 +1030,11 @@ export function createEngine({
         delete st.override; // 逾時轉給別人的那一位處理完了
         if (sequential) {
           st.pointer++;                 // 換下一位審核
-          skipRepeatedApprovers(rec, def, st);
+          for (let p = -1; p !== st.pointer;) { // 同一人自動通過、沒有這一層主管跳過，交替到停為止
+            p = st.pointer;
+            skipRepeatedApprovers(rec, def, st);
+            skipMissingSupervisors(rec, def, st);
+          }
         }
         if (sequential && st.pointer < st.slots.length) announceTurn(rec, def, st, out);
         else { st.baseDone = true; announceExtras(rec, def, st, out); }
@@ -692,6 +1048,12 @@ export function createEngine({
       rec.history.push({ ...entry, action: 'execute', ...(stockNote ? { stock: stockNote } : {}) });
       st.status = 'done';
       advance(rec, out);
+    } else if (def.type === 'EXECUTE' && decision === 'fail') {
+      // 🛠️ 無法處理（例：零件停產、場地不能借）：後面有「無法處理」的路就改走那裡，沒有就結束、告訴申請人原因
+      if (!def.can_fail) throw Errors.invalid('此步驟不支援這個動作');
+      if (!note) throw Errors.invalid('請說明為什麼無法處理（申請人會看到）');
+      rec.history.push({ ...entry, action: 'fail', label: def.label, failText: def.fail_text || '無法處理' });
+      failTask(rec, def, st, out, note);
     } else if (def.type === 'CONFIRM' && decision === 'confirm') {
       const hadProblem = st.problem;
       // 扣庫存掛在這一步：確認沒問題時扣（例如申請人按「已領到」）
@@ -702,7 +1064,7 @@ export function createEngine({
       if (hadProblem) {
         // 之前回報過問題 → 告訴處理的人「已經確認沒問題了」
         const to = problemRecipients(rec, def).filter((u) => u.id !== user.id);
-        send(rec, to, `【${rec.snapshot.name}】${rec.id}｜👍 ${actorName}已確認「${def.label}」沒問題了`, out);
+        send(rec, to, `【${rec.snapshot.name}】${rec.id}｜👍 ${actorName}${actText('已', '確認', def.label)}，沒問題了`, out);
       }
       advance(rec, out);
     } else if (def.type === 'CONFIRM' && decision === 'problem') {
@@ -748,7 +1110,7 @@ export function createEngine({
     if (usesUnitSupervisor(tdef)) syncChain(rec);
     rec.tasks[to] = st;
     const verb = { APPROVE: '審核', CONFIRM: '確認' }[tdef.type] || '處理';
-    announceTurn(rec, tdef, st, out, { lead: `↩ ${actorName}從「${def.label}」退回，請重新${verb}「${tdef.label}」`, tail: `｜💬 ${entry.note}` });
+    announceTurn(rec, tdef, st, out, { lead: `↩ ${actorName}從「${def.label}」退回，${actText('請重新', verb, tdef.label)}`, tail: `｜💬 ${entry.note}` });
     const others = waiting.filter((u, i) => waiting.findIndex((x) => x.id === u.id) === i);
     if (others.length) send(rec, others, `【${rec.snapshot.name}】${rec.id}｜已退回到「${tdef.label}」重新處理，先不用處理；輪到時會再通知`, out);
     out.events.push({ type: 'return', recordId: rec.id, label: def.label, to: tdef.label });
@@ -862,7 +1224,7 @@ export function createEngine({
       stageIndex: def.stageIndex, taskId, type: def.type, label: def.label,
       actorId: user.id, actorName, time: t, action: 'remind', note, names,
     });
-    send(rec, people, `【${rec.snapshot.name}】${rec.id}｜🔔 ${actorName}請你確認「${def.label}」：${fullSummaryOf(rec)}${note ? `｜${note}` : ''}`, out);
+    send(rec, people, `【${rec.snapshot.name}】${rec.id}｜🔔 ${actorName}${actText('請你', '確認', def.label)}：${fullSummaryOf(rec)}${note ? `｜${note}` : ''}`, out);
     out.events.push({ type: 'remind', recordId: rec.id, label: def.label, names });
     rec.updatedAt = t;
     return { record: rec, ...out };
@@ -873,11 +1235,11 @@ export function createEngine({
    * @param {object} original 目前的單據（RETURNED）
    * @param {{ workflow: object, data: object, user: object, unit?: object|null, quota?: object|null }} p 跟 create 一樣
    */
-  function resubmit(original, { workflow, data, user, unit = null, quota = null, warehouseId = '' }) {
+  function resubmit(original, { workflow, data, user, unit = null, quota = null, warehouseId = '', timeHits = null }) {
     if (!original?.snapshot) throw Errors.notFound('找不到此單據');
     if (original.status !== 'RETURNED') throw Errors.conflict('這張單現在不是「退回補正」，不能重新送出');
     if (original.applicantId !== user.id) throw Errors.forbidden('只有申請人可以補正後重新送出');
-    return create({ id: original.id, workflow, data, user, unit, quota, previous: original, warehouseId });
+    return create({ id: original.id, workflow, data, user, unit, quota, previous: original, warehouseId, timeHits });
   }
 
   /**
@@ -887,7 +1249,7 @@ export function createEngine({
     const plain = resolveSlots(slots.filter((x) => x !== ASSIGNEE_SUPERVISOR), users(), rec, org);
     if (!slots.includes(ASSIGNEE_SUPERVISOR)) return plain;
     const doing = currentAssignees(rec, def, st);
-    const ids = new Set(doing.flatMap((u) => chainOf(u.unitId, u.id)[0] || []));
+    const ids = new Set(doing.flatMap((u) => nearestSupervisors(chainOf(u.unitId, u.id))));
     doing.forEach((u) => ids.delete(u.id));
     const bosses = users().filter((u) => u.active && ids.has(u.id));
     return [...new Map([...plain, ...bosses].map((u) => [u.id, u])).values()];
@@ -926,12 +1288,14 @@ export function createEngine({
       const entry = { ...systemEntry(def), action: 'timeout', note, ...(to.level > 0 ? { level: to.level + 1 } : {}) };
       const verb = { APPROVE: '審核', CONFIRM: '確認' }[def.type] || '處理';
       const late = `已經 ${to.after} ${to.unit === 'hour' ? '小時' : '天'}沒有${verb}`;
+      // 💬 流程設計的人自己寫的話（可以放變數）：取代預設的說法，後面一樣接單據摘要
+      const own = to.text ? `【${rec.snapshot.name}】${rec.id}｜⏰ ${fillHead(rec, to.text)}：${fullSummaryOf(rec)}` : '';
       if (to.action === 'reassign' && targets.length) {
         st.override = targets.map((u) => u.id);
         remember(rec, targets);
         watch(rec, targets);
         rec.history.push({ ...entry, note: `${note}（${deputies.length ? '職務代理人' : '指定的人'}）`, names: targets.map(displayName).join('、') });
-        send(rec, targets, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}（原本：${before.map(displayName).join('、') || '未指定'}），轉給你${verb}：${fullSummaryOf(rec)}`, out);
+        send(rec, targets, own || `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}（原本：${before.map(displayName).join('、') || '未指定'}），轉給你${verb}：${fullSummaryOf(rec)}`, out);
         send(rec, before.filter((u) => !targets.some((x) => x.id === u.id)), `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」${late}，已轉給 ${targets.map(displayName).join('、')} ${verb}`, out);
       } else if (to.action === 'notify' && !targets.length) {
         // 要通知的人一個都找不到（例如負責的人沒有主管）：至少再提醒負責的人一次
@@ -944,7 +1308,7 @@ export function createEngine({
       } else if (to.action === 'remind' || to.action === 'notify') {
         const people = to.action === 'remind' ? currentAssignees(rec, def, st) : targets;
         const verb = { APPROVE: '審核', CONFIRM: '確認' }[def.type] || '處理';
-        send(rec, people, `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」已經 ${to.after} ${to.unit === 'hour' ? '小時' : '天'}沒有${verb}${to.action === 'remind' ? '，請盡快處理' : `（負責：${currentAssignees(rec, def, st).map(displayName).join('、') || '未指定'}）`}：${fullSummaryOf(rec)}`, out);
+        send(rec, people, own || `【${rec.snapshot.name}】${rec.id}｜⏰「${def.label}」已經 ${to.after} ${to.unit === 'hour' ? '小時' : '天'}沒有${verb}${to.action === 'remind' ? '，請盡快處理' : `（負責：${currentAssignees(rec, def, st).map(displayName).join('、') || '未指定'}）`}：${fullSummaryOf(rec)}`, out);
         rec.history.push(entry);
       } else if (to.action === 'reject' && def.type === 'APPROVE') {
         rec.history.push({ ...entry, action: 'reject', note: `${note}（逾時沒有審核）` });
@@ -963,7 +1327,69 @@ export function createEngine({
     return { record: rec, ...out };
   }
 
-  return { create, act, remind, resubmit, checkTimeouts, addSigner, removeSigner };
+  /**
+   * ⏭ 已經卡在「沒有人負責」的主管審核（改版前送出的）：申請人沒有主管 → 照新的規則跳過
+   *   只在升級時跑一次（不要平常一直檢查：管理員改主管改到一半，不能被當成「沒有主管」自動通過）
+   * @returns {{ record, notifications, events } | null} 沒有要跳過的 → null
+   */
+  function passMissingSupervisors(original) {
+    if (!['PENDING', 'IN_PROGRESS'].includes(original?.status)) return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const out = newOut();
+    const sys = { id: 'system', name: '系統' };
+    let changed = false;
+    activeTasks(rec).forEach(({ def }) => {
+      const st = rec.tasks[def.id];
+      if (st?.status !== 'active' || def.type !== 'APPROVE' || st.baseDone || st.override?.length) return;
+      if (usesUnitSupervisor(def)) syncChain(rec);
+      const before = st.pointer;
+      if (def.mode === 'sequential') {
+        skipMissingSupervisors(rec, def, st);
+        if (st.pointer === before) return;
+        changed = true;
+        if (st.pointer < st.slots.length) { announceTurn(rec, def, st, out); return; }
+      } else {
+        const slots = def.mode === 'round_robin' ? def.assignees : st.slots;
+        if (!slots.length || !slots.every(isSupervisorSlot) || baseAssignees(rec, def, { ...st, slots: [...slots] }).length) return;
+        changed = true;
+        const note = noSupervisorNote(rec, slots[0]);
+        st.approvals.push({ userId: 'system', name: '系統', time: now(), note, auto: true });
+        rec.history.push({ ...systemEntry(def), action: 'approve', auto: true, note });
+        if (quotaGate(rec, def) && rec.quota?.over) Object.assign(rec.quota, { decision: 'approved', decidedById: 'system', decidedBy: '系統', decidedAt: now(), decisionNote: note });
+      }
+      st.baseDone = true;
+      st.noSupervisor = true;
+      st.unassigned = false;
+      finishApprove(rec, def, st, out, sys);
+    });
+    if (!changed) return null;
+    rec.updatedAt = now();
+    return { record: rec, ...out };
+  }
+
+  /**
+   * 👤 已經在等的審核（改版前送出的）：同一個人剛在前一關核准過 → 照新的規則自動通過（只在升級時跑一次）
+   * @returns {{ record, notifications, events } | null}
+   */
+  function passRepeatedApprovers(original) {
+    if (!['PENDING', 'IN_PROGRESS'].includes(original?.status)) return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const out = newOut();
+    let changed = false;
+    activeTasks(rec).forEach(({ def }) => {
+      const st = rec.tasks[def.id];
+      if (st?.status !== 'active' || def.type !== 'APPROVE' || st.approvals.some((a) => !a.skipped) || (st.extra || []).length) return;
+      if (usesUnitSupervisor(def)) syncChain(rec);
+      const before = st.pointer;
+      if (passRepeatedApprover(rec, def, st, out)) { changed = true; st.unassigned = false; advance(rec, out); return; }
+      if (st.pointer !== before) { changed = true; announceTurn(rec, def, st, out); }
+    });
+    if (!changed) return null;
+    rec.updatedAt = now();
+    return { record: rec, ...out };
+  }
+
+  return { create, act, remind, resubmit, checkTimeouts, wakeHeld, addSigner, removeSigner, passMissingSupervisors, passRepeatedApprovers, childSpawned, childDone };
 }
 
 /** 改了哪些欄位：「數量：5 → 3」 */

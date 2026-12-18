@@ -3,16 +3,18 @@
  */
 import { cleanCalc, calcRefs } from '../domain/calc.js';
 import { APPROVE_MODES, EXECUTE_MODES, CONFIRM_MODES } from '../domain/constants.js';
-import { APPLICANT, EVERYONE, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, APPLICANT_UNIT, ASSIGNEE_SUPERVISOR, parseSlot } from '../domain/assignees.js';
+import { APPLICANT, EVERYONE, UNIT_SUPERVISOR, WAREHOUSE_MANAGERS, APPLICANT_UNIT, ASSIGNEE_SUPERVISOR, parseSlot, fieldSlotKeys } from '../domain/assignees.js';
 import { TITLE_MAX, RANK_NAME_MAX } from '../domain/org.js';
 import { QUOTA_TASK_ID } from '../domain/units.js';
 import { templateFromFlow, BUILTIN_TEMPLATES } from '../domain/workflow-templates.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { DEDUCT_TYPES } from '../domain/workflows.js';
 import { toMultiItem } from '../domain/item-lines.js';
-import { cleanWhen, cleanTimeout, stageElse, taskElse } from '../domain/conditions.js';
+import { cleanWhen, cleanTimeout, stageElse, taskElse, isTimeRule, timeTypeOf, QUOTA_FIELD, describeRule, TIME_COND_LABEL, leafRules, needOf, timeoutLevels } from '../domain/conditions.js';
 import { FILE_LIMITS } from '../domain/attachments.js';
 import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, varNames, knownVar, varFields } from '../domain/notify-vars.js';
+import { subflowTargets, subflowMissing } from '../domain/subflow.js';
+import { cleanConflict, conflictOn, RULE_TYPES } from '../domain/conflicts.js';
 
 export const FIELD_TYPES = {
   text: '一行文字',
@@ -48,9 +50,9 @@ const cleanRegisterMap = (raw) => {
 const LIMITS = { fields: 100, stages: 100, tasksPerStage: 20, slots: 100, options: 200, warehouses: 20 };
 const str = (v) => String(v ?? '').trim();
 /** 可以自訂的按鈕、通知文字（沒填＝預設：核准、駁回、有問題、「請審核「步驟名稱」」）；通知文字可以放 {下週三} 等變數，放寬到 100 字 */
-export const TEXT_MAX = { approve_text: 10, reject_text: 10, return_text: 10, problem_text: 10, notify_text: NOTIFY_TEXT_MAX, reject_notify: NOTIFY_TEXT_MAX, return_notify: NOTIFY_TEXT_MAX };
+export const TEXT_MAX = { approve_text: 10, reject_text: 10, return_text: 10, problem_text: 10, fail_text: 10, notify_text: NOTIFY_TEXT_MAX, reject_notify: NOTIFY_TEXT_MAX, return_notify: NOTIFY_TEXT_MAX };
 const TEXT_NAMES = {
-  approve_text: '核准按鈕文字', reject_text: '駁回按鈕文字', return_text: '退回按鈕文字', problem_text: '「有問題」按鈕文字',
+  approve_text: '核准按鈕文字', reject_text: '駁回按鈕文字', return_text: '退回按鈕文字', problem_text: '「有問題」按鈕文字', fail_text: '「無法處理」按鈕文字',
   notify_text: '通知內容', reject_notify: '駁回時通知申請人的話', return_notify: '退回時通知申請人的話',
 };
 const int = (v, fallback) => (Number.isInteger(Number(v)) && String(v).trim() !== '' ? Number(v) : fallback);
@@ -65,7 +67,7 @@ export const newFieldKey = () => newId('f');
  * @param {{ userIds: string[], unitIds?: string[]|null, rankIds?: string[]|null, allowApplicantUnit?: boolean }} opts
  *   unitIds / rankIds：依單位與層級指定時檢查存在（null = 不檢查，例如前端）；allowApplicantUnit：「申請人單位的…」只用在審核、處理、通知
  */
-export function cleanSlots(slots, { userIds, unitIds = null, rankIds = null, allowApplicant = false, allowEveryone = false, allowUnitSupervisor = false, allowWarehouseManagers = false, allowApplicantUnit = false, allowAssigneeSupervisor = false }) {
+export function cleanSlots(slots, { userIds, unitIds = null, rankIds = null, allowApplicant = false, allowEveryone = false, allowUnitSupervisor = false, allowWarehouseManagers = false, allowApplicantUnit = false, allowAssigneeSupervisor = false, fieldKeys = null }) {
   const out = [];
   const okUnit = (id) => !!id && (!unitIds || unitIds.includes(id));
   const okRank = (id) => !!id && (!rankIds || rankIds.includes(id));
@@ -81,6 +83,7 @@ export function cleanSlots(slots, { userIds, unitIds = null, rankIds = null, all
       || (kind === UNIT_SUPERVISOR && allowUnitSupervisor && (!value || /^[2-5]$/.test(value))) // 往上第 2～5 層主管
       || (kind === WAREHOUSE_MANAGERS && allowWarehouseManagers)
       || (kind === ASSIGNEE_SUPERVISOR && allowAssigneeSupervisor) // ⏰ 逾時：負責這一步的人的主管
+      || (kind === 'field' && !!fieldKeys && fieldKeys.includes(value)) // 👤 表單裡填的人（姓名欄位）
       || (kind === EVERYONE && allowEveryone);
     if (ok && !out.includes(slot)) out.push(slot);
   }
@@ -198,6 +201,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
   if (!summaryFields.length && fields[0]) summaryFields = [fields[0].key];
 
   /* ---------- 階段與步驟 ---------- */
+  const fieldKeys = fields.filter((f) => f.type === 'person').map((f) => f.key); // 👤 可以「交給表單裡填的人」的欄位
   const rawStages = Array.isArray(input.stages) ? input.stages : [];
   if (rawStages.length > LIMITS.stages) errors.push(`流程階段最多 ${LIMITS.stages} 個`);
   const taskIds = new Set();
@@ -228,15 +232,38 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
       else if (registerIds && !registerIds.includes(registerId)) errors.push(`${n}：選的登記表不在了（或已停用），請重新選擇`);
       return { id, type: 'REGISTER', label, register_id: registerId, register_map: cleanRegisterMap(t.register_map) };
     }
+    if (t.type === 'SUBFLOW') {
+      // 🧩 開另一張單（申請人一樣）：要選哪個業務；那邊必填的欄位要從這張帶過去
+      const wid = str(t.workflow_id);
+      const target = wid ? others.find((w) => w.id === wid && !w.deleted) : null;
+      if (!wid) errors.push(`${n}：請選要開哪一個業務的單`);
+      else if (existing && wid === existing.id) errors.push(`${n}：不能開自己這個業務的單（會一直開下去）`);
+      else if (!target) errors.push(`${n}：要開的業務不在了，請重新選`);
+      const map = {};
+      Object.entries(t.field_map && typeof t.field_map === 'object' ? t.field_map : {}).forEach(([to, from]) => {
+        const toOk = !target || subflowTargets(target.fields).some((f) => f.key === to);
+        const fromOk = from === '@id' || from === '@applicant' || fields.some((f) => f.key === from);
+        if (toOk && from && fromOk) map[to] = from;
+      });
+      if (target) {
+        const miss = subflowMissing({ field_map: map }, target.fields);
+        if (miss.length) errors.push(`${n}：「${target.name}」的${miss.map((f) => `「${f.label}」`).join('、')}是必填，要從這張單帶過去（在「帶過去的資料」選）`);
+      }
+      return { id, type: 'SUBFLOW', label, workflow_id: wid, field_map: map, wait: t.wait !== false };
+    }
+    if (t.type === 'REJECT') {
+      // 🚫 駁回：走到就駁回（要接在條件後面，下面檢查）；reject_notify＝給申請人看的原因（沒填＝哪個條件不符合）
+      return customTexts({ id, type: 'REJECT', label }, t, n, ['reject_notify']);
+    }
     if (t.type === 'NOTIFY') {
-      const targets = cleanSlots(t.targets, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true });
+      const targets = cleanSlots(t.targets, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, fieldKeys });
       if (!targets.length) errors.push(`${n}：請選擇要通知誰（不需要通知就刪除這個步驟）`);
       return customTexts({ id, type: 'NOTIFY', label, targets }, t, n, ['notify_text']);
     }
     if (t.type === 'APPROVE' || t.type === 'EXECUTE') {
       const isApprove = t.type === 'APPROVE';
       const modes = isApprove ? APPROVE_MODES : EXECUTE_MODES;
-      const assignees = cleanSlots(t.assignees, { userIds, ...org, allowApplicant: !isApprove, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true });
+      const assignees = cleanSlots(t.assignees, { userIds, ...org, allowApplicant: !isApprove, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, fieldKeys });
       if (!assignees.length) errors.push(`${n}：請指定${isApprove ? '審核人' : '處理人'}`);
       if (assignees.length > LIMITS.slots) errors.push(`${n}：最多 ${LIMITS.slots} 位`);
       const mode = modes[t.mode] ? t.mode : null;
@@ -246,12 +273,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
         const actionText = str(t.action_text) || '完成';
         if (actionText.length > 10) errors.push(`${n}：按鈕文字最多 10 字`);
         Object.assign(out, { action_text: actionText, require_note: !!t.require_note });
+        if (t.can_fail) out.can_fail = true; // 🛠️ 可以按「無法處理」（要寫原因）：後面有「無法處理」的路就改走，沒有就結束
       }
-      return customTexts(out, t, n, isApprove ? ['approve_text', 'reject_text', 'return_text', 'notify_text', 'reject_notify', 'return_notify'] : ['return_text', 'notify_text', 'return_notify']);
+      return customTexts(out, t, n, isApprove ? ['approve_text', 'reject_text', 'return_text', 'notify_text', 'reject_notify', 'return_notify'] : ['return_text', 'notify_text', 'return_notify', ...(t.can_fail ? ['fail_text'] : [])]);
     }
     if (t.type === 'CONFIRM') {
       // 確認：例如「申請人確認已領到」；有問題時通知前一步的經手人，另外也可以指定要通知誰
-      const slotOpts = { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true };
+      const slotOpts = { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, fieldKeys };
       const assignees = cleanSlots(t.assignees, slotOpts);
       if (!assignees.length) errors.push(`${n}：請指定由誰確認`);
       if (assignees.length > LIMITS.slots) errors.push(`${n}：最多 ${LIMITS.slots} 位`);
@@ -261,7 +289,11 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
       if (actionText.length > 10) errors.push(`${n}：按鈕文字最多 10 字`);
       const problemNotify = cleanSlots(t.problem_notify, slotOpts);
       if (problemNotify.length > LIMITS.slots) errors.push(`${n}：有問題時通知的對象最多 ${LIMITS.slots} 個`);
-      return customTexts({ id, type: 'CONFIRM', label, assignees, mode, action_text: actionText, problem_notify: problemNotify, notify_assignee: t.notify_assignee !== false }, t, n, ['problem_text', 'notify_text']);
+      // ⏳ 等到某個日期過了才請他確認（請假「結束日期」過了才請申請人按「已銷假」）：要是申請時就填的日期欄位
+      const waitField = str(t.wait_field);
+      const waitOk = !waitField || fields.some((f) => f.key === waitField && f.type === 'date' && !f.fill_at);
+      if (!waitOk) errors.push(`${n}：要等的日期欄位不在了（或不是申請時填的日期），請重新選`);
+      return customTexts({ id, type: 'CONFIRM', label, assignees, mode, action_text: actionText, problem_notify: problemNotify, notify_assignee: t.notify_assignee !== false, ...(waitField && waitOk ? { wait_field: waitField } : {}) }, t, n, ['problem_text', 'notify_text']);
     }
     errors.push(`${where}：步驟類型無效`);
     return null;
@@ -281,7 +313,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
         if (t.otherwise) out.otherwise = true; // 🔀 同一階段的分岔都不符合才做
         // ⏰ 逾時（放太久沒人處理）
         if (t.timeout) {
-          const { timeout, errors: te } = cleanTimeout(t.timeout, out.type, (slots) => cleanSlots(slots, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, allowAssigneeSupervisor: true }));
+          const { timeout, errors: te } = cleanTimeout(t.timeout, out.type, (slots) => cleanSlots(slots, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, allowAssigneeSupervisor: true, fieldKeys }));
           te.forEach((e) => errors.push(`${where}「${out.label}」：${e}`));
           if (timeout) out.timeout = timeout;
         }
@@ -293,7 +325,8 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
   const everyTask = stages.flatMap((st) => st.tasks);
   stages.forEach((st, si) => {
     const earlier = stages.slice(0, si).flatMap((x) => x.tasks);
-    const opt = { unitIds, tasks: earlier, allTasks: everyTask };
+    // ⏱️ 時間、📊 上限的設定在後面整理，這裡只檢查條件本身（有沒有設定時間、開數量管控，最後再看）
+    const opt = { unitIds, tasks: earlier, allTasks: everyTask, self: existing?.id ? `wf:${existing.id}` : '' };
     const raw = st.raw;
     delete st.raw;
     if (raw?.when?.length) {
@@ -320,12 +353,21 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     }
     if (raw.else === 'skip' && st.when?.length) st.else = 'skip';
     if (raw.branch_else === 'skip') st.branch_else = 'skip';
+    // 🤝 同時的好幾個步驟：其中幾個完成就往下（剩下的不用做）
+    if (raw.need !== undefined && raw.need !== null && raw.need !== '') {
+      const n = needOf({ ...st, need: raw.need === 'any' ? 1 : raw.need });
+      if (n) st.need = n;
+    }
     st.tasks.forEach((t) => {
       if (!t.otherwise) return;
       if (t.when?.length) { errors.push(`「${t.label}」是「否則」的步驟，不用再寫條件`); delete t.otherwise; }
       else if (!st.tasks.some((x) => !x.otherwise && x.when?.length)) { errors.push(`「${t.label}」是「否則」的步驟，但同一階段沒有寫條件的分岔`); delete t.otherwise; }
     });
   });
+  // 🚫 駁回要接在條件後面（或是「否則」的路），不然每一張都會被駁回
+  stages.forEach((st, si) => st.tasks.forEach((t) => {
+    if (t.type === 'REJECT' && !(st.when?.length || t.when?.length || st.otherwise || t.otherwise)) errors.push(`階段 ${si + 1}「${t.label}」：駁回前面要有條件（例如「⏱️ 同一個人時間重疊」），不然每一張都會被駁回`);
+  }));
   stages.forEach((st, si) => {
     if (stageElse(stages, si) === 'open') errors.push(`進到階段 ${si + 1} 的箭頭有條件（${st.tasks.map((t) => `「${t.label}」`).join('')}）：請設定不符合時怎麼走（加「否則」要做的步驟，或直接往下走）`);
     if (taskElse(st) === 'open') errors.push(`階段 ${si + 1} 有分岔的條件：請設定都不符合時怎麼走（加「否則」要做的步驟，或都不符合就不做）`);
@@ -337,6 +379,18 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     const earlier = stages.slice(0, si).flatMap((x) => x.tasks).filter((t) => FILL_TASK_TYPES.includes(t.type));
     st.tasks.forEach((t) => {
       if (t.timeout?.set_by && !earlier.some((e) => e.id === t.timeout.set_by)) errors.push(`「${t.label}」的逾時：期限要由前面階段的審核、處理或確認的人定（或改成流程固定）`);
+    });
+  });
+
+  // 👤 交給表單裡填的人：那一欄要在這一步之前就填好（申請時填，或前面階段的人填）
+  stages.forEach((st, si) => {
+    const earlier = new Set(stages.slice(0, si).flatMap((x) => x.tasks).map((t) => t.id));
+    st.tasks.forEach((t) => {
+      const keys = fieldSlotKeys({ stages: [{ tasks: [t] }] });
+      keys.forEach((k) => {
+        const f = fields.find((x) => x.key === k);
+        if (f?.fill_at && !earlier.has(f.fill_at)) errors.push(`「${t.label}」交給「${f.label}」填的人：「${f.label}」要在這一步之前填好（申請時填，或前面階段的人填）`);
+      });
     });
   });
 
@@ -366,13 +420,21 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
       errors.push(`${where}用到「${f.label}」，但要到「${fillable.get(f.fill_at)?.label || '後面的步驟'}」才填；請把「${t.label}」放到那一步後面（下一個階段）`);
     });
   })));
-  stages.forEach((st, si) => [[st.when, `進到階段 ${si + 1} 的箭頭`], ...st.tasks.map((t) => [t.when, `分岔到「${t.label}」的箭頭`])].forEach(([when, where]) => (when || []).forEach((r) => {
-    const f = fields.find((x) => x.key === r.field);
-    // 🧮 計算欄位：看公式用到的欄位裡最晚填的那個
-    const late = f?.type === 'calc' ? lateSource(f) : f;
-    if (late?.fill_at && stageOfTask.has(late.fill_at) && stageOfTask.get(late.fill_at) >= si) {
-      errors.push(`${where}用到「${f.label}」，但${late === f ? '這個欄位' : `它用到的「${late.label}」`}要到「${fillable.get(late.fill_at)?.label || '後面的步驟'}」才填；請改用更早就填好的欄位`);
-    }
+  // ⏰ 逾時自己寫的通知：{變數} 一樣要認得
+  stages.forEach((st) => st.tasks.forEach((t) => timeoutLevels(t.timeout).forEach((lv, i) => {
+    if (!lv.text) return;
+    const bad = [...new Set(varNames(lv.text))].filter((v) => !knownVar(v, fields));
+    if (bad.length) errors.push(`「${t.label}」逾時${timeoutLevels(t.timeout).length > 1 ? `第 ${i + 1} 段` : ''}的通知：${bad.map((v) => `{${v}}`).join('、')} 系統不認得`);
+  })));
+  stages.forEach((st, si) => [[st.when, `進到階段 ${si + 1} 的箭頭`], ...st.tasks.map((t) => [t.when, `分岔到「${t.label}」的箭頭`])].forEach(([when, where]) => leafRules(when).forEach((r) => {
+    // 用到的欄位：看的那一欄、比的那一欄（ref）
+    [r.field, r.ref].map((k) => fields.find((x) => x.key === k)).filter(Boolean).forEach((f) => {
+      // 🧮 計算欄位：看公式用到的欄位裡最晚填的那個
+      const late = f?.type === 'calc' ? lateSource(f) : f;
+      if (late?.fill_at && stageOfTask.has(late.fill_at) && stageOfTask.get(late.fill_at) >= si) {
+        errors.push(`${where}用到「${f.label}」，但${late === f ? '這個欄位' : `它用到的「${late.label}」`}要到「${fillable.get(late.fill_at)?.label || '後面的步驟'}」才填；請改用更早就填好的欄位`);
+      }
+    });
   })));
 
   /* ---------- 歸檔 ---------- */
@@ -381,7 +443,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
   if (!archiveTargetIds.includes(targetId)) errors.push('請選擇歸檔目標（歸檔到哪裡）');
   const archive = {
     target_id: targetId,
-    notify: cleanSlots(rawArchive.notify, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true }),
+    notify: cleanSlots(rawArchive.notify, { userIds, ...org, allowApplicant: true, allowUnitSupervisor: true, allowWarehouseManagers: invEnabled, allowApplicantUnit: true, fieldKeys }),
     include_rejected: !!rawArchive.include_rejected,
   };
   // 📒 同時登記到登記表（也是一種歸檔）：register_map＝登記表欄位 → 單據的哪個資料（見 domain/registers.js）
@@ -440,6 +502,23 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
   /* ---------- 誰可以查看全部單據（🔐 資料權限） ---------- */
   const viewers = cleanSlots(input.viewers, { userIds, ...org, allowEveryone: true });
 
+  /* ---------- ⏱️ 時間規則（請假、借用、值班…）：送出時跟其他還有效的單比（見 domain/conflicts.js、time-rules.js） ---------- */
+  //   規則（時間不能重疊、次數上限…）寫在流程圖的 🔀 條件上；這裡只留時間怎麼算＋👥 每天至少幾筆（排班表標缺人）
+  const rawCf = input.conflict ? { ...input.conflict, rules: (Array.isArray(input.conflict.rules) ? input.conflict.rules : []).filter((r) => r?.type === 'cover') } : null;
+  const cf = rawCf ? cleanConflict(rawCf, fields, { extra: ['@applicant'], lateFill, self: existing?.id ? `wf:${existing.id}` : '' }) : null;
+  if (cf) errors.push(...cf.errors);
+  // 🔀 條件裡的 ⏱️ 時間規則要先設定「哪一天」；📊 超過單位上限要開數量管控
+  const timeOn = conflictOn(cf?.value);
+  stages.forEach((st, si) => [[st.when, `進到階段 ${si + 1} 的箭頭`], ...st.tasks.map((t) => [t.when, `分岔到「${t.label}」的箭頭`])].forEach(([when, where]) => leafRules(when).forEach((r) => {
+    if (isTimeRule(r.field)) {
+      const needs = RULE_TYPES[timeTypeOf(r.field)]?.needs;
+      if (!timeOn) errors.push(`${where}：「${TIME_COND_LABEL[timeTypeOf(r.field)]}」要先在「🗓️ 時間・排班表」選哪一天（日期欄位）`);
+      else if (needs === 'end' && !(cf.value.start && cf.value.end)) errors.push(`${where}：「${describeRule(r)}」要先在「🗓️ 時間・排班表」選幾點開始、幾點結束`);
+      else if (needs === 'start' && !cf.value.start) errors.push(`${where}：「${describeRule(r)}」要先在「🗓️ 時間・排班表」選幾點開始`);
+    }
+    if (r.field === QUOTA_FIELD && !quota.enabled) errors.push(`${where}：「超過單位上限」要先開「📊 數量管控」`);
+  })));
+
   const value = {
     ...(existing ? { id: existing.id } : {}),
     name, icon, desc, category, prefix,
@@ -452,6 +531,7 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
     archive,
     quota,
     inventory,
+    ...(cf ? { conflict: cf.value } : {}),
   };
   return { ok: errors.length === 0, value, errors };
 }
@@ -593,7 +673,7 @@ export function validateArchiveTarget(input = {}, { others = [], existing = null
 }
 
 export const TEMPLATE_JSON_MAX = 1000000;
-const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER'];
+const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER', 'REJECT', 'SUBFLOW'];
 /**
  * 📐 流程模板驗證：只存流程的樣子，內容不必完整（之後插入或當基底時再設定、存流程時才完整檢查）
  * @param {object} input { name, icon, desc, flow }
@@ -614,9 +694,10 @@ export function validateTemplate(input = {}, { others = [] } = {}) {
   const flow = templateFromFlow(raw);
   const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
   flow.fields = (Array.isArray(flow.fields) ? flow.fields : []).filter(isObj);
-  flow.stages = (Array.isArray(flow.stages) ? flow.stages : []).filter(isObj)
-    .map((st) => ({ tasks: (Array.isArray(st.tasks) ? st.tasks : []).filter(isObj) }))
+  flow.stages = (Array.isArray(flow.stages) ? flow.stages : []).filter(isObj) // templateFromFlow 已經只留步驟和 🚦 送出時檢查的條件
+    .map((st) => ({ ...st, tasks: (Array.isArray(st.tasks) ? st.tasks : []).filter(isObj) }))
     .filter((st) => st.tasks.length);
+  if (flow.conflict !== undefined && !isObj(flow.conflict)) delete flow.conflict;
   if (!flow.fields.length && !flow.stages.length) errors.push('模板是空的：至少要有一個欄位或步驟');
   if (flow.fields.length > LIMITS.fields) errors.push(`表單欄位最多 ${LIMITS.fields} 個`);
   if (flow.stages.length > LIMITS.stages) errors.push(`流程階段最多 ${LIMITS.stages} 個`);
