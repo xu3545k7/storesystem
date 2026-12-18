@@ -6,11 +6,12 @@
  */
 import { ASSIGNABLE_ROLES, displayName } from '../../domain/constants.js';
 import { monthKey, supervisorChain } from '../../domain/units.js';
-import { referencedUserIds, activeTasks, findTask } from '../../domain/workflows.js';
+import { referencedUserIds, activeTasks, findTask, fullSummaryOf } from '../../domain/workflows.js';
 import { resolveSlots, parseSlot, slotMatches, WAREHOUSE_MANAGERS, UNIT_SUPERVISOR, APPLICANT_UNIT } from '../../domain/assignees.js';
 import { warehouseIdOf, warehouseIdsOf, recordWarehouseId, requisitionWorkflow, nextWarehousePrefix } from '../../domain/warehouses.js';
 import { recordWarehouseIds, linesOf, multiItem } from '../../domain/item-lines.js';
 import { SUBFLOW_ENDED } from '../../domain/subflow.js';
+import { batchKey, parseBatchKey, cutoffText, batchItemTotals, totalsShort, scheduleText, nextCutoff } from '../../domain/batch.js';
 import { defaultArchiveTargetId, placesOf, withPlaces, wantsFile, wantsRecordFile } from '../../domain/archives.js';
 import { isVisible, sortAnnouncements, serviceAnnouncement, ANNOUNCE_MAX_OPTIONS, ANNOUNCE_DEFAULT_MAX, defaultExpiry } from '../../domain/announcements.js';
 import { validateAnnouncement } from '../../core/announcements.js';
@@ -33,7 +34,7 @@ import { shortestName, RELATION_NAME_MAX } from '../../domain/relations.js';
 import { validateRegister, validateRow, recordToRow, rowMissing, rowSignature, rowsWithCalcs, withCalcs, IMPORT_MAX } from '../../domain/registers.js';
 import { conflictOn, findConflicts, spanOf, spanText, overlapHead } from '../../domain/conflicts.js';
 import { checkRules, ruleIssues, personOf, sameText, dayCounts } from '../../domain/time-rules.js';
-import { flowConflict, setSourceNamer, quotaOverAction, leafRules, checkSig, DUP_FIELD, SUM_FIELD, SUM_SAME, SUM_PER } from '../../domain/conditions.js';
+import { flowConflict, setSourceNamer, quotaOverAction, leafRules, checkSig, DUP_FIELD, SUM_FIELD, SUM_SAME, SUM_PER, deadlineTargets } from '../../domain/conditions.js';
 import { cleanTodo, todoRemindAt, todoReminderText, TODO_LIMITS } from '../../domain/todos.js';
 import { createStorageService } from './storage-service.js';
 import { crossesLow, stockStatus } from '../../domain/inventory.js';
@@ -316,6 +317,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     if (!force && Math.abs(now - lastTimeoutSweep) < 60000) return 0;
     lastTimeoutSweep = now;
     let n = 0;
+    n += sweepBatches(now);
     const open = db.getRecords().filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status));
     // ⏳ 等日期的確認（請假結束後才請申請人確認銷假）：日期到了就通知
     open.filter((r) => Object.values(r.tasks || {}).some((st) => st?.status === 'active' && st.waitUntil && !st.woken)).forEach((r) => {
@@ -333,6 +335,103 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
       } catch { /* 這張先跳過（例如扣庫存失敗），下次再試 */ }
     });
     return n;
+  };
+
+  /**
+   * 📅 下一次要收單的時間（ms；沒有＝null）：伺服器照這個準時醒來，不用等每小時一次的檢查
+   *   等著的單的收單時間，加上有收單方塊的流程「下一次」的時間（之後才送的單不會比這個早）
+   */
+  const nextBatchAt = (t = nowMs()) => {
+    let at = null;
+    const take = (ms) => { if (Number.isFinite(ms) && (at === null || ms < at)) at = ms; };
+    db.getRecords().forEach((r) => {
+      if (!['PENDING', 'IN_PROGRESS'].includes(r.status)) return;
+      Object.values(r.tasks || {}).forEach((st) => { if (st?.status === 'active' && st.cutoff) take(Date.parse(st.cutoff)); });
+    });
+    db.getWorkflows().forEach((w) => {
+      if (w.deleted || w.active === false) return;
+      (w.stages || []).forEach((s) => s.tasks.forEach((x) => { if (x.type === 'BATCH') take(nextCutoff(x.schedule, new Date(t)).getTime()); }));
+    });
+    return at;
+  };
+  /** 📅 誰可以提早收單：流程設定的人、這些單的倉庫管理人員、收單方塊指定要收到總表的人 */
+  const batchReleaser = (u, wf, def, recs) => serverAccess().can(u, 'workflow.manage')
+    || recs.some((r) => (r.warehouseManagers || []).includes(u.id))
+    || (def?.notify || []).some((slot) => slotMatches(slot, u, recs[0], orgNow()));
+  /**
+   * 📅 定時收單：收單時間到了的單，同一個流程、同一步、同一個收單時間＝同一批，一起往下送
+   * @returns {number} 送了幾張
+   */
+  const sweepBatches = (t = nowMs()) => {
+    const due = new Map();
+    db.getRecords().forEach((r) => {
+      if (!['PENDING', 'IN_PROGRESS'].includes(r.status)) return;
+      Object.entries(r.tasks || {}).forEach(([taskId, st]) => {
+        if (st?.status !== 'active' || !st.cutoff || Date.parse(st.cutoff) > t) return;
+        const k = `${r.workflowId}|${batchKey(taskId, st.cutoff)}`;
+        if (!due.has(k)) due.set(k, []);
+        due.get(k).push(r.id);
+      });
+    });
+    let n = 0;
+    due.forEach((ids, k) => { n += releaseGroup(k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1), ids); });
+    return n;
+  };
+  /**
+   * 📅 一批一起往下送：一張一張叫引擎；通知合起來——
+   *   經手的人（例：倉庫）同一批收到好幾則 → 合成一則（幾張、哪一步、品項合計，點了看這批的總表）；申請人自己的單照舊一張一則
+   *   收單方塊另外指定的人（notify）也收到這一則（已經收到的不重複）
+   */
+  const releaseGroup = (workflowId, key, ids, { early = '' } = {}) => {
+    const ref = parseBatchKey(key);
+    if (!ref) return 0;
+    const pool = [];
+    const done = [];
+    ids.forEach((id) => {
+      const r = db.getRecord(id);
+      if (!r) return;
+      try {
+        const res = engine().releaseBatch(r, ref.taskId, { count: ids.length, early });
+        if (!res) return;
+        pool.push(...(res.notifications || []));
+        commit({ ...res, notifications: [] });
+        done.push(db.getRecord(id) || res.record);
+      } catch { /* 這張下次再試（例如扣庫存失敗） */ }
+    });
+    if (!done.length) return 0;
+    const first = done[0];
+    const def = findTask(first, ref.taskId);
+    const name = first.snapshot?.name || '';
+    const head = `【${name}】📅 ${cutoffText(ref.cutoff)} 收單${early ? `（${early} 提早收）` : ''}，這一批 ${done.length} 張`;
+    const totals = totalsShort(batchItemTotals(done, first.snapshot?.fields || []));
+    const tail = `${totals ? `｜品項合計：${totals}` : ''}（點這裡看這一批的總表）`;
+    const link = { view: 'batch', workflowId, key };
+    const applicantOf = new Map(done.map((r) => [r.id, r.applicantId]));
+    const notes = [];
+    const merged = new Set();
+    const byUser = new Map();
+    pool.forEach((x) => {
+      if (applicantOf.get(x.recordId) === x.userId) { notes.push(x); return; } // 申請人自己的單：照舊
+      if (!byUser.has(x.userId)) byUser.set(x.userId, []);
+      byUser.get(x.userId).push(x);
+    });
+    byUser.forEach((list, userId) => {
+      if (list.length < 2) { notes.push(...list); return; }
+      const steps = new Map();
+      list.forEach((x) => {
+        const k = `${x.cat === 'todo' ? 'todo' : 'info'}|${x.step || '通知'}`;
+        if (!steps.has(k)) steps.set(k, new Set());
+        steps.get(k).add(x.recordId);
+      });
+      const parts = [...steps].map(([k, set]) => { const [kind, step] = k.split('|'); return `${kind === 'todo' ? '輪到你' : ''}「${step}」${set.size} 張`; });
+      notes.push({ userId, recordId: '', link, ...(list.some((x) => x.cat === 'todo') ? { cat: 'todo' } : {}), text: `${head}：${parts.join('、')}${tail}` });
+      merged.add(userId);
+    });
+    const org = orgNow();
+    const extra = def?.notify?.length ? db.getUsers().filter((u) => u.active && !u.deleted && !merged.has(u.id) && def.notify.some((slot) => slotMatches(slot, u, first, org))) : [];
+    extra.forEach((u) => notes.push({ userId: u.id, recordId: '', link, text: `${head}${tail}` }));
+    db.addNotifications(notes.map(({ step, ...x }) => x));
+    return done.length;
   };
 
   /**
@@ -491,7 +590,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     (events || []).filter((e) => e.type === 'register').forEach((ev) => stepToRegister(record, ev));
     if ((events || []).some((e) => e.type === 'archive')) archiveToRegister(record, events);
     db.saveRecord(record);
-    db.addNotifications(notifications);
+    db.addNotifications((notifications || []).map(({ step, ...n }) => n)); // step：📅 收單合成通知用，不存
     db.saveRotations(rotations);
     db.saveSequences(sequences);
     // 🧩 子流程：開另一張單；這張是別的單開的、結束了 → 告訴那張
@@ -973,6 +1072,7 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
     _sweepTrash: () => sweepTrash({ force: true }),
     _sweepTimeouts: () => sweepTimeouts({ force: true }),
     _sweepTodos: () => sweepTodos({ force: true }),
+    _nextBatchAt: () => nextBatchAt(),
     /**
      * 正式開始：清掉假資料，只建一個系統管理員（admin），給暫時密碼（不會過期），第一次登入要改
      * 只有伺服器在「全新的資料夾、沒加 --demo」第一次啟動時呼叫（server/engine.mjs）
@@ -2165,6 +2265,74 @@ export function createLocalDataSource({ prefix, passwords = plainPasswords, rand
         }).filter(Boolean);
         const counts = dayCounts(fc, recordRuleRows(wf)); // 👥 每天至少幾筆：用全部的單算
         return { workflow: { id: wf.id, name: wf.name, icon: wf.icon, fields: wf.fields, conflict: fc, canApply: access.canStart(u, wf.id) }, rows, ...(counts ? { dayCounts: counts } : {}) };
+      },
+      /**
+       * 📅 定時收單的一批：這一批的單（看得到的）、品項合計、可以一次做完的步驟
+       *   key＝`<步驟 id>@<收單時間>`；還沒到時間的「下一批」也可以看（目前累積了哪些）
+       */
+      async batch(workflowId, key) {
+        const u = requireUser();
+        const access = serverAccess();
+        const ref = parseBatchKey(key);
+        const wf = findWorkflow(workflowId);
+        if (!ref || !wf) throw Errors.notFound('找不到這一批');
+        const all = db.getRecords().filter((r) => r.workflowId === wf.id && r.tasks?.[ref.taskId]?.cutoff === ref.cutoff);
+        const rows = all.filter((r) => access.canView(u, r)).sort((a, b) => String(a.id).localeCompare(String(b.id))); // 單號小的在前
+        const def = findTask(rows[0] || all[0] || { snapshot: wf }, ref.taskId);
+        const fields = rows[0]?.snapshot?.fields || wf.fields;
+        const released = all.some((r) => r.tasks[ref.taskId].status === 'done');
+        // 一次做完：同一步、輪到這個人、不用另外填東西（備註、途中填的欄位、定期限）
+        const bulk = new Map();
+        const list = rows.map((r) => {
+          access.ownTasks(u, r).forEach(({ def: d }) => {
+            if (!['APPROVE', 'EXECUTE', 'CONFIRM'].includes(d.type) || d.require_note || (r.snapshot.fields || []).some((f) => f.fill_at === d.id) || deadlineTargets(r.snapshot, d.id).length) return;
+            if (!bulk.has(d.id)) bulk.set(d.id, { taskId: d.id, type: d.type, label: d.label, action: d.type === 'APPROVE' ? (d.approve_text || '核准') : (d.action_text || (d.type === 'CONFIRM' ? '確認沒問題' : '完成')), ids: [] });
+            bulk.get(d.id).ids.push(r.id);
+          });
+          return {
+            id: r.id, status: r.status, applicantName: plainName(r.applicantId) || r.applicantName || '', unitName: r.unitName || '',
+            summary: fullSummaryOf(r), createdAt: r.createdAt,
+            now: activeTasks(r).map(({ def: d }) => d.label).join('、'),
+          };
+        });
+        const st0 = (rows[0] || all[0])?.tasks?.[ref.taskId];
+        const canRelease = !released && all.length > 0 && batchReleaser(u, wf, def, all);
+        return {
+          workflow: { id: wf.id, name: wf.name, icon: wf.icon }, key, label: def?.label || '定時收單', cutoff: ref.cutoff,
+          schedule: def?.schedule ? scheduleText(def.schedule) : '', released, releasedAt: st0?.released || '',
+          rows: list, hidden: all.length - rows.length, totals: batchItemTotals(rows, fields),
+          bulk: [...bulk.values()], canRelease,
+        };
+      },
+      /** 📅 有定時收單的流程：最近的幾批（下一批在最前面）；看得到其中的單才列 */
+      async batches() {
+        const u = requireUser();
+        const access = serverAccess();
+        const map = new Map();
+        db.getRecords().forEach((r) => Object.entries(r.tasks || {}).forEach(([taskId, st]) => {
+          if (!st?.cutoff || !access.canView(u, r)) return;
+          const k = `${r.workflowId}|${batchKey(taskId, st.cutoff)}`;
+          if (!map.has(k)) {
+            const def = findTask(r, taskId);
+            map.set(k, { workflowId: r.workflowId, name: r.snapshot?.name || '', icon: r.snapshot?.icon || '📋', key: batchKey(taskId, st.cutoff), label: def?.label || '定時收單', cutoff: st.cutoff, count: 0, waiting: 0 });
+          }
+          const b = map.get(k);
+          b.count++;
+          if (st.status === 'active') b.waiting++;
+        }));
+        return [...map.values()].sort((a, b) => (b.waiting > 0) - (a.waiting > 0) || b.cutoff.localeCompare(a.cutoff)).slice(0, 60);
+      },
+      /** 📅 提早收單（例：遇到放假）：現在就把這一批往下送 */
+      async releaseBatch(workflowId, key) {
+        const u = requireUser();
+        const ref = parseBatchKey(key);
+        const wf = findWorkflow(workflowId);
+        if (!ref || !wf) throw Errors.notFound('找不到這一批');
+        const all = db.getRecords().filter((r) => r.workflowId === wf.id && ['PENDING', 'IN_PROGRESS'].includes(r.status) && r.tasks?.[ref.taskId]?.status === 'active' && r.tasks[ref.taskId].cutoff === ref.cutoff);
+        if (!all.length) throw Errors.invalid('這一批已經收過了（或沒有等著的單）');
+        if (!batchReleaser(u, wf, findTask(all[0], ref.taskId), all)) throw Errors.forbidden('只有流程設定的人、倉庫管理人員或收單方塊指定的人可以提早收單');
+        const n = releaseGroup(wf.id, key, all.map((r) => r.id), { early: displayName(u) });
+        return { count: n };
       },
       async get(id) {
         const u = requireUser();

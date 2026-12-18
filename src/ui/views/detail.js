@@ -1,6 +1,7 @@
 /** 畫面 4：單據詳情與進度時間軸（階段 → 同時進行的步驟 → 多位審核人） */
 import { describeWhen, allStageTasks, describeTimeout, timeoutPlan, timeoutDone, isQuotaGate, onlyReject, knownUnmet, needText } from '../../domain/conditions.js';
 import { scopeText } from '../../domain/conflicts.js';
+import { cutoffText, batchText } from '../../domain/batch.js';
 /** ⏱️ 時間規則跟誰比（舊單據沒記時間設定＝只寫「時間重疊」） */
 const scopeOfRec = (rec) => scopeText(rec.snapshot?.conflict, rec.snapshot?.fields || []);
 import { filesView } from './attachments-ui.js';
@@ -38,7 +39,7 @@ export function historyRounds(rec) {
 const VERB = {
   submit: '送出申請', approve: '核准', reject: '駁回', execute: '完成', confirm: '確認', problem: '回報有問題', remind: '提醒確認',
   notify: '通知', assign: '分派', return: '退回補正', resubmit: '補正後重新送出', amend: '修正資料', archive: '歸檔', register: '紀錄歸檔', withdraw: '撤回', void: '作廢', undo: '收回核准', skip: '條件不符略過', timeout: '逾時', wait: '等日期',
-  addsign: '臨時加人', unsign: '取消加簽／會簽', fail: '無法處理', spawn: '開另一張單', subdone: '那張辦完了', subfail: '那張沒辦成',
+  addsign: '臨時加人', unsign: '取消加簽／會簽', fail: '無法處理', spawn: '開另一張單', subdone: '那張辦完了', subfail: '那張沒辦成', batch: '收單',
 };
 
 const metaLine = (h) => `${esc(fmtTime(h.time))}・${esc(h.actorName)}`;
@@ -94,6 +95,13 @@ function taskHtml(rec, def, ctx = null) {
         ${end ? `<p class="${end.action === 'subdone' ? 'text-green-800' : 'text-red-800'} font-semibold">${end.action === 'subdone' ? '✓' : '✕'} ${esc(end.note)}</p>`
     : status === 'active' ? '<p class="font-semibold text-amber-800 animate-pulse">⏳ 等那張辦完</p>' : ''}`
       : sp ? `<p class="font-semibold text-red-800">✕ ${esc(sp.note)}</p>` : status === 'active' ? '<p class="text-amber-800">⏳ 開單中…</p>' : `<p class="text-slate-500">${esc(def.wait === false ? '走到這裡會開一張單' : '走到這裡會開一張單，等它辦完')}</p>`;
+  } else if (def.type === 'BATCH') {
+    // 📅 定時收單：等到收單時間跟同一批一起往下送；看這一批的總表
+    const rel = entries.find((h) => h.action === 'batch');
+    const see = st?.batch ? `<button type="button" onclick="App.openBatch('${esc(rec.workflowId)}', '${esc(st.batch)}')" class="min-h-[40px] px-2 font-semibold text-blue-800 underline">看這一批的總表 ↗</button>` : '';
+    body = rel ? `<p class="text-slate-700">${esc(fmtTime(rel.time))}・${esc(rel.note.replace(/^📅\s*/, ''))}</p>${see}`
+      : status === 'active' && st?.cutoff ? `<p class="font-semibold text-cyan-900">📅 等收單：${esc(cutoffText(st.cutoff))} 跟同一批的單一起往下送</p>${see}`
+        : `<p class="text-slate-500">${esc(batchText(def))}</p>`;
   } else if (def.type === 'REJECT') {
     // 🚫 駁回：條件符合時系統駁回，寫出原因
     const rj = entries.find((h) => h.action === 'reject');

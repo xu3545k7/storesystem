@@ -4,6 +4,7 @@
 import { EVERYONE } from '../domain/assignees.js';
 import { newId, newFieldKey } from '../core/workflow-rules.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
+import { DEFAULT_BATCH_SCHEDULE } from '../domain/batch.js';
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -25,6 +26,7 @@ export function defaultTask(type) {
   if (type === 'NOTIFY') return { id, type, label: '通知', targets: [] };
   if (type === 'REGISTER') return { id, type, label: '紀錄歸檔', register_id: '', register_map: {} };
   if (type === 'REJECT') return { id, type, label: '駁回' }; // 🚫 接在條件後面：符合就駁回
+  if (type === 'BATCH') return { id, type, label: '定時收單', schedule: { ...DEFAULT_BATCH_SCHEDULE }, notify: [] }; // 📅 每週二 17:00 一起往下送
   if (type === 'SUBFLOW') return { id, type, label: '開另一張單', workflow_id: '', field_map: {}, wait: true }; // 🧩 子流程
   if (type === 'APPROVE') return { id, type, label: '審核', assignees: [], mode: 'sequential', notify_assignee: true };
   // 確認：最常見的是「申請人確認已領到／已修好」，所以預設由申請人確認

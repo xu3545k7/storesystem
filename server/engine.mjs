@@ -163,6 +163,9 @@ const ROUTES = [
   ['GET', '/records/search', (p, qs) => ds.records.search(q(qs))],
   ['GET', '/records', (p, qs) => ds.records.list(q(qs))],
   ['GET', '/records/schedule', (p, qs) => ds.records.schedule(qs.workflowId || '')],
+  ['GET', '/records/batch', (p, qs) => ds.records.batch(qs.workflowId || '', qs.key || '')],
+  ['GET', '/records/batches', () => ds.records.batches()],
+  ['POST', '/records/batch/release', (p, qs, b) => ds.records.releaseBatch(b.workflowId || '', b.key || '')],
   ['GET', '/records/:id', (p) => ds.records.get(p.id)],
   ['POST', '/records', (p, qs, b) => ds.records.create(b.workflowId, b.data || {}, { quotaReason: b.quotaReason || '', warehouseId: b.warehouseId || '', onBehalfOf: b.onBehalfOf || '' })],
   ['GET', '/drafts', () => ds.drafts.list()],
@@ -454,8 +457,10 @@ async function handle(msg) {
     const purged = ds._sweepTrash();
     try { ds._sweepTimeouts(); } catch { /* 下次再試 */ } // ⏰ 逾時的步驟（沒人用的時候也會處理）
     try { ds._sweepTodos(); } catch { /* 下次再試 */ } // 📌 待辦到期提醒
+    let nextAt = null;
+    try { nextAt = ds._nextBatchAt(); } catch { /* 照每小時 */ } // 📅 下一次收單：伺服器到時候準時再叫一次
     bridge.endRequest();
-    return { ok: true, purged, changes: bridge.takeChanges() };
+    return { ok: true, purged, nextAt, changes: bridge.takeChanges() };
   }
   // 💽 歸檔與申請紀錄存成檔案：伺服器帶「資料夾裡已經有的版本」來，這裡回傳要新寫／重寫的檔案（一次最多 BATCH 份）
   if (msg.op === 'archive-files') return archiveFiles(msg);

@@ -21,6 +21,7 @@ import { NOTIFY_TEXT_MAX } from './notify-vars.js';
 import { insertTemplate } from './workflow-templates.js';
 import { sourceOptions, autoMap } from './registers.js';
 import { autoMapSubflow, subflowMissing, subflowTargets, SUBFLOW_SPECIAL } from './subflow.js';
+import { BATCH_PER, WEEKDAY_NAMES, DEFAULT_BATCH_SCHEDULE, cleanSchedule, scheduleText, pickupVar, parseClock } from './batch.js';
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const str = (v) => String(v ?? '').trim();
@@ -33,6 +34,7 @@ export const TASK_KINDS = {
   REGISTER: { icon: '📒', name: '登記到登記表', verb: '', label: '登記' },
   REJECT: { icon: '🚫', name: '符合條件就駁回', verb: '', label: '駁回' },
   SUBFLOW: { icon: '🧩', name: '幫申請人開另一張單（別的業務）', verb: '', label: '開單' },
+  BATCH: { icon: '📅', name: '定時收單（例：每週二收單、週三領物，一起通知）', verb: '', label: '定時收單' },
 };
 /** 欄位種類（聊天裡全部都能加） */
 export const OP_FIELD_TYPES = {
@@ -256,6 +258,7 @@ export function specialSlots(kind, d = {}) {
   const sup = [{ v: UNIT_SUPERVISOR, label: '⬆ 申請人的單位主管' }, { v: supervisorSlot(2), label: '⬆ 主管的主管' }, { v: supervisorSlot(3), label: '⬆ 往上第 3 層主管' }];
   if (kind === 'start' || kind === 'viewers') return [{ v: EVERYONE, label: '👥 所有人' }];
   if (kind === 'timeout') return [{ v: ASSIGNEE_SUPERVISOR, label: '⬆ 負責這一步的人的主管' }, ...sup, { v: APPLICANT, label: '🙋 申請人' }];
+  if (kind === 'BATCH') return inv ? [{ v: WAREHOUSE_MANAGERS, label: '📦 倉庫管理人員' }] : []; // 📅 另外收到總表的人
   const byForm = (d.fields || []).filter((f) => f.type === 'person').map((f) => ({ v: `field:${f.key}`, label: `👤「${f.label}」填的人` }));
   return [
     ...(kind === 'APPROVE' ? [] : [{ v: APPLICANT, label: '🙋 申請人自己' }]),
@@ -275,6 +278,7 @@ export function makeTask(spec = {}, id) {
   if (type === 'REGISTER') return { id, type, label, register_id: str(spec.register_id), register_map: {} };
   if (type === 'REJECT') return { id, type, label: label === '駁回' ? '駁回' : label, ...(spec.text ? { reject_notify: str(spec.text).slice(0, NOTIFY_TEXT_MAX) } : {}) };
   if (type === 'SUBFLOW') return { id, type, label, workflow_id: str(spec.workflow_id), field_map: { ...(spec.field_map || {}) }, wait: spec.wait !== false };
+  if (type === 'BATCH') return { id, type, label, schedule: cleanSchedule(spec.schedule).schedule || { ...DEFAULT_BATCH_SCHEDULE }, notify: slots };
   if (type === 'APPROVE') return { id, type, label, assignees: slots, mode: modesOf(type)[spec.mode] ? spec.mode : slots.length > 1 ? 'sequential' : 'any', notify_assignee: true };
   if (type === 'CONFIRM') return { id, type, label, assignees: slots.length ? slots : [APPLICANT], mode: 'any', action_text: str(spec.action).slice(0, 10) || '確認沒問題', problem_notify: [], notify_assignee: true };
   return { id, type: 'EXECUTE', label, assignees: slots, mode: modesOf(type)[spec.mode] ? spec.mode : 'any', action_text: str(spec.action).slice(0, 10) || '完成', require_note: false, notify_assignee: true };
@@ -285,8 +289,31 @@ function newTask(d, spec, id) {
   if (d.wizDeadline && (t.type === 'APPROVE' || t.type === 'EXECUTE')) t.timeout = clone(d.wizDeadline);
   return t;
 }
+/**
+ * 📅 收單時間：多久一次 → 星期幾／幾號 → 幾點（k：問題代碼的前綴；cur：現在的設定）
+ * @returns {{ q?: object, schedule?: object }}
+ */
+function askSchedule(x, k, cur = null) {
+  if (!(k('per') in x)) return { q: { key: k('per'), type: 'choice', ask: cur ? `現在是「${scheduleText(cur)}」收單。要改成多久收一次？` : '多久收一次單？', hint: '例：每週二 17:00 收單，週三領物。', options: Object.entries(BATCH_PER).map(([v, label]) => ({ v, label })) } };
+  const per = x[k('per')];
+  const sc = { per };
+  if (per === 'week') {
+    if (!(k('day') in x)) return { q: { key: k('day'), type: 'choice', ask: '星期幾收單？', options: [1, 2, 3, 4, 5, 6, 0].map((n) => ({ v: String(n), label: `星期${WEEKDAY_NAMES[n]}` })) } };
+    sc.day = Number(x[k('day')]);
+  }
+  if (per === 'month') {
+    if (!(k('day') in x)) return { q: { key: k('day'), type: 'text', ask: '每月幾號收單？（1～31，那個月沒有就用最後一天）', max: 2, suggest: ['1', '15', '25'] } };
+    sc.day = Math.min(31, Math.max(1, Number(String(x[k('day')]).replace(/[^\d]/g, '')) || 1));
+  }
+  if (!(k('time') in x)) return { q: { key: k('time'), type: 'text', ask: '幾點收單？', hint: '例：17:00、下午5點。', max: 10, suggest: ['12:00', '17:00'], value: cur?.time || '' } };
+  sc.time = parseClock(x[k('time')]) || cur?.time || DEFAULT_BATCH_SCHEDULE.time; // 看不懂的時間：用原本的（沒有就 17:00），回覆會寫出實際的
+  return { schedule: cleanSchedule(sc).schedule || { ...DEFAULT_BATCH_SCHEDULE } };
+}
+/** 收單之後接「📣 通知申請人來領」 */
+const pickupTask = (b, id) => ({ id, type: 'NOTIFY', label: '通知來領', targets: [APPLICANT], notify_text: `已收單，請於${pickupVar(b.schedule)} 14:00 到倉庫領取` });
+
 /** 問新步驟要什麼（種類 → 誰／條件／登記表 → 名字 → 按鈕） */
-function askTask(d, x, env, { prefix = 'n', types = ['APPROVE', 'EXECUTE', 'CONFIRM', 'NOTIFY', 'REGISTER', 'REJECT', 'SUBFLOW'], si = 0, ask = '要加哪一種？' } = {}) {
+function askTask(d, x, env, { prefix = 'n', types = ['APPROVE', 'EXECUTE', 'CONFIRM', 'NOTIFY', 'REGISTER', 'REJECT', 'SUBFLOW', 'BATCH'], si = 0, ask = '要加哪一種？' } = {}) {
   const k = (s) => `${prefix}${s}`;
   const flows = subflowChoices(d, env);
   if (!(k('type') in x)) {
@@ -307,6 +334,15 @@ function askTask(d, x, env, { prefix = 'n', types = ['APPROVE', 'EXECUTE', 'CONF
       map[m.key] = x[key];
     }
     Object.assign(spec, { workflow_id: f.id, wait: x[k('wait')] !== 'go', field_map: map, label: `開${f.name}`.slice(0, 20) });
+    return { spec };
+  }
+  if (type === 'BATCH') {
+    // 📅 收單時間 → 收單後要不要通知申請人來領
+    const r = askSchedule(x, k);
+    if (r.q) return r;
+    spec.schedule = r.schedule;
+    if (!(k('pick') in x)) return { q: { key: k('pick'), type: 'choice', ask: '收單之後要通知申請人來領嗎？', options: [{ v: 'yes', label: `📣 要：「已收單，請於${pickupVar(r.schedule)} 14:00 到倉庫領取」`, sub: '收單那天換成真的日期；時間、地點之後可以改' }, { v: 'no', label: '不用' }] } };
+    spec.pickup = x[k('pick')] === 'yes';
     return { spec };
   }
   if (type === 'REJECT') {
@@ -426,16 +462,32 @@ const pickField = (d, key, ask, filter = () => true) => ({ key, type: 'choice', 
 export const OPS = {
   /* ===== 步驟 ===== */
   who: {
-    title: (t) => (t?.type === 'NOTIFY' ? '👥 改通知誰' : '👤 換人'),
-    next: (d, x, env, at) => ('slots' in x ? null : { key: 'slots', type: 'people', ask: at.task.type === 'NOTIFY' ? '要通知誰？' : `${taskName(at.task)}要由誰${TASK_KINDS[at.task.type]?.verb || '處理'}？`, special: specialSlots(at.task.type, d), hint: '可以選好幾位（人、職稱、主管）。' }),
+    title: (t) => (t?.type === 'NOTIFY' ? '👥 改通知誰' : t?.type === 'BATCH' ? '👥 另外要收到這批總表的人' : '👤 換人'),
+    next: (d, x, env, at) => ('slots' in x ? null : at.task.type === 'BATCH'
+      ? { key: 'slots', type: 'people', ask: '除了下一步的人，還有誰要收到這一批的總表？', special: specialSlots('BATCH', d), hint: '例：總務主任。他們也可以提早收單。', none: { label: '不用（只給下一步的人）', v: [] } }
+      : { key: 'slots', type: 'people', ask: at.task.type === 'NOTIFY' ? '要通知誰？' : `${taskName(at.task)}要由誰${TASK_KINDS[at.task.type]?.verb || '處理'}？`, special: specialSlots(at.task.type, d), hint: '可以選好幾位（人、職稱、主管）。' }),
     apply(d, x, env, at) {
+      if (at?.task.type === 'BATCH') { at.task.notify = [...(x.slots || [])]; return true; }
       if (!at || !(x.slots || []).length) return false;
       if (at.task.type === 'NOTIFY') at.task.targets = [...x.slots];
       else if (at.task.assignees) { at.task.assignees = [...x.slots]; if (at.task.type === 'APPROVE' && x.slots.length > 1 && at.task.mode === 'any' && !x.keepMode) at.task.mode = 'sequential'; }
       else return false;
       return true;
     },
-    done: (d, x, env, at) => `${taskName(at.task)}改由 ${env.who(x.slots)}`,
+    done: (d, x, env, at) => (at.task.type === 'BATCH' ? ((x.slots || []).length ? `這一批的總表另外給 ${env.who(x.slots)}` : '總表只給下一步的人') : `${taskName(at.task)}改由 ${env.who(x.slots)}`),
+  },
+  /** 📅 定時收單：改收單時間 */
+  batch: {
+    title: () => '📅 改收單時間',
+    next: (d, x, env, at) => askSchedule(x, (s) => s, at.task.schedule).q || null,
+    apply(d, x, env, at) {
+      if (at?.task.type !== 'BATCH') return false;
+      const r = askSchedule(x, (s) => s, at.task.schedule);
+      if (!r.schedule) return false;
+      at.task.schedule = r.schedule;
+      return true;
+    },
+    done: (d, x, env, at) => `改成${scheduleText(at.task.schedule)} 收單`,
   },
   mode: {
     title: () => '🔁 好幾位時怎麼分（一位接一位／其中一位／輪流）',
@@ -589,9 +641,11 @@ export const OPS = {
       else if (x.t === 'archive' || !at) pos = d.stages.length;
       else if (x.where === 'after') { pos = at.si + 1; while (d.stages[pos]?.otherwise) pos++; } else pos = branchStart(d.stages, at.si);
       d.stages.splice(pos, 0, stage);
+      if (spec.type === 'BATCH' && spec.pickup) { const pt = pickupTask(nt, `${x.id}p`); pt.label = freeLabel(allLabels(d), pt.label); d.stages.splice(pos + 1, 0, { tasks: [pt] }); } // 📅 收單後通知來領
       return true;
     },
-    done: (d, x) => `加了一步：${TASK_KINDS[x.ntype]?.icon || ''}${x.nlabel ? `「${x.nlabel}」` : TASK_KINDS[x.ntype]?.name || ''}`,
+    done: (d, x) => (x.ntype === 'BATCH' ? `加了一步：📅 定時收單${x.npick === 'yes' ? '，後面接「通知來領」' : ''}`
+      : `加了一步：${TASK_KINDS[x.ntype]?.icon || ''}${x.nlabel ? `「${x.nlabel}」` : TASK_KINDS[x.ntype]?.name || ''}`),
   },
   insert: {
     title: (t, x) => ({ after: '📐 後面插入一整段（從模板或別的流程）', before: '📐 前面插入一整段（從模板或別的流程）' }[x?.where] || '📐 插入一整段（從模板或別的流程）'),
@@ -1242,6 +1296,8 @@ export function opMenu(d, t, env = {}) {
     people && ty !== 'NOTIFY' ? it('mode', {}, task) : null,
     ty === 'REGISTER' ? it('register', {}, task) : null,
     ty === 'SUBFLOW' ? it('sub', {}, task) : null,
+    ty === 'BATCH' ? it('batch', {}, task) : null,
+    ty === 'BATCH' ? it('who', {}, task) : null,
     ty === 'REGISTER' && regTarget(d, { t }, env, at).reg ? it('regMap', {}, task) : null,
     ['APPROVE', 'EXECUTE', 'CONFIRM'].includes(ty) ? it('ping', {}, task) : null,
     TEXT_KEYS[ty] ? it('text', {}, task) : null,

@@ -428,7 +428,7 @@ export const DATA_SOURCE_CONTRACT = {
   units: ['list', 'save', 'remove', 'deleted', 'restore', 'purge', 'usage', 'quotaItems'],
   assets: ['summary', 'list', 'get', 'nextNo', 'save', 'transfer', 'respond', 'cancelTransfer', 'setStatus', 'report', 'resolveReport', 'history', 'checks', 'checkItems', 'startCheck', 'confirm', 'closeCheck', 'remove', 'deleted', 'restore', 'purge', 'categories', 'saveCategory', 'removeCategory', 'deletedCategories', 'restoreCategory', 'purgeCategory'],
   // schedule(workflowId)：🗓️ 流程的排班表 { workflow, rows }（有開 ⏱️ 時間規則的業務）
-  records: ['search', 'list', 'schedule', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
+  records: ['search', 'list', 'schedule', 'batch', 'batches', 'releaseBatch', 'get', 'create', 'act', 'undo', 'withdraw', 'void', 'remind', 'signerOptions', 'addSigner', 'removeSigner', 'resubmit'],
   notifications: ['list', 'markRead', 'quick'],
   realtime: ['subscribe'],
   users: ['list', 'access', 'reorder', 'create', 'importMany', 'reissueTemp', 'update', 'remove', 'deleted', 'restore', 'purge'],

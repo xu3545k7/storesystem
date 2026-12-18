@@ -22,6 +22,7 @@ export const STEP_TYPES = {
   REGISTER: { icon: '📒', name: '紀錄歸檔', auto: true,  chip: 'bg-lime-50 text-lime-900 border-lime-600' },
   REJECT:  { icon: '🚫', name: '駁回',     auto: true,  chip: 'bg-red-50 text-red-900 border-red-500' },
   SUBFLOW: { icon: '🧩', name: '開另一張單', auto: true, chip: 'bg-violet-50 text-violet-900 border-violet-500' }, // 子流程：幫申請人開別的業務的單（見 domain/subflow.js） // 接在條件後面：符合就駁回（見 domain/conditions.js）
+  BATCH:   { icon: '📅', name: '定時收單', auto: true,  chip: 'bg-cyan-50 text-cyan-900 border-cyan-600' }, // 到固定時間（每週二 17:00）一起往下送（見 domain/batch.js）
   ARCHIVE: { icon: '🗄️', name: '歸檔',     auto: true,  chip: 'bg-green-50 text-green-900 border-green-600' },
   AMEND:   { icon: '✏️', name: '資料修正', auto: true,  chip: 'bg-purple-50 text-purple-900 border-purple-500' },
 };

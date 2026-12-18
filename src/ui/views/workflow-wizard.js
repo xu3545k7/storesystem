@@ -17,6 +17,7 @@ import {
 } from '../../domain/workflow-wizard.js';
 import { COND_OPS, describeTimeout, timeoutLevels, timeoutShort, describeWhen, describeWhenNot, stagesBeforeHuman, rejectExit, allStageTasks, describeOtherwise, otherwiseOf, needText } from '../../domain/conditions.js';
 import { subflowText } from '../../domain/subflow.js';
+import { scheduleText } from '../../domain/batch.js';
 import { OPS, opNext, findTask } from '../../domain/wizard-ops.js';
 import { UI } from '../components.js';
 import { RULE_PERIODS, scopeText } from '../../domain/conflicts.js';
@@ -450,7 +451,7 @@ function composerRest(step, ans, ctx, st, prev) {
 /** 走完這一步怎麼說（「核准」「辦好（按「已登錄」）」） */
 const passOf = (t) => ({
   APPROVE: t.approve_text || '核准', EXECUTE: `辦好（按「${t.action_text || '完成'}」）`, CONFIRM: `申請人按「${t.action_text || '確認'}」`,
-  NOTIFY: '通知好', REGISTER: '登記好', REJECT: '不符合', SUBFLOW: t.wait === false ? '開好單' : '那張辦完',
+  NOTIFY: '通知好', REGISTER: '登記好', REJECT: '不符合', SUBFLOW: t.wait === false ? '開好單' : '那張辦完', BATCH: '收單時間到',
 }[t.type] || '做完');
 
 /**
@@ -515,7 +516,7 @@ function flowNodes(draft, ctx, cond = '', ans = {}) {
     st.tasks.forEach((t, ti) => {
       const timeout = t.timeout ? `⏰ ${timeoutLevels(t.timeout).length > 1 ? timeoutShort(t.timeout, t.type) : describeTimeout(t.timeout, t.type).replace(' → ', '就')}` : '';
       const ty = STEP_TYPES[t.type] || {};
-      const slots = (t.type === 'NOTIFY' ? t.targets : t.assignees) || [];
+      const slots = (t.type === 'NOTIFY' ? t.targets : t.type === 'BATCH' ? t.notify : t.assignees) || [];
       const seq = t.type === 'APPROVE' && t.mode === 'sequential' && slots.length > 1;
       const people = seq ? slots.map((x) => who([x], ctx)).join(' → ') : who(slots, ctx);
       const extra = [
@@ -542,7 +543,8 @@ function flowNodes(draft, ctx, cond = '', ans = {}) {
       const ifText = when ? `<span class="block text-sm font-bold">🔀 ${t.type === 'REJECT' ? `如果${esc(when)}` : `只在${esc(when)}時`}</span>` : '';
       const subName = t.type === 'SUBFLOW' ? (ctx.workflows || []).find((w) => w.id === t.workflow_id)?.name || '' : '';
       const body = t.type === 'REJECT' ? (early ? '就不能送出：送出時擋下來，申請人當場看到原因' : '就駁回，告訴申請人原因') : t.type === 'REGISTER' ? '自動登記一筆'
-        : t.type === 'SUBFLOW' ? `幫申請人${subflowText(t, subName)}` : people || '⚠ 還沒指定';
+        : t.type === 'SUBFLOW' ? `幫申請人${subflowText(t, subName)}`
+          : t.type === 'BATCH' ? `${scheduleText(t.schedule)} 收單，這段時間的單一起往下送${(t.notify || []).length ? `（總表另外給 ${people}）` : ''}` : people || '⚠ 還沒指定';
       // 會讓流程停下來的：🚫 駁回、審核被駁回 → ⛔ 流程結束（審核有「駁回時」的路就寫改走哪裡）
       const canFail = t.type === 'EXECUTE' && t.can_fail;
       const subWait = t.type === 'SUBFLOW' && t.wait !== false;
@@ -555,7 +557,7 @@ function flowNodes(draft, ctx, cond = '', ans = {}) {
             : subWait ? (to ? `<span class="mt-1 block text-sm font-bold text-amber-900">那張沒辦成 → 改走${esc(toName)}</span>` : endRow('那張沒辦成')) : '';
       nodes.push({
         target: blockTarget(draft, si, ti, ans), key: t.wizKey || '', tid: t.id, ty: t.type, row: r, need: needText(st), alt: t.otherwise ? 'ow' : t.when?.length ? 'when' : '', kind: t.type, cls: ty.chip || 'border-slate-300 bg-white', icon: ty.icon || '', name: t.label || '這一步',
-        who: ['REJECT', 'REGISTER', 'SUBFLOW'].includes(t.type) ? '' : people, pass: passOf(t),
+        who: ['REJECT', 'REGISTER', 'SUBFLOW', 'BATCH'].includes(t.type) ? '' : people, pass: passOf(t),
         inner: `${ifText}<b>${ty.icon || ''} ${esc(t.label)}</b><span class="block text-sm">${esc(body)}${extra ? `<span class="block font-semibold">${esc(extra)}</span>` : ''}</span>${exitHtml}`,
         next: t.type === 'REJECT' ? '否則才往下' : '', cond: when && t.type !== 'REJECT' ? when : '', notCond: when && t.type !== 'REJECT' ? not : '',
         exit: t.type === 'REJECT' ? { label: `如果${when}`, end: true } : t.type === 'APPROVE' ? { label: t.reject_text || '駁回', end: !to, to: toName } : canFail ? { label: failLabel, end: !to, to: toName } : subWait ? { label: '那張沒辦成', end: !to, to: toName } : null,

@@ -73,6 +73,8 @@ import { purgeAtOf, TRASH_DEFAULT_DAYS } from '../domain/trash.js';
 import { setTrashContext, trashView, TRASH_KINDS } from './views/trash.js';
 import { detailDrawer } from './views/detail.js';
 import { signerModal, waitingFor } from './views/records.js';
+import { batchModal, batchListModal, batchSheets } from './views/batch.js';
+import { DEFAULT_BATCH_SCHEDULE, pickupVar } from '../domain/batch.js';
 import { groupPicker, peopleGroups } from './views/group-picker.js';
 import { historyView, historyResults, buildCsv, toCsv } from './views/history.js';
 import { storageView, folderPicker } from './views/storage.js';
@@ -313,7 +315,7 @@ export function createApp(ds, config) {
       for (const ev of events) {
         if (ev.type === 'notify') UI.toast(`📣 ${ev.label} → ${ev.names}`, 'notify');
         if (ev.type === 'repeat') UI.toast(`👤 ${ev.note.replace(/，這一關自動通過$/, '')}，「${ev.label}」${ev.partial ? '他那一位也一起通過了，接著輪下一位' : '也一起通過了'}`, 'info', { duration: 6000 });
-        if (ev.type === 'wait') UI.toast(`⏳ ${ev.note}`, 'info', { duration: 6000 });
+        if (ev.type === 'wait') UI.toast(`${String(ev.note).startsWith('📅') ? '' : '⏳ '}${ev.note}`, 'info', { duration: 6000 });
         if (ev.type === 'nosup') UI.toast(`⏭「${ev.label}」跳過：${ev.note.replace(/，這一關跳過$/, '')}`, 'info', { duration: 6000 });
         if (ev.type === 'register' && ev.register) UI.toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
         if (ev.type === 'archive') UI.toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
@@ -1258,7 +1260,11 @@ export function createApp(ds, config) {
           run: tip('🚧 點要改的流程 → 點 🛠️ 處理步驟 → 打開「🚧 可以按「無法處理」」；要改走別的路，在後面的箭頭寫「這一步 無法處理」') });
         add({ kind: 'action', label: '🧩 開另一張單（子流程：採購核准後開請款）', sub: '⚙️ 流程設定 › 工具列「🧩 開另一張單」拖進流程 › 選流程、欄位怎麼帶、等不等它辦完', keys: '開另一張單 子流程 自動開單 接著開 連動開單 另一個流程 請款 採購後 開單 帶欄位',
           run: tip('🧩 點要改的流程 → 工具列「🧩 開另一張單」拖進流程 → 選要開哪個流程、欄位從哪裡帶、等不等它辦完') });
+        add({ kind: 'action', label: '📅 定時收單（每週二收單、週三領物，一起通知）', sub: '⚙️ 流程設定 › 工具列「📅 定時收單」拖到審核／發放前面 › 每天／每週／每月、星期幾、幾點', keys: '定時收單 收單 每週收單 固定時間收單 集中收單 一起送 一批 批次 整合通知 合併通知 一起通知 週二截止 截止時間 領物日 固定領物 每週領 備貨 備貨總表 品項合計',
+          run: tip('📅 點要改的流程 → 工具列「📅 定時收單」拖到要一起處理的那一步前面 → 選每週幾、幾點收單；要告訴申請人來領，按「＋ 幫我接在後面」') });
       }
+      add({ kind: 'action', label: '📅 這一批的總表（定時收單：品項合計、一次核准、提早收單）', sub: '列出最近的幾批；點一批看品項合計、各單位要多少、這一批的單', keys: '這一批 收單總表 批次總表 備貨總表 品項合計 這週領物 本週領物 一次核准 提早收單 現在收單 等收單',
+        run: () => this.openBatches() });
       if (can('workflow.manage')) add({ kind: 'action', label: '🎯 聊天新增流程：點不滿意的那一格改（加一步、同時、分岔、駁回改走、條件、期限、欄位、換人）', sub: '＋ 新增流程（💬）› 最後整個流程：點那一格 → 選要改什麼，一題一題回答（方塊能做的聊天都做得到）', keys: '同時 平行 分岔 好幾條路 駁回改走 複審 而且 好幾個條件 多段期限 自動駁回 自動計算 輪流 登記表 加一步 前面加 後面加 插入一段 從模板插入 插入模板 欄位對應 輪到時不通知 書籤 每一步 這一格 哪一格 不滿意 點一格 改某一步 改這一步 這一步 途中填寫 中途填寫 要填的資料 處理結果 核定 填寫欄位 加欄位 步驟條件 什麼時候才要 跳過這一步 步驟期限 這一步期限 聊天 精靈 一題一題',
         run: () => this.openWorkflowWizard() });
       if (can('workflow.manage')) add({ kind: 'action', label: '⏳ 確認等日期過了再請他按（請假結束後才確認銷假）', sub: '⚙️ 流程設定 › 點確認步驟 › 什麼時候請他確認', keys: '銷假 已銷假 確認銷假 什麼時候確認 等日期 等到 結束日期 結束後 假放完 回來後 還車後 晚點確認 延後確認 不要馬上確認',
@@ -2830,11 +2836,113 @@ export function createApp(ds, config) {
         await ds.notifications.markRead([notificationId]);
         UI.closeModal();
         if (view === 'todos') { await this.openTodos(); return; } // 📌 待辦到期的提醒：打開 🔔 的待辦
+        if (view === 'batch') { // 📅 一批合成一則的通知：打開這一批的總表（連結在通知本身，用 id 找）
+          const n = (this._notifList || []).find((x) => x.id === notificationId) || (await ds.notifications.list()).find((x) => x.id === notificationId);
+          if (n?.link?.key) { await this.openBatch(n.link.workflowId, n.link.key); return; }
+        }
         this.state.openRecordId = null;
         if (!recordId && view) { this.jumpTo(view, { warehouseId }); return; }
         await this._render();
         if (recordId) await this.openDetail(recordId);
       });
+    },
+
+    /* ================= 📅 定時收單：這一批的總表 ================= */
+    async openBatch(workflowId, key) {
+      await this.run(async () => {
+        const b = await ds.records.batch(workflowId, key);
+        this._bt = { workflowId, key, b, ask: '' };
+        UI.openModal(batchModal(b, this._bt), { label: '這一批的總表', wide: true });
+      });
+    },
+    /** 重畫總表（捲動位置不動） */
+    _btPaint() {
+      const box = $('#modal-root [role=dialog]');
+      if (!this._bt || !box || !box.querySelector('#batch-modal')) return;
+      const top = box.scrollTop;
+      box.innerHTML = batchModal(this._bt.b, this._bt);
+      box.scrollTop = top;
+    },
+    async _btReload() {
+      if (!this._bt) return;
+      this._bt.b = await ds.records.batch(this._bt.workflowId, this._bt.key);
+      this._bt.ask = '';
+      this._btPaint();
+    },
+    batchAsk(k) {
+      if (!this._bt) return;
+      this._bt.ask = this._bt.ask === k ? '' : k;
+      this._btPaint();
+    },
+    async batchOpenRecord(id) { await this.openDetail(id); },
+    /** ✅ 這一批輪到自己的同一步：一張一張按（跟首頁「一次核准」一樣，做不了的列出來） */
+    async batchBulk(taskId) {
+      const x = this._bt?.b.bulk.find((y) => y.taskId === taskId);
+      if (!x) return;
+      const decision = { APPROVE: 'approve', EXECUTE: 'execute', CONFIRM: 'confirm' }[x.type];
+      await this.run(async () => {
+        const ok = [];
+        const fail = [];
+        const events = [];
+        for (const id of x.ids) {
+          try {
+            const res = await ds.records.act(id, { taskId, decision });
+            events.push(...(res.events || []).filter((e) => e.type !== 'wait'));
+            ok.push(id);
+          } catch (ex) { fail.push(`${id}：${ex?.message || `沒有${x.action}成功`}`); }
+        }
+        // 歸檔、登記一張一則太多：合成一句
+        const many = (type) => events.filter((ev) => ev.type === type).length;
+        const extra = [many('archive') ? `🗄️ ${many('archive')} 張已歸檔` : '', many('register') ? `📒 ${many('register')} 張已登記` : ''].filter(Boolean).join('、');
+        if (ok.length) UI.toast(`✔ 這一批 ${ok.length} 張「${x.label}」都${x.action}了${extra ? `（${extra}）` : ''}`, 'success');
+        if (fail.length) UI.toast(`⚠ 有 ${fail.length} 張沒有${x.action}：\n${fail.join('\n')}`, 'warn', { duration: 9000 });
+        this.showEvents(events.filter((ev) => ev.type !== 'archive' && ev.type !== 'register'));
+        await this._btReload();
+        await this._render();
+      });
+    },
+    /** ⏩ 提早收單（例：遇到放假） */
+    async batchRelease() {
+      if (!this._bt) return;
+      await this.run(async () => {
+        const { count } = await ds.records.releaseBatch(this._bt.workflowId, this._bt.key);
+        UI.toast(`📅 已收單：這一批 ${count} 張一起往下送了`, 'success');
+        await this._btReload();
+        await this._render();
+      });
+    },
+    /** 🔍 找功能打開：最近的幾批 */
+    async openBatches() {
+      await this.run(async () => {
+        UI.openModal(batchListModal(await ds.records.batches()), { label: '定時收單', wide: true });
+      });
+    },
+    /** 👀 預覽：品項合計／這一批的單 兩張表，左邊切換；Excel 兩張都下載，列印兩張都印 */
+    batchPreview(i = 0) {
+      if (!this._bt) return;
+      const sheets = batchSheets(this._bt.b);
+      this._btTab = Math.min(i, sheets.length - 1);
+      const side = sheets.length > 1 ? `<fieldset class="space-y-2"><legend class="font-bold mb-1">看哪一張</legend>${sheets.map((sh, k) => `
+        <label class="flex items-center gap-2 min-h-[44px] px-3 rounded-xl border-2 ${k === this._btTab ? 'border-blue-700 bg-blue-50' : 'border-slate-200'} cursor-pointer">
+          <input type="radio" name="bt-tab" ${k === this._btTab ? 'checked' : ''} onchange="App.batchPreview(${k})" class="w-5 h-5"> ${esc(sh.tab)}
+        </label>`).join('')}<p class="text-sm text-slate-600">下載的 Excel 兩張都有；列印也兩張都印</p></fieldset>` : '';
+      UI.openModal(previewModal({ sheet: sheets[this._btTab], side, label: '看哪一張', onExcel: 'App.batchExcel()', onPrint: 'App.batchPrint()' }), { label: '預覽這一批的總表', wide: 'xl', onClose: () => setTimeout(() => this._bt && !UI.isModalOpen() && UI.openModal(batchModal(this._bt.b, this._bt), { label: '這一批的總表', wide: true }), 0) });
+    },
+    batchExcel() {
+      if (!this._bt) return;
+      const b = this._bt.b;
+      UI.download(`收單總表_${b.workflow.name.replace(/[\\/:*?"<>|\s]+/g, '_')}_${ymd(b.cutoff)}.xlsx`, new Blob([tablesXlsx(batchSheets(b))], { type: XLSX_MIME }));
+      UI.toast('⬇ 已下載這一批的總表（Excel）', 'success');
+    },
+    batchPrint() {
+      if (!this._bt) return;
+      const sheets = batchSheets(this._bt.b);
+      UI.closeModal();
+      $('#print-area').innerHTML = sheets.map((sh) => printSheet(sh, displayName(this.user()))).join('<div style="break-before:page"></div>');
+      document.body.classList.add('printing');
+      const done = () => { document.body.classList.remove('printing'); $('#print-area').innerHTML = ''; window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      window.print();
     },
 
     /** 全部已讀；在某一類裡＝只有這一類 */
@@ -5066,6 +5174,27 @@ export function createApp(ds, config) {
       t.field_map = { ...(t.field_map || {}) };
       if (from) t.field_map[key] = from; else delete t.field_map[key];
       this.renderEditor();
+    },
+    /** 📅 定時收單：多久收一次；換了就給一個合理的日子（每週＝週二、每月＝1 號） */
+    wfBatchPer(path, per) {
+      const t = getPath(this.editor.draft, path);
+      if (!t) return;
+      const was = t.schedule || {};
+      t.schedule = { per, time: was.time || DEFAULT_BATCH_SCHEDULE.time };
+      if (per === 'week') t.schedule.day = was.per === 'week' ? was.day : DEFAULT_BATCH_SCHEDULE.day;
+      if (per === 'month') t.schedule.day = was.per === 'month' ? was.day : 1;
+      this.renderEditor();
+    },
+    /** 📅 收單後面接「📣 通知申請人來領」（日期用變數，收單那天換成真的） */
+    wfBatchPickup(si) {
+      const d = this.editor.draft;
+      const b = d.stages?.[si]?.tasks?.find((x) => x.type === 'BATCH');
+      if (!b) return;
+      const task = { ...defaultTask('NOTIFY'), label: '通知來領', targets: ['applicant'], notify_text: `已收單，請於${pickupVar(b.schedule)} 14:00 到倉庫領取` };
+      d.stages.splice(si + 1, 0, { tasks: [task] });
+      this.renderEditor();
+      this._wfOpenTask(task);
+      UI.toast('📣 已在後面接「通知來領」：時間、地點可以再改', 'success');
     },
     /** 🤝 同時的步驟要幾個完成才往下（0＝全部） */
     wfStageNeed(si, v) {
