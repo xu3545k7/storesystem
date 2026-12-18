@@ -220,6 +220,7 @@ function itemListHtml(f, id, value, catalog, stockLink, warehouseId = '', view =
           class="w-14 h-10 rounded-lg border-2 border-slate-400 text-center text-lg font-bold">
         <button type="button" onclick="App.lineStep(this, 1)" aria-label="增加 ${esc(c.name)}" class="w-10 h-10 rounded-lg bg-slate-200 hover:bg-slate-300 text-2xl font-bold">＋</button>
       </div>
+      <p data-line-warn class="hidden mt-1 text-sm font-bold text-red-700 ${L('mt-0 shrink-0')}" role="alert"></p>
       </div>
     </div>`;
   };
@@ -403,7 +404,7 @@ export function formModal(wf, { unitInfo = null, catalog = null, stockLink = nul
           </div>`}` : ''}
       </div>
       <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex flex-wrap gap-3">
-        ${resubmit ? '' : '<p id="wf-draft-status" class="basis-full -mb-1 text-sm text-slate-600" aria-live="polite">📝 填到一半關掉也沒關係，會自動存成草稿</p>'}
+        ${resubmit ? '' : '<p id="wf-draft-status" class="basis-full -mb-1 text-sm text-slate-600" aria-live="polite">📝 <span class="sm:hidden">會自動存草稿</span><span class="hidden sm:inline">填到一半關掉也沒關係，會自動存成草稿</span></p>'}
         <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">${resubmit ? '取消' : '先關掉'}</button>
         <button type="submit" id="wf-submit" class="flex-[2] min-h-[52px] rounded-xl ${resubmit ? 'bg-orange-600 hover:bg-orange-700' : 'bg-blue-700 hover:bg-blue-800'} text-white text-lg font-bold">${resubmit ? '↩ 重新送出' : '送出申請'}</button>
       </div>
@@ -666,9 +667,12 @@ export function showFieldErrors(wf, errors = {}, prefix = 'f') {
     errEl.classList.toggle('hidden', !msg);
     el.classList.toggle('border-red-600', !!msg);
     el.setAttribute('aria-invalid', msg ? 'true' : 'false');
-    if (msg && !first) first = el;
+    if (msg && !first) first = { el, errEl };
   }
-  first?.focus();
+  if (!first) return;
+  // 捲到正中間（直接 focus 常停在下面「送出」列後面；品項這類隱藏欄位就捲到錯誤訊息）
+  (first.el.type === 'hidden' ? first.errEl : first.el).scrollIntoView({ block: 'center', behavior: 'smooth' });
+  first.el.focus({ preventScroll: true });
 }
 
 /**

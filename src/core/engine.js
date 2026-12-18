@@ -730,7 +730,7 @@ export function createEngine({
   }
   /**
    * 📅 收單時間到了：這張跟同一批一起往下送（資料層把同一批的單一張一張叫進來，通知再合起來）
-   * @param {{ count?: number, early?: string }} info count＝這一批幾張；early＝提早收單的人
+   * @param {{ count?: number, early?: string, at?: string }} info count＝這一批幾張；early＝提早收單的人；at＝收單時間（同一批每張都一樣）
    */
   function releaseBatch(original, taskId, info = {}) {
     const def = findTask(original, taskId);
@@ -739,10 +739,12 @@ export function createEngine({
     const st = rec.tasks[taskId];
     const out = newOut();
     st.status = 'done';
-    st.released = now();
+    st.released = info.at || now();
     if (info.count) st.count = info.count;
+    // 提早收：這一批的收單時間改成真的收的時間（之後才到的單照原本的時間，自成下一批）；原本的時間記在 planned
+    if (info.early) { st.planned = st.cutoff; st.cutoff = st.released; st.batch = batchKey(taskId, st.cutoff); }
     const n = info.count ? `這一批 ${info.count} 張` : '這一批';
-    rec.history.push({ ...systemEntry(def), action: 'batch', note: `📅 收單（${cutoffText(st.cutoff)}${info.early ? `，${info.early} 提早收` : ''}）：${n}一起往下送` });
+    rec.history.push({ ...systemEntry(def), action: 'batch', note: info.early ? `📅 ${info.early} 提早收單（原本 ${cutoffText(st.planned)}）：${n}一起往下送` : `📅 收單（${cutoffText(st.cutoff)}）：${n}一起往下送` });
     advance(rec, out);
     rec.updatedAt = now();
     return { record: rec, ...out };

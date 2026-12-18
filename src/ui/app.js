@@ -195,6 +195,7 @@ export function createApp(ds, config) {
       });
       document.addEventListener('keydown', (e) => this.onKey(e));
       this._installBatchHold();
+      this._watchHeader();
       // 🧮 計算欄位：表單裡的數字一改就重算（打字、按 ＋／−、選品項都算）
       const recalc = () => { if (document.querySelector('output[data-calc]')) setTimeout(() => recalcOutputs(), 0); }; // 等按鈕的處理先改好數字
       ['input', 'change', 'click'].forEach((ev) => document.addEventListener(ev, recalc, true));
@@ -312,23 +313,38 @@ export function createApp(ds, config) {
     },
 
     showEvents(events = []) {
+      // 一次處理好幾張（一起核准）：一樣的提示合成一則，後面寫幾張
+      const out = [];
+      const toast = (msg, kind, opts) => { const o = out.find((x) => x.msg === msg); if (o) o.n++; else out.push({ msg, kind, opts, n: 1 }); };
+      // 📣 同一步通知不同的人（每張單的申請人）：合成「→ 甲、乙、丙」
+      const told = new Map();
+      events.filter((ev) => ev.type === 'notify').forEach((ev) => {
+        const g = told.get(ev.label) || { n: 0, names: [] };
+        g.n++;
+        String(ev.names || '').split('、').filter(Boolean).forEach((x) => { if (!g.names.includes(x)) g.names.push(x); });
+        told.set(ev.label, g);
+      });
+      told.forEach((g, label) => {
+        const who = g.names.length > 4 ? `${g.names.slice(0, 3).join('、')} 等 ${g.names.length} 人` : g.names.join('、');
+        out.push({ msg: `📣 ${label} → ${who}${g.n > 1 && g.names.length === 1 ? `（${g.n} 張）` : ''}`, kind: 'notify', n: 1 });
+      });
       for (const ev of events) {
-        if (ev.type === 'notify') UI.toast(`📣 ${ev.label} → ${ev.names}`, 'notify');
-        if (ev.type === 'repeat') UI.toast(`👤 ${ev.note.replace(/，這一關自動通過$/, '')}，「${ev.label}」${ev.partial ? '他那一位也一起通過了，接著輪下一位' : '也一起通過了'}`, 'info', { duration: 6000 });
-        if (ev.type === 'wait') UI.toast(`${String(ev.note).startsWith('📅') ? '' : '⏳ '}${ev.note}`, 'info', { duration: 6000 });
-        if (ev.type === 'nosup') UI.toast(`⏭「${ev.label}」跳過：${ev.note.replace(/，這一關跳過$/, '')}`, 'info', { duration: 6000 });
-        if (ev.type === 'register' && ev.register) UI.toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
-        if (ev.type === 'archive') UI.toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
-        if (ev.type === 'reject') UI.toast(`✖ ${ev.recordId} 已駁回，流程結束`, 'error');
-        if (ev.type === 'return') UI.toast(ev.to ? `↩ ${ev.recordId} 已退回「${ev.to}」重新處理` : `↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
-        if (ev.type === 'problem') UI.toast(`⚠️ 已回報「${ev.label}」有問題${ev.names ? `，已通知 ${ev.names}` : ''}`, 'warn', { duration: 6000 });
-        if (ev.type === 'remind') UI.toast(`🔔 已提醒 ${ev.names} ${actText('', '確認', ev.label)}`, 'notify');
-        if (ev.type === 'stockout') UI.toast(`📦 已自動扣庫存：${ev.label}`, 'success');
-        if (ev.type === 'stockin') UI.toast(`📥 已入庫：${ev.label}`, 'success');
-        if (ev.type === 'stockfix') UI.toast(ev.restock ? `📥 倉庫裡沒有這個品項，已交給倉庫管理人員補入庫（${ev.label}）` : `📦 帳上庫存不夠扣，已交給倉庫管理人員補扣帳（${ev.label}）`, 'warn', { duration: 8000 });
+        if (ev.type === 'repeat') toast(`👤 ${ev.note.replace(/，這一關自動通過$/, '')}，「${ev.label}」${ev.partial ? '這一位也一起通過了，接著輪下一位' : '也一起通過了'}`, 'info', { duration: 6000 });
+        if (ev.type === 'wait') toast(`${String(ev.note).startsWith('📅') ? '' : '⏳ '}${ev.note}`, 'info', { duration: 6000 });
+        if (ev.type === 'nosup') toast(`⏭「${ev.label}」跳過：${ev.note.replace(/，這一關跳過$/, '')}`, 'info', { duration: 6000 });
+        if (ev.type === 'register' && ev.register) toast(`📒 已登記到「${ev.register.name}」（${ev.label}）`, 'success');
+        if (ev.type === 'archive') toast(`🗄️ ${ev.recordId} 已歸檔${ev.archiveNo ? `：${ev.targetName}・${ev.archiveNo}` : ''}`, 'success');
+        if (ev.type === 'reject') toast(`✖ ${ev.recordId} 已駁回，流程結束`, 'error');
+        if (ev.type === 'return') toast(ev.to ? `↩ ${ev.recordId} 已退回「${ev.to}」重新處理` : `↩ ${ev.recordId} 已退回申請人補正，改好會重新送出`, 'success', { duration: 6000 });
+        if (ev.type === 'problem') toast(`⚠️ 已回報「${ev.label}」有問題${ev.names ? `，已通知 ${ev.names}` : ''}`, 'warn', { duration: 6000 });
+        if (ev.type === 'remind') toast(`🔔 已提醒 ${ev.names} ${actText('', '確認', ev.label)}`, 'notify');
+        if (ev.type === 'stockout') toast(`📦 已自動扣庫存：${ev.label}`, 'success');
+        if (ev.type === 'stockin') toast(`📥 已入庫：${ev.label}`, 'success');
+        if (ev.type === 'stockfix') toast(ev.restock ? `📥 倉庫裡沒有這個品項，已交給倉庫管理人員補入庫（${ev.label}）` : `📦 帳上庫存不夠扣，已交給倉庫管理人員補扣帳（${ev.label}）`, 'warn', { duration: 8000 });
         // 看不到該倉庫的人拿不到數字（names 為空）
-        if (ev.type === 'lowstock') UI.toast(ev.names ? `📦 ${ev.label} ${t('stock.available')} ${ev.names}，已通知庫存管理人員補貨` : `📦 ${ev.label} 庫存偏低，已通知倉庫管理人員補貨`, 'warn', { duration: 6000 });
+        if (ev.type === 'lowstock') toast(ev.names ? `📦 ${ev.label} ${t('stock.available')} ${ev.names}，已通知庫存管理人員補貨` : `📦 ${ev.label} 庫存偏低，已通知倉庫管理人員補貨`, 'warn', { duration: 6000 });
       }
+      out.forEach((o) => UI.toast(o.n > 1 ? `${o.msg}（${o.n} 張）` : o.msg, o.kind, o.opts));
     },
 
     /* ================= 渲染 ================= */
@@ -1969,9 +1985,22 @@ export function createApp(ds, config) {
       }
       const overReject = !!q.over && q.overAction === 'reject';
       const blocked = !!q.stock?.blocked || overReject;
-      $('#wf-submit').disabled = blocked;
-      $('#wf-submit').classList.toggle('opacity-50', blocked);
-      $('#wf-submit').textContent = q.stock?.blocked ? '庫存不夠，不能送出' : overReject ? '超過單位上限，不能送出' : (review ? '送出超量申請（先給主管審核）' : this._resubmit ? '↩ 重新送出' : '送出申請');
+      // 不能送出時按鈕還是按得下去：按了捲到下面說哪一樣不夠（灰掉按不動會不知道為什麼）
+      const sb = $('#wf-submit');
+      sb.setAttribute('aria-disabled', String(blocked));
+      sb.classList.toggle('opacity-60', blocked);
+      sb.textContent = q.stock?.blocked ? '⛔ 庫存不夠・看哪一樣' : overReject ? '⛔ 超過上限・看哪一樣' : (review ? '送出超量申請（先給主管審核）' : this._resubmit ? '↩ 重新送出' : '送出申請');
+      // 選好的卡片上直接標哪一樣庫存不夠（不用捲到最下面才知道）
+      document.querySelectorAll('#wf-form [data-line-card]').forEach((card) => {
+        const w = card.querySelector('[data-line-warn]');
+        if (!w) return;
+        const l = Number(card.dataset.qty) > 0 && (q.lines || []).find((x) => x.item === card.dataset.item && (!card.dataset.wh || x.warehouseId === card.dataset.wh));
+        const s = l?.stock;
+        const was = !w.classList.contains('hidden');
+        if (s?.blocked) w.textContent = !s.found ? '⛔ 目前不能申請' : typeof s.available === 'number' ? `⛔ 庫存只剩 ${Math.max(s.available, 0)}` : '⛔ 庫存不夠';
+        w.classList.toggle('hidden', !s?.blocked);
+        if (s?.blocked && !was && card === this._lastPicked) this._revealAboveFooter(w); // 剛選的那一樣不夠：捲到看得到
+      });
     },
 
     /** 看圖選品項：把選到的值（和是哪個倉庫的）寫進隱藏欄位，並觸發即時檢查 */
@@ -2058,7 +2087,23 @@ export function createApp(ds, config) {
     /* ---------- 品項清單：點卡片加入／取消，− ＋ 改數量 ---------- */
     lineToggle(btn) {
       const card = btn.closest('[data-line-card]');
-      if (card) this._lineSet(card, Number(card.dataset.qty) > 0 ? 0 : 1);
+      if (!card) return;
+      const on = !(Number(card.dataset.qty) > 0);
+      this._lineSet(card, on ? 1 : 0);
+      this._lastPicked = on ? card : null;
+      if (on) this._revealAboveFooter(card.querySelector('[data-line-step]') || card);
+    },
+    /** 剛選的品項：數量（− ＋）那一列被下面的「送出」列蓋住 → 捲上來一點，不用自己找 */
+    _revealAboveFooter(el) {
+      const form = el?.closest('form');
+      if (!form) return;
+      const foot = form.querySelector(':scope > .sticky.bottom-0');
+      const over = el.getBoundingClientRect().bottom - ((foot ? foot.getBoundingClientRect().top : window.innerHeight) - 24);
+      if (over <= 0) return;
+      let sc = form.parentElement;
+      while (sc && sc !== document.body && !(/(auto|scroll)/.test(getComputedStyle(sc).overflowY) && sc.scrollHeight > sc.clientHeight)) sc = sc.parentElement;
+      // 直接跳（只差一點點）：平滑捲動跟後面「庫存不夠」那次會互相打斷，停在一半
+      (sc && sc !== document.body ? sc : window).scrollBy({ top: over, behavior: 'auto' });
     },
     lineStep(btn, delta) {
       const card = btn.closest('[data-line-card]');
@@ -2186,7 +2231,8 @@ export function createApp(ds, config) {
         c.saved = true;
         this.drafts = [d, ...(this.drafts || []).filter((x) => x.workflowId !== d.workflowId)];
         const el = $('#wf-draft-status');
-        if (el && this._draftCtx === c) el.textContent = `💾 已自動存草稿（${fmtTime(d.updatedAt).slice(-5)}）：關掉也沒關係，下次接著填`;
+        // 手機上只留前半句：按鈕列越矮，表單露出來的越多
+        if (el && this._draftCtx === c) el.innerHTML = `💾 已自動存草稿（${esc(fmtTime(d.updatedAt).slice(-5))}）<span class="hidden sm:inline">：關掉也沒關係，下次接著填</span>`;
         if (!$('#wf-form') && this.state.view === 'apply') this.renderApply(); // 關掉了：「我的申請」多一張草稿
       } catch {
         const el = $('#wf-draft-status');
@@ -2268,17 +2314,21 @@ export function createApp(ds, config) {
       const rf = wf.quota?.enabled ? wf.quota.reason_field : '';
       const reasonEl = rf ? $(`#f-${rf}`) : $('#quota-reason');
       const quotaReason = reasonEl?.value.trim() || '';
+      // 捲到正中間再游標過去（直接 focus 常常停在下面「送出」列的後面）
+      const goReason = () => { reasonEl?.scrollIntoView({ block: 'center', behavior: 'smooth' }); reasonEl?.focus({ preventScroll: true }); };
       const showReasonError = (msg) => {
-        if (rf) { showFieldErrors(wf, { [rf]: msg }); reasonEl?.focus(); return; }
+        if (rf) { showFieldErrors(wf, { [rf]: msg }); goReason(); return; }
         const err = $('#quota-reason-err');
         $('#quota-reason-wrap')?.classList.remove('hidden');
         if (err) { err.textContent = `⚠ ${msg}`; err.classList.remove('hidden'); }
-        reasonEl?.focus();
+        goReason();
       };
       if (wf.quota?.enabled || wf.inventory?.enabled) {
         await this.refreshQuota(wf); // 送出前以最新數字再確認一次
-        if (this._quota?.stock?.blocked) { UI.toast('⛔ 庫存不夠，不能送出。可以減少數量，或通知倉庫管理人員補貨', 'error'); return undefined; }
-        if (this._quota?.over && this._quota.overAction === 'reject') { UI.toast('⛔ 超過單位領用上限，這個業務不能送出：請減少數量', 'error'); return undefined; }
+        // 捲到下面的說明（哪一樣不夠、📣 通知補貨）；說明就是回應，不另外跳提示（會蓋住補貨按鈕）
+        const showBox = (msg) => { const box = $('#quota-box'); if (box?.textContent.trim()) box.scrollIntoView({ block: 'center', behavior: 'smooth' }); else UI.toast(msg, 'error'); };
+        if (this._quota?.stock?.blocked) { showBox('⛔ 庫存不夠，不能送出。可以減少數量，或通知倉庫管理人員補貨'); return undefined; }
+        if (this._quota?.over && this._quota.overAction === 'reject') { showBox('⛔ 超過單位領用上限，這個業務不能送出：請減少數量'); return undefined; }
         if (this._quota?.over && (this._quota.overAction || 'review') === 'review' && !quotaReason) return showReasonError('超過單位領用上限，請說明額外需求');
       }
       try {
@@ -2413,6 +2463,24 @@ export function createApp(ds, config) {
         this._holdFired = false;
         if (e.target.closest?.('[data-batch-card]')) { e.preventDefault(); e.stopPropagation(); }
       }, true);
+    },
+    /**
+     * 頂端選單（會黏在上面）有多高 → CSS 變數 --hdr-h：黏在它下面的東西（流程編輯器的方塊列）用
+     *   方塊列黏住時加陰影（is-stuck），看得出來下面還有流程在捲
+     */
+    _watchHeader() {
+      const hdr = $('#app-header');
+      if (!hdr) return;
+      const root = document.documentElement;
+      const paint = () => {
+        const p = document.querySelector('[data-palette]');
+        if (p) p.classList.toggle('is-stuck', window.scrollY > 0 && Math.abs(p.getBoundingClientRect().top - hdr.offsetHeight) < 2);
+      };
+      const set = () => { root.style.setProperty('--hdr-h', `${hdr.offsetHeight}px`); paint(); };
+      set();
+      if ('ResizeObserver' in window) new ResizeObserver(set).observe(hdr);
+      window.addEventListener('resize', set);
+      window.addEventListener('scroll', paint, { passive: true }); // 只量一個方塊列的位置，很輕
     },
     /** 首頁要的：哪些卡片可以一起核准、選了哪些、按鈕叫什麼 */
     _batchCtx(todo) {
@@ -2905,7 +2973,8 @@ export function createApp(ds, config) {
     async batchRelease() {
       if (!this._bt) return;
       await this.run(async () => {
-        const { count } = await ds.records.releaseBatch(this._bt.workflowId, this._bt.key);
+        const { count, key } = await ds.records.releaseBatch(this._bt.workflowId, this._bt.key);
+        if (key) this._bt.key = key; // 提早收：這一批換成真的收單時間（原本的時間留給之後才到的單）
         UI.toast(`📅 已收單：這一批 ${count} 張一起往下送了`, 'success');
         await this._btReload();
         await this._render();

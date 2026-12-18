@@ -105,7 +105,8 @@ export const UI = {
     const hs = [...document.querySelectorAll('.sticky.bottom-0, .fixed.bottom-0')]
       .filter((el) => el.tagName !== 'TFOOT' && el.id !== 'toast-root')
       .map((el) => el.getBoundingClientRect())
-      .filter((r) => r.height > 0 && r.width > 0 && r.bottom >= vh - 4 && r.top < vh)
+      // 電腦上視窗在正中間，按鈕列離底部還有一點距離：也算（不然提示會蓋住「送出」）
+      .filter((r) => r.height > 0 && r.width > 0 && r.bottom >= vh - Math.min(120, vh * 0.12) && r.top < vh)
       .map((r) => vh - r.top);
     return Math.min(Math.max(0, ...hs), vh * 0.5);
   },
