@@ -7,12 +7,14 @@ import { slotLabel, APPLICANT } from '../../domain/assignees.js';
 import { flowOf, summaryOf, activeTasks, namesOnRecord, waitingSince, returnTargets, heldUntil, heldText } from '../../domain/workflows.js';
 import { QUOTA_DECISIONS } from '../../domain/units.js';
 import { deadlineTargets } from '../../domain/conditions.js';
+import { cutoffText } from '../../domain/batch.js';
 import { UI } from '../components.js';
 import { groupPicker, peopleGroups } from './group-picker.js';
 
 /** 某個進行中的步驟正在等誰 */
 export function waitingFor(rec, def, st) {
   if (def.type === 'SUBFLOW') return st.child ? `「${st.child.name}」${st.child.id} 辦完` : '開單中'; // 🧩 等開出去的那張
+  if (def.type === 'BATCH') return st.cutoff ? `${cutoffText(st.cutoff)} 收單` : '收單時間'; // 📅 等收單時間到
   if (st.unassigned) return '沒有符合的人員，需由管理員代理處理';
   const names = namesOnRecord(rec);
   // 申請人本人：直接寫名字（例如「等 王小明 照服員（申請人）確認」）

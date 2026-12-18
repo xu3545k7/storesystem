@@ -8,6 +8,7 @@ import { TITLE_MAX, RANK_NAME_MAX } from '../domain/org.js';
 import { QUOTA_TASK_ID } from '../domain/units.js';
 import { templateFromFlow, BUILTIN_TEMPLATES } from '../domain/workflow-templates.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
+import { cleanSchedule, DEFAULT_BATCH_SCHEDULE } from '../domain/batch.js';
 import { DEDUCT_TYPES } from '../domain/workflows.js';
 import { toMultiItem } from '../domain/item-lines.js';
 import { cleanWhen, cleanTimeout, stageElse, taskElse, isTimeRule, timeTypeOf, QUOTA_FIELD, describeRule, TIME_COND_LABEL, leafRules, needOf, timeoutLevels } from '../domain/conditions.js';
@@ -250,6 +251,13 @@ export function validateWorkflow(input = {}, { others = [], userIds = [], existi
         if (miss.length) errors.push(`${n}：「${target.name}」的${miss.map((f) => `「${f.label}」`).join('、')}是必填，要從這張單帶過去（在「帶過去的資料」選）`);
       }
       return { id, type: 'SUBFLOW', label, workflow_id: wid, field_map: map, wait: t.wait !== false };
+    }
+    if (t.type === 'BATCH') {
+      // 📅 定時收單：到固定時間（每週二 17:00）把等著的單一起往下送；notify＝另外要收到這批總表的人
+      const { schedule, error } = cleanSchedule(t.schedule);
+      if (error) errors.push(`${n}：${error}`);
+      const notify = cleanSlots(t.notify, { userIds, ...org, allowUnitSupervisor: false, allowWarehouseManagers: invEnabled, fieldKeys: [] });
+      return { id, type: 'BATCH', label, schedule: schedule || { ...DEFAULT_BATCH_SCHEDULE }, notify };
     }
     if (t.type === 'REJECT') {
       // 🚫 駁回：走到就駁回（要接在條件後面，下面檢查）；reject_notify＝給申請人看的原因（沒填＝哪個條件不符合）
@@ -673,7 +681,7 @@ export function validateArchiveTarget(input = {}, { others = [], existing = null
 }
 
 export const TEMPLATE_JSON_MAX = 1000000;
-const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER', 'REJECT', 'SUBFLOW'];
+const TEMPLATE_TASK_TYPES = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER', 'REJECT', 'SUBFLOW', 'BATCH'];
 /**
  * 📐 流程模板驗證：只存流程的樣子，內容不必完整（之後插入或當基底時再設定、存流程時才完整檢查）
  * @param {object} input { name, icon, desc, flow }

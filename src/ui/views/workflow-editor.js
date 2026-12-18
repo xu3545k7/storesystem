@@ -25,6 +25,7 @@ import { CALC_OPS, CALC_SOURCE_TYPES, cleanCalc, refKey, evalFormula, calcText }
 import { autoMap, sourceOptions } from '../../domain/registers.js';
 import { condFields, COND_OPS, NO_VALUE_OPS, APPLICANT_UNIT_FIELD, MAX_RULES, describeWhen, cleanWhen, allStageTasks, cleanTimeout, describeTimeout, describeTimeouts, timeoutLevels, timeoutShort, nextLevelAfter, TIMEOUT_MAX_LEVELS, TIMEOUT_ENDS, TIMEOUT_TYPES, TIMEOUT_UNITS, TIMEOUT_ACTIONS, PASS_TEXT, stageElse, taskElse, stageGroups, groupConds, openElses, branchStart, TIME_PREFIX, QUOTA_FIELD, isTimeRule, timeTypeOf, onlyReject, quotaOverAction, flowChecks, stagesBeforeHuman, rejectExit, groupOnlyReject, isAny, leafRules, DUP_FIELD, SUM_FIELD, WHO_FIELD, NOW_FIELD, TODAY, SELF, REF_OPS, WEEKDAYS, TEXT_FORMATS, SUM_PER, SUM_SAME, DUP_TYPES, opsOfKind, condKind, needCount, needOf, needText, TIMEOUT_TEXT_MAX } from '../../domain/conditions.js';
 import { subflowText, subflowMissing, subflowTargets, SUBFLOW_SPECIAL } from '../../domain/subflow.js';
+import { BATCH_PER, WEEKDAY_NAMES, nextCutoff, cutoffText, scheduleText, batchText, pickupVar } from '../../domain/batch.js';
 import { UI } from '../components.js';
 import { optionsEditor } from './options-editor.js';
 import { conflictSettings } from './conflict-settings.js';
@@ -51,6 +52,7 @@ export function taskSummary(t, names = {}) {
   if (t.type === 'NOTIFY') return `通知：${who(t.targets, names)}`;
   if (t.type === 'REJECT') return t.reject_notify ? `駁回，告訴申請人：${t.reject_notify}` : '符合條件就駁回（告訴申請人原因）';
   if (t.type === 'REGISTER') { const r = (editorCtx.registers || []).find((x) => x.id === t.register_id); return r ? `登記到「${r.icon || '📒'} ${r.name}」` : '登記到登記表'; }
+  if (t.type === 'BATCH') return `${scheduleText(t.schedule)} 收單，一起往下送${(t.notify || []).length ? `・總表另外給：${who(t.notify, names)}` : ''}`;
   if (t.type === 'SUBFLOW') return subflowText(t, (editorCtx.caps?.flows || []).find((w) => w.id === t.workflow_id)?.name || (t.workflow_id ? String(t.label || '').replace(/^開/, '') : ''));
   const modes = modesOf(t.type);
   const sep = t.mode === 'sequential' ? ' → ' : '、';
@@ -712,6 +714,42 @@ function notifySection(t, p, id, key, role, users) {
 /**
  * 🧩 開另一張單（子流程）：選業務 → 要不要等它辦完 → 那邊每一欄帶什麼過去（名稱一樣的先對好）
  */
+/**
+ * 📅 定時收單：多久收一次（每天／每週／每月）、星期幾／幾號、幾點；下一次是什麼時候；後面要不要接「通知申請人來領」
+ */
+function batchEditor(t, p, si) {
+  const sc = t.schedule || {};
+  const chip = (on) => `min-h-[44px] min-w-[44px] px-3 rounded-xl border-2 font-semibold ${on ? 'border-cyan-700 bg-cyan-700 text-white' : 'border-slate-400 bg-white hover:bg-slate-100'}`;
+  const next = nextCutoff(sc, new Date());
+  const nextStage = editorCtx.draft?.stages?.[si + 1];
+  const pickup = pickupVar(sc);
+  const hasPickup = (nextStage?.tasks || []).some((x) => x.type === 'NOTIFY' && (x.targets || []).includes(APPLICANT));
+  return `
+    <p class="mt-2 rounded-lg bg-white border-2 border-cyan-500 px-3 py-2 text-cyan-900">📅 單走到這裡<b>先等著</b>，到收單時間把這段時間送來的單<b>一起往下送</b>。下一步的人（例如倉庫）只收到<b>一則</b>通知：這一批幾張、品項合計，點了看總表、可以一次核准。例：每週二 17:00 收單 → 週三領物。</p>
+    <fieldset class="mt-3">
+      <legend class="font-bold mb-1">多久收一次</legend>
+      <div class="flex flex-wrap gap-2">${Object.entries(BATCH_PER).map(([k, l]) => `<button type="button" onclick="App.wfBatchPer('${p}', '${k}')" aria-pressed="${sc.per === k}" class="${chip(sc.per === k)}">${l}</button>`).join('')}</div>
+    </fieldset>
+    ${sc.per === 'week' ? `<fieldset class="mt-3">
+      <legend class="font-bold mb-1">星期幾收單</legend>
+      <div class="flex flex-wrap gap-2">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" onclick="App.wfSet('${p}.schedule.day', ${d}, true)" aria-pressed="${sc.day === d}" aria-label="星期${WEEKDAY_NAMES[d]}" class="${chip(sc.day === d)}">${WEEKDAY_NAMES[d]}</button>`).join('')}</div>
+    </fieldset>` : ''}
+    ${sc.per === 'month' ? `<div class="mt-3">
+      <label for="${p}-bday" class="block font-bold mb-1">每月幾號收單</label>
+      <span class="flex items-center gap-2"><input id="${p}-bday" type="number" min="1" max="31" inputmode="numeric" value="${esc(sc.day ?? 1)}" onchange="App.wfSet('${p}.schedule.day', Math.min(31, Math.max(1, Math.round(Number(this.value) || 1))), true)" class="w-24 min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white"> 號<span class="text-sm text-slate-600">（那個月沒有這一天就用最後一天）</span></span>
+    </div>` : ''}
+    <div class="mt-3">
+      <label for="${p}-btime" class="block font-bold mb-1">幾點收單</label>
+      <input id="${p}-btime" type="time" value="${esc(sc.time || '17:00')}" onchange="this.value && App.wfSet('${p}.schedule.time', this.value, true)" class="w-40 min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white">
+      <p class="mt-1 text-sm text-slate-700">⏭ 下一次收單：<b>${esc(cutoffText(next.toISOString()))}</b>；在那之前送到這一步的都算同一批，之後的算下一批。要提早收（例如放假），在這一批的總表按「⏩ 現在就收單」。</p>
+    </div>
+    <div class="mt-3 rounded-lg border-2 border-slate-200 bg-white px-3 py-2">
+      ${hasPickup ? `<p class="text-green-800 font-semibold">✓ 後面已經有通知申請人的方塊</p>`
+        : `<p class="text-slate-700">要告訴申請人什麼時候來領？在後面接一個「📣 通知申請人」，內容寫「已收單，請於${esc(pickup)} 14:00 到倉庫領取」（${esc(pickup)} 在收單那天會換成真的日期）。</p>
+          <button type="button" onclick="App.wfBatchPickup(${si})" class="mt-2 ${SMALL_BTN} border-cyan-700 text-cyan-900">＋ 幫我接在後面</button>`}
+    </div>`;
+}
+
 function subflowEditor(t, p) {
   const flows = editorCtx.caps?.flows || [];
   const w = flows.find((x) => x.id === t.workflow_id);
@@ -780,6 +818,11 @@ function taskEditor(t, si, ti, stage, users) {
   }
   if (t.type === 'SUBFLOW') {
     body = subflowEditor(t, p);
+  } else if (t.type === 'BATCH') {
+    body = batchEditor(t, p, si);
+    extra = `<div class="mt-3"><p class="font-bold mb-1">另外要收到這一批總表的人（選填）</p>
+      <p class="text-sm text-slate-600 mb-1">下一步輪到的人本來就會收到；這裡加的是只要看總表的人（例如總務主任）。他們也可以按「⏩ 現在就收單」。</p>
+      ${slotPicker({ path: `${p}.notify`, slots: t.notify || [], users, allowApplicant: false, allowUnitSupervisor: false, addLabel: '＋ 加入要收到總表的人' })}</div>`;
   } else if (t.type === 'REGISTER') {
     body = `
       <p class="mt-2 rounded-lg bg-white border-2 border-lime-500 px-3 py-2 text-lime-900">📒 流程走到這一步時，自動在登記表<b>登記一筆</b>（欄位從單據帶入），不用等到結案。例如「審核通過 → 先登記到鑰匙借用表」。</p>
@@ -1854,7 +1897,7 @@ function editorHead(draft, mode, tplOpen = false) {
 /* ======================================================================
  * 🧩 方塊模式（top-down）：先把流程拉出大概，再點每個方塊設定細節
  * ====================================================================== */
-const PALETTE_TASKS = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER', 'SUBFLOW'];
+const PALETTE_TASKS = ['NOTIFY', 'APPROVE', 'EXECUTE', 'CONFIRM', 'REGISTER', 'SUBFLOW', 'BATCH'];
 /** 「否則」可以加的：一般步驟＋🚫 駁回（例：金額 ≤ 1000 給主任，否則駁回） */
 const ELSE_TASKS = [...PALETTE_TASKS, 'REJECT'];
 const PALETTE_FIELDS = [['text', '🔤 一行文字'], ['textarea', '📝 多行文字'], ['date', '📅 日期'], ['time', '🕒 時間'], ['person', '👤 姓名'], ['unit', '🏢 單位'], ['phone', '📞 電話'], ['stepper', '🔢 數字'], ['check', '☑️ 是／否'], ['select', '🔽 下拉選單'], ['itemlist', '🧺 品項清單'], ['calc', '🧮 計算']];
@@ -1890,7 +1933,7 @@ export function blockIssues(draft) {
     if (t.type === 'REGISTER' && !t.register_id) list.push('還沒選登記到哪個登記表');
     if (t.type === 'SUBFLOW') { const w = (editorCtx.caps?.flows || []).find((x) => x.id === t.workflow_id); if (!w) list.push('還沒選要開哪一個業務的單'); else if (subflowMissing(t, w.fields).length) list.push(`「${w.name}」有必填的欄位還沒選要帶什麼過去`); }
     if (t.wait_field && !(draft.fields || []).some((f) => f.key === t.wait_field && f.type === 'date' && !f.fill_at)) list.push('要等的日期欄位不在了，請重新選');
-    if (!['NOTIFY', 'REGISTER', 'REJECT', 'SUBFLOW'].includes(t.type) && !(t.assignees || []).length) list.push(`還沒設定${{ APPROVE: '誰審核', CONFIRM: '誰確認' }[t.type] || '誰處理'}`);
+    if (!['NOTIFY', 'REGISTER', 'REJECT', 'SUBFLOW', 'BATCH'].includes(t.type) && !(t.assignees || []).length) list.push(`還沒設定${{ APPROVE: '誰審核', CONFIRM: '誰確認' }[t.type] || '誰處理'}`);
     if (t.type === 'REJECT' && !(st.when?.length || t.when?.length || st.otherwise || t.otherwise)) list.push('前面還沒有條件（什麼時候駁回）');
     const opt = condOpt(draft, si);
     if (t.when?.length && cleanWhen(t.when, draft.fields || [], opt).errors.length) list.push('分岔的條件還沒設定完');

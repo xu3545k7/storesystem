@@ -48,6 +48,7 @@ import { crossesLow } from '../domain/inventory.js';
 import { warehouseIdsOf } from '../domain/warehouses.js';
 import { linesOf, recordLines, multiItem, fieldText } from '../domain/item-lines.js';
 import { subflowData, SUBFLOW_ENDED } from '../domain/subflow.js';
+import { nextCutoff, cutoffText, batchKey } from '../domain/batch.js';
 import { termOf } from '../domain/terms.js';
 import { quotaSummary } from './quota.js';
 import { pickWarehouse } from './inventory.js';
@@ -182,8 +183,8 @@ export function createEngine({
       : `【${rec.snapshot.name}】${rec.id}｜${lead || `${raw ? fillHead(rec, raw) : verb}${again}`}${forApplicant ? '' : whoOf(rec, raw)}${summaryTail(rec, raw)}${stockNote}${tail}`);
     const [self, others] = splitApplicant(rec, people);
     const text = textFor(false);
-    if (others.length) send(rec, others, text, out, { cat: 'todo' });
-    if (self.length) send(rec, self, textFor(true), out, { cat: 'todo' });
+    if (others.length) send(rec, others, text, out, { cat: 'todo', step: task.label }); // step：📅 同一批收單時合成一則用（存檔前拿掉）
+    if (self.length) send(rec, self, textFor(true), out, { cat: 'todo', step: task.label });
     // 職務代理：負責的人請假 → 代理人也收到（標「代 某某」）；不一路代下去，也不代申請人自己的單
     const forDeputy = new Map();
     people.forEach((p) => (delegates.of(p.id) || []).forEach((d) => {
@@ -191,7 +192,7 @@ export function createEngine({
       if (!forDeputy.has(d.id)) forDeputy.set(d.id, { d, names: [] });
       forDeputy.get(d.id).names.push(p.name);
     }));
-    forDeputy.forEach(({ d, names }) => send(rec, [d], `【代 ${names.join('、')}】${text}`, out, { cat: 'todo' }));
+    forDeputy.forEach(({ d, names }) => send(rec, [d], `【代 ${names.join('、')}】${text}`, out, { cat: 'todo', step: task.label }));
     out.events.push({ type: 'notify', recordId: rec.id, label: verb, names: people.map(displayName).join('、') });
   }
 
@@ -355,6 +356,15 @@ export function createEngine({
     // 「申請人的單位主管」「往上第 N 層主管」以啟動當下的單位設定為準
     if (usesUnitSupervisor(task)) syncChain(rec);
 
+    if (task.type === 'BATCH') {
+      // 📅 定時收單：等到下一次收單時間（之後才到的算下一批）；到了由資料層 releaseBatch 跟同一批一起往下送
+      st.cutoff = nextCutoff(task.schedule, new Date(now())).toISOString();
+      st.batch = batchKey(task.id, st.cutoff);
+      const note = `📅 等收單：${cutoffText(st.cutoff)} 跟同一批的單一起往下送`;
+      rec.history.push({ ...systemEntry(task), action: 'wait', note });
+      out.events.push({ type: 'wait', recordId: rec.id, label: task.label, note });
+      return;
+    }
     if (task.type === 'SUBFLOW') {
       // 🧩 開另一張單（申請人一樣）：資料層收到 spawn 才真的開，開好了由 childSpawned 記下單號；要等的話那張結束（childDone）才往下
       out.events.push({ type: 'spawn', recordId: rec.id, taskId: task.id, workflowId: task.workflow_id, data: subflowData(rec, task), label: task.label });
@@ -393,8 +403,8 @@ export function createEngine({
       const raw = task.notify_text || '';
       const head = `【${rec.snapshot.name}】${rec.id}｜${raw ? fillHead(rec, raw) : task.label}`;
       const [self, others] = splitApplicant(rec, recipients);
-      if (others.length) send(rec, others, `${head}${whoOf(rec, raw)}${summaryTail(rec, raw)}`, out);
-      if (self.length) send(rec, self, `${head}${summaryTail(rec, raw)}`, out);
+      if (others.length) send(rec, others, `${head}${whoOf(rec, raw)}${summaryTail(rec, raw)}`, out, { step: task.label });
+      if (self.length) send(rec, self, `${head}${summaryTail(rec, raw)}`, out, { step: task.label });
       const names = recipients.map(displayName).join('、') || '（無對象）';
       rec.history.push({ ...systemEntry(task), action: 'notify', note: `已通知：${names}` });
       out.events.push({ type: 'notify', recordId: rec.id, label: task.label, names });
@@ -715,6 +725,25 @@ export function createEngine({
       out.notifications.push({ userId: rec.applicantId, recordId: child.id, text: `【${rec.snapshot.name}】${rec.id}｜🧩 已經幫你開了一張「${st.child.name}」${child.id}` });
       if (def.wait === false) { st.status = 'done'; advance(rec, out); } else if (SUBFLOW_ENDED.includes(child.status)) finishChild(rec, def, st, child, out);
     }
+    rec.updatedAt = now();
+    return { record: rec, ...out };
+  }
+  /**
+   * 📅 收單時間到了：這張跟同一批一起往下送（資料層把同一批的單一張一張叫進來，通知再合起來）
+   * @param {{ count?: number, early?: string }} info count＝這一批幾張；early＝提早收單的人
+   */
+  function releaseBatch(original, taskId, info = {}) {
+    const def = findTask(original, taskId);
+    if (!def || def.type !== 'BATCH' || original.tasks?.[taskId]?.status !== 'active' || !['PENDING', 'IN_PROGRESS'].includes(original.status)) return null;
+    const rec = JSON.parse(JSON.stringify(original));
+    const st = rec.tasks[taskId];
+    const out = newOut();
+    st.status = 'done';
+    st.released = now();
+    if (info.count) st.count = info.count;
+    const n = info.count ? `這一批 ${info.count} 張` : '這一批';
+    rec.history.push({ ...systemEntry(def), action: 'batch', note: `📅 收單（${cutoffText(st.cutoff)}${info.early ? `，${info.early} 提早收` : ''}）：${n}一起往下送` });
+    advance(rec, out);
     rec.updatedAt = now();
     return { record: rec, ...out };
   }
@@ -1389,7 +1418,7 @@ export function createEngine({
     return { record: rec, ...out };
   }
 
-  return { create, act, remind, resubmit, checkTimeouts, wakeHeld, addSigner, removeSigner, passMissingSupervisors, passRepeatedApprovers, childSpawned, childDone };
+  return { create, act, remind, resubmit, checkTimeouts, wakeHeld, addSigner, removeSigner, passMissingSupervisors, passRepeatedApprovers, childSpawned, childDone, releaseBatch };
 }
 
 /** 改了哪些欄位：「數量：5 → 3」 */

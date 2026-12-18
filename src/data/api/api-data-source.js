@@ -131,6 +131,9 @@ export function createApiDataSource({ baseUrl = '/api', pollMs = 15000 } = {}) {
       search: (query = {}) => http.get(`/records/search${toQueryString(query)}`),
       list: (query = {}) => http.get(`/records${toQueryString(query)}`),
       schedule: (workflowId) => http.get(`/records/schedule?workflowId=${enc(workflowId)}`), // 🗓️ 流程的排班表
+      batch: (workflowId, key) => http.get(`/records/batch?workflowId=${enc(workflowId)}&key=${enc(key)}`), // 📅 定時收單的一批
+      batches: () => http.get('/records/batches'),
+      releaseBatch: (workflowId, key) => http.post('/records/batch/release', { workflowId, key }), // 📅 提早收單
       get: (id) => http.get(`/records/${enc(id)}`),
       create: (workflowId, data, { quotaReason = '', warehouseId = '', onBehalfOf = '' } = {}) => http.post('/records', { workflowId, data, quotaReason, warehouseId, onBehalfOf }),
       onBehalfOptions: (workflowId) => http.get(`/records/on-behalf?workflowId=${enc(workflowId)}`),

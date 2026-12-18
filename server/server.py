@@ -294,20 +294,23 @@ class Engine:
             show_first_admin(res['admin'])
 
     def tick(self):
-        """每小時一次：過了保留天數的已刪除資料永久刪除（沒人用的時候也會清）"""
+        """每小時一次：過了保留天數的已刪除資料永久刪除（沒人用的時候也會清）、逾時、待辦提醒、📅 定時收單
+        回傳下一次收單的時間（epoch 秒；沒有＝None），ticker 照這個準時再叫一次"""
         with self.lock:
             try:
                 res = self._send({'op': 'tick', 'entropy': os.urandom(256).hex()})
             except Exception as e:  # 引擎掛了：下一個請求會重新啟動它
                 append(ENGINE_LOG, f'{time.strftime("%F %T")} tick failed: {e!r}')
-                return
+                return None
             try:
                 self.store.apply(res.get('changes'))
             except StorageError as e:  # 存不進去：這次清除不算，引擎回到檔案上的樣子，下次再清
                 log(str(e).splitlines()[0])
                 self.reload()
-                return
+                return None
         report_purged(res.get('purged'))
+        nxt = res.get('nextAt')
+        return nxt / 1000 if isinstance(nxt, (int, float)) else None
 
     def reload(self):
         """引擎回到檔案上存好的樣子（剛剛沒存進去的動作不算）"""
@@ -1454,9 +1457,12 @@ def main():
     stop_tick = threading.Event()
 
     def _ticker():
-        while not stop_tick.wait(TICK_SECONDS):
-            ENGINE.tick()
+        wait = min(TICK_SECONDS, 60)  # 開好一分鐘先檢查一次（算出下一次收單時間）
+        while not stop_tick.wait(wait):
+            nxt = ENGINE.tick()
             EXPORTER.kick()
+            # 📅 有定時收單：到收單時間（多等 5 秒）就再檢查一次，不用等到下一個整點；最少隔 30 秒
+            wait = TICK_SECONDS if nxt is None else max(30, min(TICK_SECONDS, nxt - time.time() + 5))
     threading.Thread(target=_ticker, daemon=True).start()
     for s in [*servers[1:], *secure]:  # 有線網路的位址、https：各自一個執行緒
         threading.Thread(target=s.serve_forever, daemon=True).start()

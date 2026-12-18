@@ -206,6 +206,7 @@ export const COND_OPS = {
   NOTIFY: [['done', '有通知'], ['skipped', '被略過']],
   REGISTER: [['done', '有登記'], ['skipped', '被略過']],
   SUBFLOW: [['done', '開好了（或那張辦完了）'], ['rejected', '那張被駁回'], ['skipped', '被略過']],
+  BATCH: [['done', '收好單了'], ['skipped', '被略過']],
   // 🚦 送出時檢查：只有一種（不符合規則／超過上限／重複／累計超過）；「否則」就是沒有
   time: [['hit', '是']],
   quota: [['over', '是']],
