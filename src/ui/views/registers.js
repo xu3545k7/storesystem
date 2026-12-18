@@ -14,7 +14,11 @@ import { calcText } from '../../domain/calc.js';
 import { calcEditor } from './workflow-editor.js';
 import { accessPicker } from './access-picker.js';
 import { groupPicker, fieldTypeGroups } from './group-picker.js';
+import { optionsEditor } from './options-editor.js';
+import { conflictSettings } from './conflict-settings.js';
+import { conflictOn, describeConflict, rulesOf } from '../../domain/conflicts.js';
 import { onOffSwitch } from './workflow-editor.js';
+import { scheduleView, regViewSwitch } from './register-schedule.js';
 import { deletedSection } from './trash.js';
 
 const BOX = 'rounded-2xl border-2 border-slate-200 bg-white p-4';
@@ -49,6 +53,7 @@ export function registersView({ list, canCreate, open, st, deleted = [], links =
         <span>${r.fields.length} 個欄位</span>
         ${r.lastAt ? `<span>最近：${esc(fmtTime(r.lastAt))}</span>` : ''}
         ${r.missing ? `<span class="font-bold text-amber-800">⚠ ${r.missing} 筆待補</span>` : ''}
+        ${conflictOn(r.conflict) ? '<span>🗓️ 排班表</span>' : ''}
       </span>
     </button>`;
   return `
@@ -65,11 +70,20 @@ export function registersView({ list, canCreate, open, st, deleted = [], links =
 }
 
 /** 一個登記表：表格（電腦）／卡片（手機） */
-function registerPage({ register: reg, rows, usedBy = [], files = null }, st, links) {
+function registerPage({ register: reg, rows, usedBy = [], files = null, dayCounts = null }, st, links) {
   const fields = reg.fields;
   const saved = cleanSort(reg.sort, fields) || DEFAULT_SORT;
   const sort = cleanSort(st.sort, fields) || saved;
-  const shown = sortRows(reg, rows.filter((r) => (!st.missing || r.missing.length) && rowMatches(reg, r, st.q) && rowFilterMatch(reg, r, st.f || {})), sort);
+  const visible = (r) => (!st.missing || r.missing.length) && (!st.clash || r.issues?.length) && rowMatches(reg, r, st.q) && rowFilterMatch(reg, r, st.f || {});
+  const shown = sortRows(reg, rows.filter(visible), sort);
+  // 🗓️ 排班表：有開 ⏱️ 時間規則的才有（預設就是排班表；切到清單會記在這台裝置）
+  const hasGrid = conflictOn(reg.conflict);
+  const grid = hasGrid && st.view !== 'list';
+  // 📏 不符合時間規則的列（設定之前就有的、流程帶進來的、別的表後來才撞到的）：擋下來的規則紅色、只提醒的黃色
+  const clashN = rows.filter((r) => r.issues?.length).length;
+  const onlyOverlap = rulesOf(reg.conflict).length === 1 && rulesOf(reg.conflict)[0].type === 'overlap';
+  const hard = (r) => r.issues?.some((i) => i.mode !== 'warn');
+  const clashTag = (r) => (r.issues?.length ? `<span class="block text-sm font-bold ${hard(r) ? 'text-red-700' : 'text-amber-800'}">${[...new Map(r.issues.map((i) => [i.key, i])).values()].slice(0, 3).map((i) => esc(i.text)).join('<br>')}${r.issues.length > 3 ? '…' : ''}</span>` : '');
   // 表頭：點一下依這一欄排序，再點一下反過來
   const th = (key, inner, cls = '') => {
     const on = sort.key === key;
@@ -114,7 +128,8 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
     const empty = !t && f.required && f.type !== 'check';
     if (f.type === 'file' && t) return `<td class="px-3 py-1 align-top">${filesView(r.data[f.key], { compact: true })}</td>`;
     const edit = inline(f, r) ? 'cursor-text hover:bg-blue-50 hover:ring-2 hover:ring-inset hover:ring-blue-400 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-700' : '';
-    return `<td ${editAttrs(f, r)} class="px-3 py-2 align-top ${isNumeric(f) ? 'text-right tabular-nums' : ''} ${f.type === 'calc' ? 'font-semibold text-indigo-900' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''} ${edit}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}</td>`;
+    const clash = r.issues?.length && f.key === reg.conflict?.date;
+    return `<td ${editAttrs(f, r)} class="px-3 py-2 align-top ${isNumeric(f) ? 'text-right tabular-nums' : ''} ${f.type === 'calc' ? 'font-semibold text-indigo-900' : ''} ${f.type === 'textarea' ? 'min-w-[12rem] whitespace-pre-wrap' : 'whitespace-nowrap'} ${empty ? 'bg-amber-50' : ''} ${clash ? (hard(r) ? 'bg-red-50' : 'bg-amber-50') : ''} ${edit}">${empty ? '<span class="text-amber-700">（待補）</span>' : esc(t)}${clash ? clashTag(r) : ''}</td>`;
   };
   const table = `
     <div class="hidden md:block overflow-x-auto rounded-2xl border-2 border-slate-200 bg-white" data-keep-scroll="reg-table">
@@ -136,7 +151,7 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
     </div>`;
   const cards = `
     <ul class="md:hidden space-y-2">
-      ${shown.map((r) => `<li data-reg-row="${esc(r.id)}" class="rounded-2xl border-2 ${r.missing.length ? 'border-amber-400' : 'border-slate-200'} bg-white p-3">
+      ${shown.map((r) => `<li data-reg-row="${esc(r.id)}" class="rounded-2xl border-2 ${r.issues?.length ? (hard(r) ? 'border-red-400' : 'border-amber-400') : r.missing.length ? 'border-amber-400' : 'border-slate-200'} bg-white p-3">
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           ${fields.map((f) => {
             const t = cellText(f, r.data?.[f.key]);
@@ -147,7 +162,7 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
             return `<dt class="text-slate-600">${esc(f.label)}</dt><dd ${editAttrs(f, r)} class="font-semibold break-words ${f.type === 'file' ? 'min-w-0' : 'whitespace-pre-wrap'} ${edit}">${f.type === 'file' ? filesView(r.data[f.key]) : empty || esc(t)}</dd>`;
           }).join('')}
         </dl>
-        ${miss(r)}
+        ${miss(r)}${clashTag(r)}
         <div class="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600">
           <span class="flex-1">${esc(r.createdByName)}・${esc(fmtTime(r.createdAt))}${r.source?.recordId ? `・${src(r)}` : ''}</span>${actions(r)}
         </div>
@@ -170,16 +185,20 @@ function registerPage({ register: reg, rows, usedBy = [], files = null }, st, li
         ${usedBy.map((w) => (links.settings ? `<button type="button" onclick="App.openWorkflowEditor(${jsArg(w.id)})" class="font-bold underline">${esc(w.icon || '')} ${esc(w.name)}</button>` : `<b>${esc(w.icon || '')} ${esc(w.name)}</b>`)).join('、')}</p>` : ''}
       ${reg.canViewAll ? '' : '<p class="text-sm text-slate-600">只列出您登記的資料。</p>'}
       <div class="flex flex-wrap items-center gap-2">
+        ${hasGrid ? regViewSwitch(grid ? 'grid' : 'list') : ''}
         <label class="flex-1 min-w-[14rem]"><span class="sr-only">搜尋</span>
           <input id="reg-q" type="search" value="${esc(st.q)}" placeholder="🔍 搜尋任何欄位、登記人、單號" oninput="App.regFind(this.value)" class="${INPUT}"></label>
         ${missingN ? `<button type="button" onclick="App.regOnlyMissing()" aria-pressed="${st.missing ? 'true' : 'false'}"
           class="min-h-[48px] px-3 rounded-xl border-2 font-bold ${st.missing ? 'border-amber-600 bg-amber-100 text-amber-900' : 'border-amber-400 bg-white text-amber-800 hover:bg-amber-50'}">⚠ 待補 ${missingN} 筆</button>` : ''}
+        ${clashN ? `<button type="button" onclick="App.regOnlyConflict()" aria-pressed="${st.clash ? 'true' : 'false'}" title="${onlyOverlap ? '時間跟別的列重疊' : '不符合 📏 時間規則'}（例如設定之前就有的）：點一下只看這些"
+          class="min-h-[48px] px-3 rounded-xl border-2 font-bold ${st.clash ? 'border-red-600 bg-red-100 text-red-900' : 'border-red-400 bg-white text-red-800 hover:bg-red-50'}">${onlyOverlap ? '⏱️ 時間重疊' : '⚠ 不符合規則'} ${clashN} 筆</button>` : ''}
       </div>
       ${filterPanel(reg, rows, st)}
+      ${grid ? scheduleView(reg, rows, st, visible, { counts: dayCounts, me: st.me }) : `
       ${sortBar(reg, sort, saved)}
       ${rows.length ? statBar : ''}
       ${anyInline ? `<p class="text-sm text-slate-700" data-reg-inline-hint>✏️ 點格子就能直接改：<b>Enter</b> 存、<b>Esc</b> 不改${fields.some((f) => f.type === 'textarea') ? '（多行的用 Ctrl＋Enter 存）' : ''}${fields.some((f) => f.type === 'file') ? '；附件要按那一列的 ✏️' : ''}。</p>` : ''}
-      ${shown.length ? table + cards : empty}
+      ${shown.length ? table + cards : empty}`}
     </section>`;
 }
 
@@ -315,9 +334,10 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const nowHM = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 /** @param {object|null} row 修改的那一列（null＝新的：日期、時間先帶今天、現在） */
-export function rowModal(reg, row = null, { me = '', myUnit = '', unitNames = [] } = {}, errors = {}) {
+export function rowModal(reg, row = null, { me = '', myUnit = '', unitNames = [], prefill = {} } = {}, errors = {}) {
   const v = (f) => {
     if (row) return row.data?.[f.key];
+    if (prefill[f.key] !== undefined) return prefill[f.key]; // 🗓️ 排班表的空白格 ＋：那天、那個人、上一筆的時間
     if (f.type === 'date') return today();
     if (f.type === 'time') return nowHM();
     if (f.type === 'person') return me;
@@ -362,7 +382,8 @@ export function rowModal(reg, row = null, { me = '', myUnit = '', unitNames = []
       <div class="px-5 py-4 overflow-y-auto space-y-4">
         ${row?.source?.recordId ? `<p class="rounded-xl bg-green-50 px-3 py-2 text-green-900">🗄️ 由申請 ${esc(row.source.recordId)}（${esc(row.source.workflowName || '')}）歸檔時登記</p>` : ''}
         ${reg.fields.map((f) => `<div>${input(f)}</div>`).join('')}
-        <p class="text-sm text-slate-600"><span class="text-red-700">＊</span> 是必填</p>
+        <p class="text-sm text-slate-600"><span class="text-red-700">＊</span> 是必填${conflictOn(reg.conflict) ? `<span class="block">⏱️ ${esc(describeConflict(reg.conflict, reg.fields))}</span>` : ''}</p>
+        <p data-reg-msg role="alert" class="hidden whitespace-pre-line rounded-xl border-2 border-red-500 bg-red-50 px-3 py-2 font-bold text-red-800"></p>
       </div>
       <div class="sticky bottom-0 bg-white border-t-2 border-slate-200 px-5 py-3 flex gap-3">
         <button type="button" onclick="UI.closeModal()" class="flex-1 min-h-[52px] rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">取消</button>
@@ -425,8 +446,7 @@ export function registerEditModal(st) {
           <button type="button" onclick="App.regDefRemove(${i})" aria-label="拿掉欄位 ${esc(f.label)}" class="${SMALL} border-red-300 text-red-700 hover:bg-red-50">✕</button>
         </span>
       </div>
-      ${f.type === 'select' ? `<label class="block text-sm"><span class="font-semibold text-slate-700">選項</span>（用頓號、逗號或換行分開）
-        <textarea rows="2" oninput="App.regDef(${i}, 'options', this.value)" placeholder="例：已歸還、未歸還" class="mt-0.5 w-full rounded-xl border-2 border-slate-300 px-2 py-1 bg-white">${esc((f.options || []).join('、'))}</textarea></label>` : ''}
+      ${f.type === 'select' ? optionsEditor({ ns: 'reg', i, options: f.options, label: '選項（登記的人從這裡選）', ph: '打一個選項，按 Enter 加入（例：已歸還）', max: REG_LIMITS.options, maxLen: REG_LIMITS.option }) : ''}
       ${f.type === 'calc' ? calcEditor(f, i, d.fields, { ns: 'reg', note: '登記的時候即時算給他看，存的時候系統再算一次；改了公式，舊的列也照新的算。' }) : ''}
       ${isNumeric(f) ? `<label class="flex flex-wrap items-center gap-2 text-sm"><span class="font-semibold text-slate-700">📊 表格最下面</span>
         <select onchange="App.regDef(${i}, 'agg', this.value, true)" aria-label="第 ${i + 1} 個欄位在表格最下面的統計" class="min-h-[40px] rounded-lg border-2 border-slate-300 px-2 bg-white">
@@ -476,6 +496,7 @@ export function registerEditModal(st) {
         </div>
         <ol class="space-y-2">${d.fields.map(fieldCard).join('')}</ol>
         ${groupPicker({ id: 'reg-add-field', label: '＋ 新增欄位（選種類）', close: true, groups: regTypeGroups(), pick: (k) => `App.regDefAdd(${JSON.stringify(k)})` })}
+        <div class="rounded-2xl border-2 ${d.conflict?.enabled ? 'border-green-600' : 'border-slate-300'} bg-white p-3">${conflictSettings({ ns: 'reg', c: d.conflict, fields: d.fields, extra: ['@by'], sources: st.cfSources || [] })}</div>
         ${pickers}
         ${d.id && st.canDelete ? `<div class="pt-2 border-t-2 border-slate-100"><button type="button" onclick="App.regRemove(${jsArg(d.id)})" class="min-h-[44px] px-3 rounded-xl border-2 border-red-600 text-red-700 font-semibold hover:bg-red-50">🗑 刪除這個登記表</button></div>` : ''}
       </div>

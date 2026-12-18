@@ -8,6 +8,7 @@
     python3 server/storage.py                          # 資料放在哪（可以放 NAS：server/storage.json，見 server/storage.py）
     python3 server/server.py 8090 --lan --keep-awake   # 開著的時候電腦不要自己睡著（雙擊 start 就是這樣開）
     python3 server/server.py 8443 --lan --cert 憑證.pem --key 私鑰.pem   # https（手機跳出通知要 https，見 docs/security.md）
+    python3 server/server.py 80 --lan --https-port 8443 --cert 憑證.pem --key 私鑰.pem   # http 照常＋多開一個 https（雙擊 start 有 server/https/ 時就是這樣）
 
 需要：Python 3 標準函式庫 + 一個 JavaScript 引擎
   * Mac：內建的 JavaScriptCore（/System/Library/Frameworks/JavaScriptCore.framework），不用另外裝
@@ -55,7 +56,7 @@ import lan_info  # noqa: E402  網址的寫法（80 不用寫 port）
 import background  # noqa: E402  🖥️ 系統開關：開機自動開啟、在背景重新啟動
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key', '--bind')  # 後面接一個值的參數
+VALUE_FLAGS = ('--data', '--backups', '--engine', '--cert', '--key', '--bind', '--https-port')  # 後面接一個值的參數
 
 
 def _flag(name):
@@ -88,6 +89,7 @@ SESSION_IDLE_SECONDS = 7 * 86400
 REMEMBER_IDLE_SECONDS = 30 * 86400
 REMEMBER_COOKIE_SECONDS = 400 * 86400  # cookie 本身留久一點；真正多久失效由伺服器決定（30 天沒用）
 COOKIE = 'wf_sid'
+COOKIE_TLS = '__Host-wf_sid'  # https 用另一個名字：同一台的 http、https 輪流用也不會互相蓋掉（http 改不了 Secure 的 cookie）
 MAX_BODY = 3 * 1024 * 1024        # 一般請求最大 3 MB（品項照片會先縮小）
 MAX_FILE = 10 * 1024 * 1024       # 📎 附件一個最多 10 MB（跟 domain/attachments.js 的 FILE_LIMITS.bytes 一樣）
 MAX_RESTORE = 20 * 1024 * 1024    # 還原備份最大 20 MB
@@ -512,6 +514,7 @@ TUNNEL = None
 PORT = 8090
 BIND, LAN = [], False  # 開在哪些位址（--bind）／所有網路（--lan）：給同事的網址用
 HTTPD = None  # 🖥️ 系統開關：關閉、重新啟動時用
+HTTPS = {'port': None, 'cert': '', 'ca': ''}  # 另外開的 https（--https-port）：port、憑證、可以給手機下載的根憑證
 STARTED_AT = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 STOP = {'restart': False, 'by': ''}
 CODE = background.code_version()  # 🆕 開起來時的程式版本：git pull 後硬碟上的會不一樣 → 提醒重新啟動
@@ -554,21 +557,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def cookie(self):
         raw = self.headers.get('Cookie', '')
+        found = {}
         for part in raw.split(';'):
             k, _, v = part.strip().partition('=')
-            if k == COOKIE:
-                return v
-        return None
+            if k in (COOKIE, COOKIE_TLS) and v:
+                found.setdefault(k, v)
+        # https：先看 https 自己的；http 登入的（沒有 Secure）https 也收得到，照樣認
+        return (found.get(COOKIE_TLS) if self.is_https() else None) or found.get(COOKIE)
 
     def is_https(self):
         # 自己開 https（--cert/--key），或放在 NAS 的反向代理後面（代理會帶 X-Forwarded-Proto）
         return getattr(self.server, 'tls', False) or self.headers.get('X-Forwarded-Proto', '') == 'https'
 
     def set_cookie(self, token, remember=False):
-        attrs = 'HttpOnly; SameSite=Strict; Path=/' + ('; Secure' if self.is_https() else '')
+        secure = self.is_https()
+        name = COOKIE_TLS if secure else COOKIE
+        attrs = 'HttpOnly; SameSite=Strict; Path=/' + ('; Secure' if secure else '')
         if token:  # 保持登入：瀏覽器關掉也留著；一般登入：不設 Max-Age，瀏覽器關掉就沒了
-            return f'{COOKIE}={token}; {attrs}' + (f'; Max-Age={REMEMBER_COOKIE_SECONDS}' if remember else '')
-        return f'{COOKIE}=; {attrs}; Max-Age=0'
+            return f'{name}={token}; {attrs}' + (f'; Max-Age={REMEMBER_COOKIE_SECONDS}' if remember else '')
+        return f'{name}=; {attrs}; Max-Age=0'
 
     def send(self, status, body=None, ctype='application/json; charset=utf-8', extra=None, raw=None):
         payload = raw if raw is not None else (b'' if body is None else json.dumps(body, ensure_ascii=False).encode('utf-8'))
@@ -596,6 +603,15 @@ class Handler(BaseHTTPRequestHandler):
             # 告訴前端：用後端（api）模式
             html = html.replace('<head>', '<head>\n  <meta name="wf-data-source" content="api">', 1)
             return self.send(200, ctype=MIME['.html'], raw=html.encode('utf-8'))
+        if path == '/ca.crt' and HTTPS['ca']:
+            # 🔒 根憑證（公開的那一半，不是私鑰）：手機下載安裝後才信任這台的 https；iPhone 會當成「描述檔」
+            try:
+                with open(HTTPS['ca'], 'rb') as f:
+                    data = f.read()
+            except OSError:
+                return self.send(*err('NOT_FOUND', '找不到憑證', 404))
+            return self.send(200, ctype='application/x-x509-ca-cert', raw=data,
+                             extra=[('Content-Disposition', 'inline; filename="storesystem-ca.crt"')])  # inline：iPhone 照檔案類型走「描述檔」；Android 存成這個檔名
         # 只開放 src/ 底下的前端檔案；server/、db/、docs/、隱藏檔一律 404
         rel = os.path.normpath(path.lstrip('/'))
         full = os.path.join(ROOT, rel)
@@ -650,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
         query = dict(parse_qsl(url.query, keep_blank_values=True))
         token = self.cookie()
         user = SESSIONS.get(token)
+        # 🔒 這台有沒有另外開 https（手機「改用 https」的網址、下載根憑證）：不用登入，只有 port
+        if path == '/https' and method == 'GET':
+            return self.finish_api(started, method, path, user, 200, {'port': HTTPS['port'], 'ca': bool(HTTPS['ca']), 'secure': self.is_https()})
 
         # 寫入類請求：一定要從本系統的網頁發出（擋跨站請求偽造）
         if method not in ('GET', 'HEAD') and not self.same_origin():
@@ -1193,15 +1212,16 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def enable_tls(httpd):
+def tls_context():
     """
     https（選用）：--cert 憑證.pem --key 私鑰.pem，或環境變數 WF_CERT / WF_KEY
     手機要「跳出通知」、加到主畫面，瀏覽器規定要 https；做法見 docs/security.md
+    （雙擊 start：server/https/ 有憑證就自動帶 --https-port、--cert、--key，見 server/https_cert.py）
     """
     cert = _flag('--cert') or os.environ.get('WF_CERT')
     key = _flag('--key') or os.environ.get('WF_KEY')
     if not cert and not key:
-        return False
+        return None, ''
     if not (cert and key):
         sys.exit('⚠ https 要同時給 --cert（憑證）和 --key（私鑰）')
     import ssl
@@ -1211,10 +1231,37 @@ def enable_tls(httpd):
         ctx.load_cert_chain(cert, key)
     except (OSError, ssl.SSLError) as e:
         sys.exit(f'⚠ 讀不到 https 憑證：{e}\n  憑證：{cert}\n  私鑰：{key}')
+    return ctx, os.path.abspath(cert)
+
+
+def enable_tls(httpd, ctx):
     # 握手放到各自的連線執行緒做（do_handshake_on_connect=False）：一個慢的連線不會卡住其他人
     httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
     httpd.tls = True
-    return True
+
+
+def https_status():
+    """另外開的 https：給 🖥️ 系統開關、手機的「改用 https」用"""
+    if not HTTPS['port']:
+        return None
+    hosts = BIND or ([r['ip'] for r in _safe_addresses()] if LAN else [])
+    out = {'port': HTTPS['port'], 'urls': [lan_info.url(h, HTTPS['port'], 'https') for h in hosts], 'ca': bool(HTTPS['ca'])}
+    try:
+        import https_cert
+        i = https_cert.info(HTTPS['cert']) or {}
+        if i.get('until'):
+            out['until'] = i['until'].strftime('%Y-%m-%d')
+            out['daysLeft'] = https_cert.days_left(HTTPS['cert'])
+    except Exception:
+        pass
+    return out
+
+
+def _safe_addresses():
+    try:
+        return lan_info.addresses()
+    except Exception:
+        return []
 
 
 def server_status(handler):
@@ -1229,6 +1276,7 @@ def server_status(handler):
         'host': socket.gethostname(),
         'port': PORT,
         'urls': office_urls(),
+        'https': https_status(),  # 🔒 另外開的 https（server/https/ 有憑證）；沒有就是 None
         'background': os.environ.get('WF_BACKGROUND') == '1',  # launch.py 開在背景的（關掉視窗也不會停）
         'here': not handler.from_tunnel() and ip in ('127.0.0.1', '::1', *BIND),  # 按的人就在架系統的這台電腦上
         'log': background.log_path() if os.environ.get('WF_BACKGROUND') == '1' else '',
@@ -1322,12 +1370,35 @@ def main():
         sys.exit(f'⚠ {port} 已經有一個伺服器在跑了（可能是之前開的視窗），或位址 {h} 現在不能用（網路線拔掉了？）。\n'
                  f'  直接打開 {lan_info.url("127.0.0.1", port)} 試試；要重新啟動，先到那個視窗按 Ctrl + C 關掉再開。')
     httpd = HTTPD = servers[0]
+    https_port = int(_flag('--https-port') or 0) or None
     try:
-        tls = all([enable_tls(s) for s in servers])
-    except SystemExit:
+        ctx, cert = tls_context()
+    except SystemExit as e:
+        if not https_port:  # 整個系統都是 https：憑證有問題就不開
+            for s in servers:
+                s.server_close()
+            raise
+        log(f'{e}\n  （https 沒有開，http 照常）')  # 另外加開的 https：憑證有問題不要連 http 都不能用
+        ctx, cert = None, ''
+    tls = bool(ctx) and not https_port
+    if tls:
         for s in servers:
-            s.server_close()
-        raise
+            enable_tls(s, ctx)
+    # --https-port：http 照常，另外在同樣的位址多開一個 https（手機用；電腦不用裝憑證、照常用 http）
+    secure = []
+    if https_port and ctx and https_port != port:
+        try:
+            for h in hosts:
+                secure.append(Server((h, https_port), Handler))
+            for s in secure:
+                enable_tls(s, ctx)
+            ca = os.path.join(os.path.dirname(cert), 'ca.pem')
+            HTTPS.update(port=https_port, cert=cert, ca=ca if os.path.isfile(ca) else '')  # 根憑證（公開的那一半）：手機從網頁下載安裝
+        except OSError as e:
+            for s in secure:
+                s.server_close()
+            secure = []
+            log(f'⚠ https 的 {https_port} 開不起來（{e.strerror or e}），這次只有 http')
     # 資料：確認找得到、沒有別的伺服器在用，才讀進來（有問題就停在這裡，什麼都不改）
     lock = None
     try:
@@ -1369,7 +1440,9 @@ def main():
         log(f'資料位置設定在 {LOC.source or "預設"}；備份：{_shown(BACKUP_DIR)}')
     if bind:
         log(f'🔌 只開在有線網路：{"、".join(lan_info.url(h, port, scheme) for h in bind)}（Wi-Fi 連不進來）')
-    if (host == '0.0.0.0' or bind) and not tls:
+    if secure:
+        log(f'🔒 https（手機用，要先裝根憑證）：{"、".join(lan_info.url(h, https_port, "https") for h in (bind or ["這台電腦的 IP" if host == "0.0.0.0" else "127.0.0.1"]))}')
+    if (host == '0.0.0.0' or bind) and not tls and not secure:
         log('⚠ 這是 HTTP（沒有加密），只在信任的內網用；手機也收不到跳出的通知（要 https，見 docs/security.md）')
     # 關掉終端機視窗（SIGHUP）或被結束（SIGTERM）時，也要好好收尾、關掉引擎
     def _quit(*_):
@@ -1385,10 +1458,11 @@ def main():
             ENGINE.tick()
             EXPORTER.kick()
     threading.Thread(target=_ticker, daemon=True).start()
-    for s in servers[1:]:  # 有線網路的位址：各自一個執行緒
+    for s in [*servers[1:], *secure]:  # 有線網路的位址、https：各自一個執行緒
         threading.Thread(target=s.serve_forever, daemon=True).start()
     try:  # 雙擊 start 認得出「正在跑的是舊版」、請它重新啟動（launch.py）
-        background.write_control(port, {'pid': os.getpid(), 'port': port, 'token': CONTROL_TOKEN, 'version': CODE['fp'], 'startedAt': STARTED_AT})
+        background.write_control(port, {'pid': os.getpid(), 'port': port, 'token': CONTROL_TOKEN, 'version': CODE['fp'], 'startedAt': STARTED_AT,
+                                        'https': HTTPS['port'], 'httpsTried': bool(https_port)})  # 試過 https 但沒開成：雙擊 start 不要一直重新啟動
     except OSError as e:
         log(f'⚠ 寫不了控制檔（更新後雙擊 start 不會自動套用新版，要從網頁「🖥️ 系統開關」重新啟動）：{e}')
     try:
@@ -1401,9 +1475,9 @@ def main():
         EXPORTER.stop()
         ENGINE.stop()
         STORE.lock.release()  # 搬過資料的話是新位置的 lock
-        for s in servers[1:]:
+        for s in [*servers[1:], *secure]:
             s.shutdown()
-        for s in servers:
+        for s in [*servers, *secure]:
             s.server_close()
         background.remove_control(port, os.getpid())
         log('已停止')

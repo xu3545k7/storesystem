@@ -32,6 +32,9 @@ const PICK_SEARCH_FROM = 12;
  *   同一份卡片，只換外面盒子的 data-view，所以切換時選好的、搜尋、打開的倉庫都不變
  *   L('…')：詳細資料時才套用的樣式
  */
+/** 👤 姓名欄位不是填自己的（職務代理人、交接、陪同…）：不先帶入申請人的名字 */
+export const otherPerson = (f) => /代理|職代|交接|接手|陪同|同行|聯絡|對象|受訪|指定|轉給/.test(String(f?.label || ''));
+
 export const PICK_VIEWS = { icons: '▦ 圖示', list: '☰ 詳細資料' };
 const L = (cls) => cls.split(/\s+/).filter(Boolean).map((c) => `group-data-[view=list]/picks:${c}`).join(' ');
 const pickView = (v) => (v === 'list' ? 'list' : 'icons');
@@ -279,17 +282,17 @@ export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, 
       <label class="flex items-center gap-3 min-h-[52px] cursor-pointer rounded-xl border-2 border-slate-300 bg-white px-3">
         <input id="${id}" type="checkbox" ${value === '是' || value === true ? 'checked' : ''} class="w-7 h-7 accent-blue-700 shrink-0">
         <span class="font-bold">${esc(f.label)}${req}</span></label>
-      <p id="${prefix}-err-${f.key}" class="hidden mt-1 text-red-700 font-semibold"></p>
+      <p id="${prefix}-err-${f.key}" class="hidden whitespace-pre-line mt-1 text-red-700 font-semibold"></p>
     </div>`;
   } else if (f.type === 'date' || f.type === 'time') {
     const v = has ? value : f.type === 'date' ? todayStr() : '';
     input = `<input id="${id}" type="${f.type}" value="${esc(v)}" class="${INPUT} min-h-[52px] max-w-xs">`;
   } else if (f.type === 'person' || f.type === 'unit' || f.type === 'phone' || f.type === 'text') {
-    const v = has ? value : f.type === 'person' ? me : f.type === 'unit' ? myUnit : '';
-    const list = f.type === 'unit' && unitNames.length ? `list="${prefix}-units"` : '';
+    const v = has ? value : f.type === 'person' ? (otherPerson(f) ? '' : me) : f.type === 'unit' ? myUnit : '';
+    const list = f.type === 'unit' && unitNames.length ? `list="${prefix}-units"` : f.type === 'person' ? `list="${prefix}-people"` : '';
     const attrs = f.type === 'phone' ? 'type="tel" inputmode="tel" autocomplete="tel" maxlength="30"' : `type="text" maxlength="${f.type === 'text' ? 100 : 30}"`;
-    const ph = f.placeholder || { person: '姓名', unit: '例：一堂', phone: '例：02-1234-5678 轉 12' }[f.type] || '';
-    input = `<input id="${id}" ${attrs} ${list} value="${esc(v ?? '')}" placeholder="${esc(ph)}" class="${INPUT} min-h-[52px]">${list ? `<datalist id="${prefix}-units">${unitNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}`;
+    const ph = f.placeholder || { person: '姓名（打字，或點一下從同事裡選）', unit: '例：一堂', phone: '例：02-1234-5678 轉 12' }[f.type] || '';
+    input = `<input id="${id}" ${attrs} ${list} value="${esc(v ?? '')}" placeholder="${esc(ph)}" class="${INPUT} min-h-[52px]">${f.type === 'unit' && list ? `<datalist id="${prefix}-units">${unitNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}`;
   } else {
     input = `<textarea id="${id}" rows="3" maxlength="${f.maxLength ?? 500}" class="${INPUT} py-2" placeholder="${esc(f.placeholder || '')}">${has ? esc(value) : ''}</textarea>`;
   }
@@ -301,7 +304,7 @@ export function fieldHtml(f, value = undefined, prefix = 'f', { catalog = null, 
     <label for="${id}" class="block font-bold mb-1">${esc(f.label)}${req}${overMark}</label>
     ${input}
     ${overHint}
-    <p id="${prefix}-err-${f.key}" class="hidden mt-1 text-red-700 font-semibold"></p>
+    <p id="${prefix}-err-${f.key}" class="hidden whitespace-pre-line mt-1 text-red-700 font-semibold"></p>
   </div>`;
 }
 
@@ -313,8 +316,11 @@ export function unitApproverHtml(unitInfo) {
   if (!unitInfo?.unitName) {
     return '<p class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900">⚠ 此業務需要「單位主管」審核，但您尚未設定所屬單位，送出後會由管理員代理審核。如需設定請洽管理員。</p>';
   }
+  if (unitInfo.self) {
+    return `<p class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-900">👤 你就是「${esc(unitInfo.unitName)}」的主管：「單位主管」審核那一關跳過，直接往下。</p>`;
+  }
   if (!unitInfo.names.length) {
-    return `<p class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900">⚠ 「${esc(unitInfo.unitName)}」目前沒有其他可審核的主管，送出後會由管理員代理審核。</p>`;
+    return `<p class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3 text-amber-900">⚠ 「${esc(unitInfo.unitName)}」沒有設主管：「單位主管」審核那一關會跳過。</p>`;
   }
   return `<p class="rounded-xl border-2 border-blue-300 bg-blue-50 p-3 text-blue-900">👤 ${unitInfo.upName ? '上級主管' : '單位主管'}審核：<b>${esc(unitInfo.names.join('、'))}</b>（${esc(unitInfo.upName || unitInfo.unitName)}）</p>`;
 }
@@ -347,7 +353,7 @@ function onBehalfHtml(ob) {
     </div>`;
 }
 
-export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', unitNames = [], draft = null, onBehalf = null } = {}) {
+export function formModal(wf, { unitInfo = null, catalog = null, stockLink = null, applicant = null, values = {}, resubmit = null, warehouseId = '', view = 'icons', group = 'wh', canTypes = [], me = '', unitNames = [], draft = null, onBehalf = null, sched = null } = {}) {
   const reasonField = wf.quota?.enabled ? wf.quota.reason_field || '' : '';
   // 有庫存或數量管控的流程：品項欄位改成看圖選（有庫存連動時只看連到的倉庫的品項，依設定的倉庫順序，同名品項才不會拿錯圖）
   const pictureField = wf.inventory?.enabled ? wf.inventory.item_field : (wf.quota?.enabled ? wf.quota.item_field : null);
@@ -385,6 +391,9 @@ export function formModal(wf, { unitInfo = null, catalog = null, stockLink = nul
         </div>
         ${wf.fields.filter((f) => !f.fill_at).map((f) => fieldHtml(f, values[f.key], 'f', { catalog: catalog && f.key === pictureField ? catalog : null, stockLink, overRequired: f.key === reasonField, warehouseId, view, group, canTypes, me, myUnit: applicant?.unitName || '', unitNames })).join('')}
         ${laterFieldsNote(wf)}
+        ${wf.fields.some((f) => f.type === 'person') ? '<datalist id="f-people"></datalist>' : ''}
+        ${sched ? `<p class="rounded-xl border-2 border-slate-200 bg-slate-50 px-3 py-2 text-slate-800">${esc(sched.text)}
+          <button type="button" onclick="App.recSchedOpen(${esc(JSON.stringify(wf.id))})" class="ms-1 font-bold text-blue-800 underline whitespace-nowrap">🗓️ 看排班表（哪天有空）↗</button></p>` : ''}
         ${wf.quota?.enabled || wf.inventory?.enabled ? `
           <div id="quota-box" class="space-y-2" aria-live="polite"></div>
           ${reasonField ? '' : `<div id="quota-reason-wrap" class="hidden">
@@ -501,11 +510,10 @@ function linesBoxHtml(q) {
   const head = blocked
     ? `<p class="font-bold text-red-800">⛔ 有 ${blocked} 樣庫存不夠，不能送出：請減少數量或取消那一樣，或通知管理人員補貨。</p>`
     : `<p class="font-bold text-blue-950">${q.lines.some((l) => l.stock?.restock) ? '🛒 這次要補' : '🧺 這次要領'} ${q.lines.length} 樣</p>`;
-  const who = q.supervisorNames?.length ? q.supervisorNames.join('、') : '管理員（單位尚未設定其他主管）';
   const overBox = q.over ? `
-    <div class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3" role="alert">
-      <p class="font-extrabold text-amber-900">⚠ 有東西超過「${esc(q.unitName)}」的領用上限</p>
-      <p class="mt-1 text-slate-800">仍可送出，但需填寫額外需求說明；送出後會先傳給單位主管 <b>${esc(who)}</b> 審核，審核結果會永久記錄。</p>
+    <div class="rounded-xl border-2 ${q.overAction === 'reject' ? 'border-red-600 bg-red-50' : 'border-amber-500 bg-amber-50'} p-3" role="alert">
+      <p class="font-extrabold ${q.overAction === 'reject' ? 'text-red-800' : 'text-amber-900'}">${q.overAction === 'reject' ? '⛔' : '⚠'} 有東西超過「${esc(q.unitName)}」的領用上限</p>
+      <p class="mt-1 text-slate-800">${overNext(q)}</p>
     </div>` : '';
   return `<div class="rounded-xl border-2 ${blocked ? 'border-red-500 bg-red-50' : 'border-blue-400 bg-blue-50'} p-3" ${blocked ? 'role="alert"' : ''}>
       ${head}
@@ -525,14 +533,22 @@ function quotaPart(q) {
   if (!q.over) {
     return `<div class="rounded-xl border-2 border-green-500 bg-green-50 p-3"><p class="font-bold text-green-900">✓ 在上限內</p><p class="text-slate-800">${line}</p></div>`;
   }
-  const who = q.supervisorNames?.length ? q.supervisorNames.join('、') : '管理員（單位尚未設定其他主管）';
+  const reject = q.overAction === 'reject';
   return `
-    <div class="rounded-xl border-2 border-amber-500 bg-amber-50 p-3" role="alert">
-      <p class="font-extrabold text-amber-900">⚠ 超過單位領用上限（超出 ${q.overBy}）</p>
+    <div class="rounded-xl border-2 ${reject ? 'border-red-600 bg-red-50' : 'border-amber-500 bg-amber-50'} p-3" role="alert">
+      <p class="font-extrabold ${reject ? 'text-red-800' : 'text-amber-900'}">${reject ? '⛔' : '⚠'} 超過單位領用上限（超出 ${q.overBy}）</p>
       <p class="text-slate-800">${line}</p>
-      <ul class="list-disc pl-6 text-amber-900">${q.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
-      <p class="mt-1 text-slate-800">仍可送出，但需填寫額外需求說明；送出後會先傳給單位主管 <b>${esc(who)}</b> 審核，審核結果會永久記錄。</p>
+      <ul class="list-disc pl-6 ${reject ? 'text-red-900' : 'text-amber-900'}">${q.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
+      <p class="mt-1 text-slate-800">${overNext(q)}</p>
     </div>`;
+}
+
+/** 超過上限之後怎麼走（照流程圖：🚫 駁回／超量審核／照常走） */
+function overNext(q) {
+  if (q.overAction === 'reject') return '<b>這個業務超過上限就不能送出</b>：請減少數量。';
+  if (q.overAction === 'none') return '仍可送出，單上會標「超量」。';
+  const who = q.supervisorNames?.length ? q.supervisorNames.join('、') : '管理員（單位尚未設定其他主管）';
+  return `仍可送出，但需填寫額外需求說明；送出後會先傳給單位主管 <b>${esc(who)}</b> 審核，審核結果會永久記錄。`;
 }
 
 /** 看圖選品項時選到的是哪個倉庫的（業務連好幾個倉庫時送單要帶） */

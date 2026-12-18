@@ -127,7 +127,7 @@ export function unitsView({ units, users, workflows, usage, canEditWorkflows = f
 }
 
 /**
- * ⬆ 上級單位：流程的「主管的主管」從這裡往上找；申請人自己就是主管時，「申請人的單位主管」也往這裡找
+ * ⬆ 上級單位：流程的「主管的主管」從這裡往上找；單位沒設主管時，「申請人的單位主管」也往這裡找
  *   自己底下的單位不能選（會繞成一圈）
  */
 function parentPicker(u, units) {
@@ -143,7 +143,7 @@ function parentPicker(u, units) {
         <option value="">（沒有，最上層）</option>
         ${list.filter((x) => !below.has(x.id)).map((x) => `<option value="${esc(x.id)}" ${x.id === u.parent_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
       </select>
-      <p class="text-sm text-slate-600 mt-1">流程裡的「主管的主管」從這裡往上找；這個單位的人自己就是主管時，「申請人的單位主管」也交給上級單位的主管。${chain.length ? `目前往上：${esc([u.name || '這個單位', ...chain].join(' → '))}` : ''}</p>
+      <p class="text-sm text-slate-600 mt-1">流程裡的「主管的主管」從這裡往上找（主管自己送的單：「單位主管」那一關跳過，「主管的主管」就是上級單位的主管）；這個單位沒設主管時，「申請人的單位主管」也交給上級單位的主管。${chain.length ? `目前往上：${esc([u.name || '這個單位', ...chain].join(' → '))}` : ''}</p>
     </div>`;
 }
 

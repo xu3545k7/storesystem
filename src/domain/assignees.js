@@ -5,11 +5,13 @@
  *   'pos:unit_ga:水電師傅' 某單位的某職稱（顯示「秘書室水電師傅」；各單位常有同名職稱，所以要連單位一起指定）
  *   'title:水電師傅'    （舊）所有單位裡這個職稱的人
  *   'applicant'        申請人本人
- *   'unit_supervisor'  申請人的單位主管（依申請人所屬單位的設定；不含申請人自己；申請人自己就是主管時往上一個單位找）
+ *   'unit_supervisor'  申請人的單位主管（依申請人所屬單位的設定；不含申請人自己；申請人自己就是主管＝沒有這一層（跳過），單位沒設主管才往上一個單位找；
+ *                      審核找不到主管＝那一關跳過，見 core/engine.js）
  *   'unit_supervisor:2' 往上第 2 層主管（主管的主管，沿著「上級單位」找；見 domain/units.js 的 supervisorChain）
  *   'assignee_supervisor' 負責這一步的人的主管（只用在 ⏰ 逾時的通知／轉給：依當時負責的人的單位找，他自己是主管就往上；由 engine 展開）
  *   'warehouse_managers' 倉庫管理人員（流程「庫存連動」所選倉庫的管理人；建立單據時記在 record.warehouseManagers）
  *   'everyone'         所有人（「誰可以發起」、倉庫「誰可以查看」）
+ *   'field:f3'         表單裡填的人（姓名欄位「代理人」填的那個人；送出時對到系統裡的人，記在 record.fieldPeople）
  *   依單位與層級（層級見 domain/org.js；比對時要傳入 org）：
  *   'unit:unit_3a'            「一堂」全體
  *   'unit:unit_3a:rk_lead'    「一堂」組長以上
@@ -30,6 +32,14 @@ export const WAREHOUSE_MANAGERS = 'warehouse_managers';
 export const APPLICANT_UNIT = 'applicant_unit';
 export const ASSIGNEE_SUPERVISOR = 'assignee_supervisor';
 export const userSlot = (id) => `user:${id}`;
+/** 👤 表單裡填的人（姓名欄位） */
+export const fieldSlot = (key) => `field:${key}`;
+export const isFieldSlot = (slot) => parseSlot(slot).kind === 'field';
+/** 流程裡用到「表單裡填的人」的欄位 key（審核、處理、確認、通知、逾時、歸檔通知） */
+export function fieldSlotKeys(flow = {}) {
+  const slots = (flow.stages || []).flatMap((st) => st.tasks || []).flatMap((t) => [...(t.assignees || []), ...(t.targets || []), ...(t.problem_notify || []), ...(t.timeout ? [t.timeout, ...(Array.isArray(t.timeout.then) ? t.timeout.then : [])] : []).flatMap((l) => l?.targets || [])]);
+  return [...new Set([...slots, ...(flow.archive?.notify || [])].map(parseSlot).filter((p) => p.kind === 'field').map((p) => p.value))];
+}
 /** ⬆ 往上第幾層主管：1 = 申請人的單位主管（'unit_supervisor'）、2 = 主管的主管（'unit_supervisor:2'）… */
 export const supervisorSlot = (level) => (level > 1 ? `${UNIT_SUPERVISOR}:${level}` : UNIT_SUPERVISOR);
 export const supLevel = (value) => Math.max(1, parseInt(value, 10) || 1);
@@ -90,6 +100,7 @@ export function slotMatches(slot, user, rec = null, org = null) {
   if (kind === WAREHOUSE_MANAGERS) return !!rec && (rec.warehouseManagers || []).includes(user.id);
   if (kind === 'user') return user.id === value;
   if (kind === 'title') return !!user.title && user.title === value;
+  if (kind === 'field') return !!rec && rec.fieldPeople?.[value] === user.id;
   return false;
 }
 
@@ -106,6 +117,7 @@ export function resolveSlot(slot, users, rec = null, org = null) {
   if (kind === WAREHOUSE_MANAGERS) return rec ? active.filter((u) => (rec.warehouseManagers || []).includes(u.id)) : [];
   if (kind === 'user') return active.filter((u) => u.id === value);
   if (kind === 'title') return active.filter((u) => u.title === value);
+  if (kind === 'field') return rec ? active.filter((u) => u.id === rec.fieldPeople?.[value]) : [];
   if (kind === EVERYONE) return active;
   return [];
 }
@@ -173,11 +185,13 @@ export function slotLabel(slot, names = {}, rec = null) {
     if (!rec) return supervisorName(lv);
     const ids = supervisorIds(rec, lv);
     const who = ids.map((id) => names[id] || '主管');
-    if (lv > 1) return who.length ? `往上第 ${lv} 層主管：${who.join('、')}` : `往上第 ${lv} 層主管（沒有，由管理員代理）`;
-    // 申請人自己就是主管 → 往上一個單位找的：寫「上級主管」
+    if (lv > 1) return who.length ? `往上第 ${lv} 層主管：${who.join('、')}` : `往上第 ${lv} 層主管（沒有這一層）`;
+    // 單位沒設主管 → 往上一個單位找的：寫「上級主管」
     const own = (rec.unitSupervisors || []).filter((id) => id !== rec.applicantId);
     const up = who.length && !ids.every((id) => own.includes(id));
-    return who.length ? `${up ? '上級' : rec.unitName || '單位'}主管：${who.join('、')}` : `單位主管（${rec.unitName || '申請人未設定單位'}，無可審核的主管）`;
+    if (who.length) return `${up ? '上級' : rec.unitName || '單位'}主管：${who.join('、')}`;
+    if ((rec.unitSupervisors || []).includes(rec.applicantId)) return '單位主管（申請人自己就是主管，這一關跳過）';
+    return `單位主管（${rec.unitName ? `${rec.unitName}：申請人沒有主管` : '申請人未設定單位'}）`;
   }
   if (kind === WAREHOUSE_MANAGERS) {
     // 沒有單據時（申請頁的流程說明）：流程清單會在 names 放好「○○管理人員：姓名」
@@ -188,8 +202,17 @@ export function slotLabel(slot, names = {}, rec = null) {
   if (kind === EVERYONE) return '所有人';
   if (kind === 'title') return `職稱「${value}」（所有單位）`;
   if (kind === 'user') return names[value] || '指定人員';
+  if (kind === 'field') {
+    const label = names[`field:${value}`] || rec?.snapshot?.fields?.find((f) => f.key === value)?.label;
+    const base = label ? `「${label}」填的人` : '表單上填的人';
+    if (!rec) return base;
+    const id = rec.fieldPeople?.[value];
+    return id ? `${base}：${names[id] || rec.people?.[id] || ''}` : `${base}（沒填）`;
+  }
   return '（無效）';
 }
 
+/** 姓名欄位 → { 'field:<key>': 欄位名稱 }（「表單裡填的人」顯示用） */
+export const fieldNames = (fields = []) => Object.fromEntries((fields || []).filter((f) => f.type === 'person').map((f) => [`field:${f.key}`, f.label || '姓名']));
 /** 人員清單 → { id: 顯示名稱 } */
 export const namesOf = (users) => Object.fromEntries(users.map((u) => [u.id, displayName(u)]));

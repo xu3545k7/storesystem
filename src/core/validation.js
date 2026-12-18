@@ -5,6 +5,7 @@ import { ASSIGNABLE_ROLES } from '../domain/constants.js';
 import { normalizeLines, ITEMLIST_MAX_LINES, ITEMLIST_DEFAULT_MAX, coerceLines } from '../domain/item-lines.js';
 import { cleanFiles, FILE_LIMITS } from '../domain/attachments.js';
 import { applyCalcs } from '../domain/calc.js';
+import { pairedEndDate, daysLink, spanDays } from '../domain/workflows.js';
 
 export const MAX_NOTE_LENGTH = 500;
 
@@ -74,6 +75,19 @@ export function validateFormData(workflow, input = {}, { step = '', all = false 
       errors[f.key] = `「${f.label}」最多 ${f.maxLength ?? 500} 字`;
     }
     data[f.key] = v;
+  }
+  // 📅 開始～結束日期：結束不能比開始早；「天數」不能比日期多（含頭尾；扣掉假日可以比較少）
+  if (!step || all) {
+    const label = (k) => workflow.fields.find((f) => f.key === k)?.label || '';
+    workflow.fields.filter((f) => f.type === 'date').forEach((f) => {
+      const end = pairedEndDate(workflow, f.key);
+      if (end && data[f.key] && data[end.key] && !errors[f.key] && !errors[end.key] && spanDays(data[f.key], data[end.key]) === null) errors[end.key] = `「${end.label}」不能比「${f.label}」早`;
+    });
+    const link = daysLink(workflow);
+    const span = link && !errors[link.from] && !errors[link.to] ? spanDays(data[link.from], data[link.to]) : null;
+    if (span !== null && !errors[link.days] && data[link.days] !== '' && Number(data[link.days]) > span) {
+      errors[link.days] = `「${label(link.days)}」不能比「${label(link.from)}」～「${label(link.to)}」的 ${span} 天多`;
+    }
   }
   // 🧮 自動計算（申請時、資料修正：用這次的資料算；途中填的由引擎合併後再算）
   if (!step) applyCalcs(workflow.fields, Object.assign(data, Object.fromEntries(workflow.fields.filter((f) => f.type === 'calc').map((f) => [f.key, '']))));

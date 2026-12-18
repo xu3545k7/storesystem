@@ -16,11 +16,17 @@ import { deletedSection } from './trash.js';
 const BTN = 'min-h-[40px] px-2 rounded-lg border-2 font-semibold text-sm';
 const INPUT = 'w-full min-h-[48px] rounded-xl border-2 border-slate-400 px-3 bg-white';
 
-/** 小小的流程預覽：通知 → 審核 ＋ 處理 → 確認 */
+/** 🚫 駁回的後面：駁回的到 ⛔ 就停，接下去的是「否則」（沒被駁回）那條 */
+const END_MINI = '<span class="text-xs font-bold text-red-800 whitespace-nowrap">→⛔結束</span>';
+const isRejectStage = (st) => (st.tasks || []).length > 0 && st.tasks.every((t) => t.type === 'REJECT');
+/** 一個個階段接起來：駁回的階段後面接「；否則→」 */
+const joinStages = (flow, parts) => parts.map((p, i) => (i ? `<span class="text-xs text-slate-500" ${isRejectStage(flow.stages[i - 1]) ? '' : 'aria-hidden="true"'}>${isRejectStage(flow.stages[i - 1]) ? '；否則→' : '→'}</span>` : '') + p).join('');
+
+/** 小小的流程預覽：通知 → 審核 ＋ 處理 → 確認（🚫 駁回 →⛔結束；否則→ 下一步） */
 export function miniFlow(flow = {}) {
   const chip = (t) => `<span class="inline-block rounded-md border px-1.5 text-xs font-semibold ${STEP_TYPES[t.type]?.chip || ''}">${STEP_TYPES[t.type]?.icon || ''} ${esc(t.label || STEP_TYPES[t.type]?.name || '')}</span>`;
-  const stages = (flow.stages || []).map((s) => (s.tasks || []).map(chip).join('<span class="text-xs text-blue-800 font-bold">＋</span>'));
-  return stages.length ? stages.join('<span class="text-xs text-slate-500" aria-hidden="true">→</span>') : '<span class="text-xs text-slate-500">（沒有步驟）</span>';
+  const stages = (flow.stages || []).map((s) => (s.tasks || []).map(chip).join('<span class="text-xs text-blue-800 font-bold">＋</span>') + (isRejectStage(s) ? END_MINI : ''));
+  return stages.length ? joinStages(flow, stages) : '<span class="text-xs text-slate-500">（沒有步驟）</span>';
 }
 
 const FIELD_ICONS = { select: '🔽', stepper: '🔢', textarea: '📝' };
@@ -34,10 +40,10 @@ function partChips(src, flow = {}, drag = true) {
       <button type="button" onclick="App.wfForeignAdd('${esc(src)}', '${kind}', '${esc(id)}')" title="${drag ? '拖進流程，或點一下加到最後' : '點一下加到流程最後'}：${esc(label)}"
         class="rounded-md border px-1.5 min-h-[28px] text-xs font-semibold hover:ring-2 hover:ring-violet-400 ${drag ? 'cursor-grab' : ''} ${cls}">${text}</button></span>`;
   const steps = (flow.stages || []).map((st) => (st.tasks || []).map((t) => chip('task', t.id, t.label || '', STEP_TYPES[t.type]?.chip || '', `${STEP_TYPES[t.type]?.icon || ''} ${esc(t.label || STEP_TYPES[t.type]?.name || '')}`))
-    .join('<span class="text-xs text-blue-800 font-bold">＋</span>'));
+    .join('<span class="text-xs text-blue-800 font-bold">＋</span>') + (isRejectStage(st) ? END_MINI : ''));
   const fields = (flow.fields || []).map((f) => chip('field', f.key, f.label || '', 'border-slate-400 bg-white text-slate-800', `${FIELD_ICONS[f.type] || ''} ${esc(f.label || '（未命名）')}`));
   return `
-    ${steps.length ? `<div class="mt-1 flex flex-wrap items-center gap-1">${steps.join('<span class="text-xs text-slate-500" aria-hidden="true">→</span>')}</div>` : ''}
+    ${steps.length ? `<div class="mt-1 flex flex-wrap items-center gap-1">${joinStages(flow, steps)}</div>` : ''}
     ${fields.length ? `<div class="mt-1 flex flex-wrap items-center gap-1"><span class="text-xs text-slate-500">欄位</span>${fields.join('')}</div>` : ''}`;
 }
 

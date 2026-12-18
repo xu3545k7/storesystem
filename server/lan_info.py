@@ -137,9 +137,10 @@ def copy_to_clipboard(text):
         return False
 
 
-def show(port, firewall_ready=None, wired_only=False):
+def show(port, firewall_ready=None, wired_only=False, https_port=None):
     """firewall_ready=True：防火牆已經用 LocalSubnet 規則開放（公用網路也可以），不用提醒網路類型
-    wired_only=True：資安要求只開有線，只列有線的網址"""
+    wired_only=True：資安要求只開有線，只列有線的網址
+    https_port：另外開的 https（手機用，要先裝根憑證）"""
     rows = addresses()
     if wired_only:
         rows = [r for r in rows if r['kind'] == '有線']
@@ -160,6 +161,10 @@ def show(port, firewall_ready=None, wired_only=False):
     name = computer_name()
     if name:
         print(f'   比較好記的：{url(name, port)}（用電腦名稱；有些網路查不到，連不到就用上面的）')
+    if https_port:
+        print('🔒 手機用 https（才收得到跳出的通知；每支手機要先裝一次根憑證，見 https.command 的說明）：')
+        for r in rows:
+            print(f'     {url(r["ip"], https_port, "https")}')
     if wired_only:
         print('   🔌 只開在有線網路：同事也要用網路線連公司網路，Wi-Fi 連不進來（資安要求）。')
     elif {'有線', 'Wi-Fi'} <= kinds:

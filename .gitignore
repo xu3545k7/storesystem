@@ -32,3 +32,6 @@ node_modules/
 
 # 自動下載的免安裝版 Python、Node.js、cloudflared
 runtime/
+
+# 🔒 https 憑證（ca-key.pem、key.pem 是私鑰）：不要放上 GitHub
+server/https/

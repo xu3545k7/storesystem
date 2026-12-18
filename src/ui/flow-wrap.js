@@ -23,13 +23,17 @@ export function wrapLines(units, nodes, seps) {
   const rowStarts = [];
   const paths = [];
   const r = Math.round;
+  let start = 0; // 這一排從第幾段開始
   for (let i = 1; i < units.length; i++) {
     if (units[i].top <= units[i - 1].top + 2) continue; // 同一排
     rowStarts.push(i);
     const prev = nodes[i - 1];
     const node = nodes[i];
     const sep = seps[i] || { left: node.left - 24, width: 16 };
-    const yGap = r((prev.bottom + units[i].top) / 2);         // 兩排中間
+    // 上一排最低的地方（別欄比較高時，例如打開了「＋ 同時再做一件事」，線不能從它中間穿過去）
+    const rowBottom = Math.max(prev.bottom, ...units.slice(start, i).map((u) => u.bottom), ...nodes.slice(start, i).map((n) => n.bottom));
+    start = i;
+    const yGap = r((rowBottom + units[i].top) / 2);           // 兩排中間
     const x1 = r(prev.left + prev.width / 2);                 // 上一排最後一個的下面
     const x2 = r(sep.left + sep.width / 2);                   // 下一排開頭的箭頭區
     const y2 = r(node.top + node.height / 2);                 // 和其他 → 一樣在中間高度
@@ -104,7 +108,7 @@ export function createFlowWrap(doc = document, win = window) {
   const ours = (n) => n?.nodeType === 1 && !!n.closest?.('[data-flow-lines]');
   new win.MutationObserver((recs) => {
     if (recs.some((r) => !ours(r.target))) schedule();
-  }).observe(doc.documentElement, { childList: true, subtree: true });
+  }).observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] }); // 打開／收起（例如「＋ 同時再做一件事」）方塊會變高，線要重畫
   win.addEventListener('resize', schedule);
   schedule();
 }

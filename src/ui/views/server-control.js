@@ -12,6 +12,28 @@ const BOX = 'bg-white rounded-2xl border-2 border-slate-200 p-4';
 const BTN = 'min-h-[48px] px-4 rounded-xl border-2 font-bold';
 const WHERE = { windows: 'Windows 的「啟動」資料夾', mac: 'Mac 的「登入項目」（LaunchAgents）', linux: '「自動啟動」資料夾' };
 
+/** 🔒 https（server/https/ 有憑證才有）：手機用的網址、憑證到期日、下載根憑證 */
+function httpsRow(h, port) {
+  if (!h) {
+    return `<span class="text-slate-700">沒有開：手機收不到跳出的通知。</span>
+      ${fold('server-https-how', '<span class="text-sm font-semibold">📖 怎麼開（一次就好）</span>', `
+        <ol class="list-decimal pl-6 space-y-1 text-sm text-slate-700">
+          <li>在<b>架系統的這台電腦</b>雙擊程式資料夾裡的 <b class="font-mono">https.command</b>（Windows：<span class="font-mono">https.bat</span>）。</li>
+          <li>Mac 會問登入密碼（讓這台信任憑證）；系統自動重新啟動一次（大約 10 秒）。</li>
+          <li>之後雙擊 start、開機自動開啟都會一起開 https；http（${esc(String(port || ''))}）照常可以用，電腦不用改。</li>
+          <li>手機：每支裝一次根憑證，再用 https 網址打開（手機的「👤 我的帳號 → 🔔 通知設定 → 🔒 改用 https」有步驟）。</li>
+        </ol>`)}`;
+  }
+  const urls = (h.urls || []).length ? h.urls : [`https://127.0.0.1:${h.port}`];
+  const warn = h.daysLeft != null && h.daysLeft < 30;
+  return `<span class="font-mono break-all">${urls.map(esc).join('<br>')}</span>
+    <span class="block text-sm ${warn ? 'text-amber-900 font-semibold' : 'text-slate-600'}">手機用（每支手機先裝一次根憑證）${h.until ? `・憑證到 ${esc(h.until)}` : ''}${warn ? (h.ca ? '：快到期了，按下面的「🔄 重新啟動」會自動換新（手機不用重裝）' : '：快到期了，請換新憑證') : ''}</span>
+    <span class="flex flex-wrap gap-2 mt-1">
+      <button type="button" onclick="App.openHttpsGuide()" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-50">📱 手機怎麼裝</button>
+      ${h.ca ? '<a href="/ca.crt" class="inline-flex items-center min-h-[44px] px-3 rounded-xl border-2 border-slate-400 bg-white font-semibold hover:bg-slate-50">📥 下載根憑證</a>' : ''}
+    </span>`;
+}
+
 /** 關掉／重新啟動之後：整個畫面換成這個（系統已經不在了，其他按鈕都沒用） */
 export function serverStoppedView({ restart = false, failed = false, backup = '', backupProblem = '' } = {}) {
   const [icon, title, body] = restart
@@ -47,7 +69,7 @@ function backupLine(b = {}, { canData, canStorage }) {
 }
 
 /**
- * @param {{ autostart, startedAt, host, port, urls, background, here, log, platform, backup, version, local }} s
+ * @param {{ autostart, startedAt, host, port, urls, https, background, here, log, platform, backup, version, local }} s
  * @param {{ canData?: boolean, canStorage?: boolean }} can 備份的連結：有「資料庫管理」「存放位置」權限才顯示
  */
 export function serverControlView(s, can = {}) {
@@ -100,6 +122,7 @@ export function serverControlView(s, can = {}) {
           <dt class="text-slate-600">電腦</dt><dd class="font-mono break-all">${esc(s.host || '')}</dd>
           ${ver.running ? `<dt class="text-slate-600">版本</dt><dd>${verText(ver.running)}</dd>` : ''}
           <dt class="text-slate-600">網址</dt><dd class="${(s.urls || []).length ? 'font-mono break-all' : 'text-amber-900'}">${(s.urls || []).length ? s.urls.map(esc).join('<br>') : '沒有接網路線：只有這台電腦自己能用。接上後按下面的「🔄 重新啟動」'}</dd>
+          <dt class="text-slate-600">🔒 https</dt><dd>${httpsRow(s.https, s.port)}</dd>
           ${s.log ? `<dt class="text-slate-600">紀錄檔</dt><dd class="font-mono text-sm break-all">${esc(s.log)}</dd>` : ''}
         </dl>
         ${s.background ? '' : '<p class="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-amber-900">這次是開在<b>視窗裡</b>（前景模式）：關掉那個視窗系統就會停。下次雙擊 start 會改成背景執行。</p>'}

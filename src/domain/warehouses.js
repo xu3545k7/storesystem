@@ -72,6 +72,10 @@ export function requisitionWorkflow(wh, { prefix, archiveTargetId }) {
     // 扣庫存掛在「確認已領到」下面：申請人按「已領到」就自動扣，不用另外有人按扣帳
     inventory: { enabled: true, warehouse_id: wh.id, warehouse_ids: [wh.id], item_field: 'item', qty_field: '', deduct_task_id: `${key}_pickup` },
     stages: [
+      // 📊 超過單位上限 → 先給單位主管審（流程圖上看得到，也可以改成駁回）
+      { when: [{ field: '@quota', op: 'over' }], else: 'skip', tasks: [
+        { id: `${key}_quota`, type: 'APPROVE', label: '超量審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true },
+      ] },
       { tasks: [
         { id: `${key}_approve`, type: 'APPROVE', label: '領用審核', assignees: [UNIT_SUPERVISOR], mode: 'any', notify_assignee: true },
       ] },

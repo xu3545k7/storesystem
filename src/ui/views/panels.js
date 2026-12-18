@@ -13,7 +13,7 @@ function notifySettings({ sound, desktop }) {
     granted: '<span class="flex items-center gap-2"><span class="font-semibold text-green-800">✓ 已開啟</span><button onclick="App.testNotify()" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-50">試試看</button></span>',
     denied: '<span class="text-slate-700">已被瀏覽器封鎖，請到瀏覽器的網站設定（網址列左邊的圖示）改成允許</span>',
     default: '<button onclick="App.enableDesktopNotify()" class="min-h-[44px] px-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">開啟</button>',
-    insecure: '<span class="text-amber-900">現在的連線不是 <b>https</b>，瀏覽器不讓網頁跳通知。在伺服器那台電腦用 http://127.0.0.1 可以；手機、其他電腦要請系統管理員設定 https（說明在 docs/security.md）。</span>',
+    insecure: '<span class="flex flex-col items-start gap-2"><span class="text-amber-900">現在的連線不是 <b>https</b>，瀏覽器不讓網頁跳通知。</span><button onclick="App.openHttpsGuide()" class="min-h-[44px] px-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold">🔒 改用 https</button></span>',
     'ios-install': '<span class="text-amber-900">iPhone／iPad：在 Safari 按「分享 → 加入主畫面」，再從主畫面的「行政管理」打開，就可以開啟（iOS 16.4 以上，而且要 https）。</span>',
   }[desktop] || '';
   return `
@@ -99,10 +99,12 @@ export function accountMenu({ session, startable = [], notify, theme = 'system' 
 }
 
 /**
- * 🔔 通知中心：上面一排分類（📥 要我處理、📋 單據進度、📦 庫存…），數字＝未讀；點分類只看那一類
+ * 🔔 通知中心：最上面「📌 待辦」（系統的待辦＋自己記的，views/todos.js），下面一則一則的通知
+ *   通知上面一排分類（📥 要我處理、📋 單據進度、📦 庫存…），數字＝未讀；點分類只看那一類
  * @param {string} cat 目前的分類（'' = 全部）
+ * @param {{ todoHtml?: string }} opts
  */
-export function notificationsPanel(list, cat = '') {
+export function notificationsPanel(list, cat = '', { todoHtml = '' } = {}) {
   const counts = notifyCounts(list);
   const cats = NOTIFY_CATS.filter((c) => counts[c.key].total);
   const active = cats.some((c) => c.key === cat) ? cat : '';
@@ -119,15 +121,19 @@ export function notificationsPanel(list, cat = '') {
     <div class="sticky top-0 z-10 bg-white border-b-2 border-slate-200">
       <div class="px-5 pt-4 pb-2 flex items-center gap-3">
         <h2 class="flex-1 text-xl font-extrabold">🔔 通知中心</h2>
-        ${unreadShown ? `<button onclick="App.markAllRead('${active}')" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">${active ? '這一類全部已讀' : '全部已讀'}</button>` : ''}
         <button onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl">✕</button>
       </div>
-      ${cats.length > 1 ? `
-      <div class="px-3 pb-3 flex gap-2 overflow-x-auto" role="tablist" aria-label="通知分類">
-        ${tab('', '全部', unreadAll, list.length)}
-        ${cats.map((c) => tab(c.key, `${c.icon} ${c.label}`, counts[c.key].unread, counts[c.key].total)).join('')}
-      </div>` : ''}
     </div>
+    ${todoHtml}
+    <div class="px-3 pt-4 flex flex-wrap items-center gap-2" data-notif-head>
+      <h3 class="flex-1 text-lg font-extrabold">🔔 通知${unreadAll ? `<span class="ml-1 text-sm font-semibold text-red-700">${unreadAll} 則未讀</span>` : ''}</h3>
+      ${unreadShown ? `<button onclick="App.markAllRead('${active}')" class="min-h-[44px] px-3 rounded-xl border-2 border-slate-400 font-semibold hover:bg-slate-100">${active ? '這一類全部已讀' : '全部已讀'}</button>` : ''}
+    </div>
+    ${cats.length > 1 ? `
+    <div class="px-3 pt-2 flex gap-2 overflow-x-auto" role="tablist" aria-label="通知分類">
+      ${tab('', '全部', unreadAll, list.length)}
+      ${cats.map((c) => tab(c.key, `${c.icon} ${c.label}`, counts[c.key].unread, counts[c.key].total)).join('')}
+    </div>` : ''}
     <ul class="p-3 space-y-2">
       ${shown.length ? shown.map((n) => {
         const c = catOf[notifyCategory(n)];
