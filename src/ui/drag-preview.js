@@ -10,6 +10,8 @@
  *               data-drag-count="3"：好幾個一起拖（選好的方塊），預覽角落標「×3」
  *   放的區域：  data-drop-zone="perm"（可以寫好幾種，用空白分開）
  *   預覽放哪裡：區域裡的 [data-drop-slot~="perm"]（沒有就放在區域最後面）
+ *               data-drop-float：預覽浮在區域上面、不佔位置（流程圖的箭頭：佔了位置會把後面擠到下一排）
+ *   預覽一放進去就把區域擠走（換行、往下推，游標不在區域上了）→ 自動改成浮在上面，不然會一直跳
  * 「放不放得下」仍由畫面原本的 ondragover 決定（有 preventDefault 才算），這裡只負責顯示。
  * 手機的拖曳由 ui/touch-drag.js 轉成同樣的事件，所以兩邊共用這一份。
  */
@@ -48,7 +50,21 @@ export function createDragPreview(doc = document, win = window) {
 
   const removePreview = () => {
     if (s?.preview) s.preview.remove();
+    if (s?.posFix) { s.posFix.style.position = ''; s.posFix = null; }
     if (s) { s.preview = null; s.zone = null; }
+  };
+  /** 預覽改成浮在區域正中間（不佔位置，不會把東西擠來擠去） */
+  const floatIn = (p, zone) => {
+    if (win.getComputedStyle(zone).position === 'static') { zone.style.position = 'relative'; s.posFix = zone; }
+    const w = s.box.getBoundingClientRect().width;
+    if (w) p.style.width = `${Math.ceil(w) + 1}px`; // 無條件進位：少一點點字就會折成兩行
+    p.classList.add('drag-preview-float');
+    if (p.parentElement !== zone) zone.appendChild(p);
+    // 一排的開頭／結尾：不要超出流程圖的範圍
+    const area = (zone.closest('[data-flow-wrap]') || doc.documentElement).getBoundingClientRect();
+    const r = p.getBoundingClientRect();
+    const dx = r.left < area.left ? area.left - r.left : r.right > area.right ? area.right - r.right : 0;
+    if (dx) p.style.transform = `translate(calc(-50% + ${Math.round(dx)}px), -50%)`;
   };
 
   const cleanup = () => {
@@ -110,9 +126,15 @@ export function createDragPreview(doc = document, win = window) {
     p.classList.add('drag-preview');
     p.setAttribute('data-drag-preview', '');
     const slot = (s.kind && zone.querySelector(`[data-drop-slot~="${s.kind}"]`)) || zone;
-    slot.appendChild(p);
     s.zone = zone;
     s.preview = p;
+    if (zone.hasAttribute('data-drop-float')) { floatIn(p, zone); return; }
+    slot.appendChild(p);
+    // 放進去後區域被擠走了（剛好在換行的地方、變高往下推）：游標下面不再是它 → 改成浮在上面
+    if (e.clientX || e.clientY) {
+      const r = zone.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) floatIn(p, zone);
+    }
   }, false);
 
   // 放下或取消：都清掉（放下後畫面會重畫）

@@ -65,16 +65,17 @@ export function batchModal(b, S = {}) {
         </table>
       </div>
     </section>` : '';
+  // open: false＝收單前還不是自己經手的單：看得到要什麼（備貨），詳情要等送到自己這一步
   const list = b.rows.length ? b.rows.map((r) => `
     <li>
-      <button type="button" onclick="App.batchOpenRecord('${esc(r.id)}')" class="w-full text-left p-3 rounded-xl border-2 border-slate-200 bg-white hover:border-blue-500 focus:border-blue-700">
+      <${r.open === false ? 'div' : 'button type="button"'} ${r.open === false ? 'title="送到你這一步後才能打開詳情"' : `onclick="App.batchOpenRecord('${esc(r.id)}')"`} class="block w-full text-left p-3 rounded-xl border-2 border-slate-200 bg-white ${r.open === false ? '' : 'hover:border-blue-500 focus:border-blue-700'}">
         <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span class="font-mono font-bold">${esc(r.id)}</span>
           <span class="text-slate-700">${esc(r.applicantName)}${r.unitName ? `・${esc(r.unitName)}` : ''}</span>
           <span class="ml-auto text-sm text-slate-600">${r.now ? `現在到「${esc(r.now)}」` : esc(STATUS[r.status]?.label || '')}</span>
         </span>
         <span class="block mt-1 text-slate-800 break-words">${esc(r.summary)}</span>
-      </button>
+      </${r.open === false ? 'div' : 'button'}>
     </li>`).join('') : '<li class="p-4 text-center text-slate-600">這一批還沒有單</li>';
   const bulk = b.bulk.map((x) => {
     const ask = S.ask === `bulk:${x.taskId}`;
@@ -95,10 +96,10 @@ export function batchModal(b, S = {}) {
           <h2 class="text-xl font-extrabold break-words">📅 ${esc(b.workflow.icon || '')} ${esc(b.workflow.name)}・這一批的總表</h2>
           <p class="mt-1 flex flex-wrap items-center gap-2 text-slate-700">
             ${state}
-            <span>「${esc(b.label)}」${esc(when)} 收單${b.schedule ? `（${esc(b.schedule)}）` : ''}</span>
+            <span>「${esc(b.label)}」${esc(when)} ${b.planned ? `提早收單（原本 ${esc(cutoffText(b.planned))}）` : `收單${b.schedule ? `（${esc(b.schedule)}）` : ''}`}</span>
           </p>
           <p class="text-sm text-slate-600">${b.released
-            ? `這一批已經一起往下送了${b.releasedAt ? `（${esc(cutoffText(b.releasedAt))}）` : ''}`
+            ? `這一批已經一起往下送了${b.releasedAt && !b.planned ? `（${esc(cutoffText(b.releasedAt))}）` : ''}${b.planned ? '；之後才到的單算下一批' : ''}`
             : `還沒到收單時間：在那之前送到這一步的單都會加進這一批`}</p>
         </div>
         <button onclick="UI.closeModal()" aria-label="關閉" class="w-12 h-12 rounded-full hover:bg-slate-100 text-2xl shrink-0">✕</button>
@@ -124,7 +125,7 @@ export function batchListModal(list = []) {
       <button type="button" onclick="App.openBatch('${esc(x.workflowId)}', '${esc(x.key)}')" class="w-full text-left p-3 rounded-xl border-2 border-slate-200 bg-white hover:border-blue-500 focus:border-blue-700">
         <span class="flex flex-wrap items-center gap-2">
           <span class="font-bold">${esc(x.icon)} ${esc(x.name)}</span>
-          <span class="text-slate-700">「${esc(x.label)}」${esc(cutoffText(x.cutoff))}</span>
+          <span class="text-slate-700">「${esc(x.label)}」${esc(cutoffText(x.cutoff))}${x.planned ? '（提早收）' : ''}</span>
           <span class="ml-auto text-sm ${x.waiting ? 'text-cyan-900 font-bold' : 'text-slate-600'}">${x.waiting ? `⏳ 等收單 ${x.waiting} 張` : `✔ 已收 ${x.count} 張`}</span>
         </span>
       </button>

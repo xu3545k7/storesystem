@@ -32,7 +32,7 @@ import { conflictSettings } from './conflict-settings.js';
 import { describeConflict, conflictOn, RULE_N, RULE_PERIODS, RULE_TYPES, scopeText } from '../../domain/conflicts.js';
 /** ⏱️ 時間規則跟誰比（「同一個人」）：條件的說法用 */
 const scopeOf = (d) => scopeText(d?.conflict, d?.fields || []);
-import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, fillNotifyText, notifyVarGroups, varNames, knownVar, hasSummaryVar, hasApplicantVar, trimTail } from '../../domain/notify-vars.js';
+import { NOTIFY_TEXT_MAX, NOTIFY_TEXT_KEYS, fillNotifyText, notifyVarGroups, varNames, dateVar, knownVar, hasSummaryVar, hasApplicantVar, trimTail } from '../../domain/notify-vars.js';
 import { deletedSection } from './trash.js';
 
 const ICONS = ['📦', '🔧', '🧹', '🚗', '💊', '🍱', '🧾', '📋', '🛏️', '🔑', '🧺', '🖨️'];
@@ -142,6 +142,7 @@ export function flowPreview(wf) {
       let label = t.id === deductId ? `${t.label}・${stockIcon(wf.inventory)}${stockVerb(wf.inventory)}` : t.label;
       if (t.when?.length) label = `↳🔀 ${cond(t.when)}：${label}`;
       else if (t.otherwise) label = `↳ 否則：${label}`;
+      if (t.type === 'BATCH') label = `${label}・${scheduleText(t.schedule)}`;
       if (t.timeout) label = `${label}・⏰${timeoutLevels(t.timeout).map((x) => `${x.after}${x.unit === 'hour' ? '小時' : '天'}`).join('→')}`;
       const end = exitMini(t, si);
       return end ? `<span class="inline-flex flex-wrap items-center gap-1">${UI.stepChip({ ...t, label })}${t.type === 'REJECT' ? '<span aria-hidden="true" class="text-red-700 font-bold">→</span>' : ''}${end}</span>` : UI.stepChip({ ...t, label });
@@ -723,7 +724,11 @@ function batchEditor(t, p, si) {
   const next = nextCutoff(sc, new Date());
   const nextStage = editorCtx.draft?.stages?.[si + 1];
   const pickup = pickupVar(sc);
-  const hasPickup = (nextStage?.tasks || []).some((x) => x.type === 'NOTIFY' && (x.targets || []).includes(APPLICANT));
+  const pickIdx = (nextStage?.tasks || []).findIndex((x) => x.type === 'NOTIFY' && (x.targets || []).includes(APPLICANT));
+  const hasPickup = pickIdx >= 0;
+  const pickTask = hasPickup ? nextStage.tasks[pickIdx] : null;
+  const pickText = String(pickTask?.notify_text || '').trim();
+  const saysDay = varNames(pickText).some((n) => dateVar(n)) || /\d{1,2}\s*[\/月]\s*\d{1,2}|[週周][一二三四五六日天]|星期|禮拜/.test(pickText);
   return `
     <p class="mt-2 rounded-lg bg-white border-2 border-cyan-500 px-3 py-2 text-cyan-900">📅 單走到這裡<b>先等著</b>，到收單時間把這段時間送來的單<b>一起往下送</b>。下一步的人（例如倉庫）只收到<b>一則</b>通知：這一批幾張、品項合計，點了看總表、可以一次核准。例：每週二 17:00 收單 → 週三領物。</p>
     <fieldset class="mt-3">
@@ -744,7 +749,10 @@ function batchEditor(t, p, si) {
       <p class="mt-1 text-sm text-slate-700">⏭ 下一次收單：<b>${esc(cutoffText(next.toISOString()))}</b>；在那之前送到這一步的都算同一批，之後的算下一批。要提早收（例如放假），在這一批的總表按「⏩ 現在就收單」。</p>
     </div>
     <div class="mt-3 rounded-lg border-2 border-slate-200 bg-white px-3 py-2">
-      ${hasPickup ? `<p class="text-green-800 font-semibold">✓ 後面已經有通知申請人的方塊</p>`
+      ${hasPickup ? `<p class="text-green-800 font-semibold">✓ 後面接著「📣 ${esc(pickTask.label || '通知申請人')}」，申請人會收到：</p>
+          <p class="mt-1 rounded-lg bg-slate-50 border border-slate-200 px-2 py-1 text-slate-800 break-words">${pickText ? esc(pickText) : '<span class="text-slate-600">（沒寫內容：會用系統預設的通知）</span>'}</p>
+          ${saysDay ? '' : `<p class="mt-1 text-sm font-semibold text-amber-800">⚠ 沒寫哪天來領：可以加「${esc(pickup)}」（收單那天會換成真的日期）</p>`}
+          <button type="button" onclick="App.wfOpenBlock('task', ${si + 1}, ${pickIdx})" class="mt-2 ${SMALL_BTN} border-cyan-700 text-cyan-900">✏️ 改這則通知</button>`
         : `<p class="text-slate-700">要告訴申請人什麼時候來領？在後面接一個「📣 通知申請人」，內容寫「已收單，請於${esc(pickup)} 14:00 到倉庫領取」（${esc(pickup)} 在收單那天會換成真的日期）。</p>
           <button type="button" onclick="App.wfBatchPickup(${si})" class="mt-2 ${SMALL_BTN} border-cyan-700 text-cyan-900">＋ 幫我接在後面</button>`}
     </div>`;
@@ -2100,8 +2108,8 @@ export function workflowCanvasView({ draft, users, units = [], errors = [], arch
     const when = stage?.when || [];
     const pill = `${passTag(pos)}${when.length ? condPill(when, `s:${pos}`, `App.wfOpenBlock('arrow', ${pos})`, `進到第 ${pos + 1} 階段的箭頭`) : ''}`;
     return `
-    <div data-wf-drop data-drop-zone="task template${stage ? ' cond' : ''}" ondragover="App.wfDragOver(event)" ondragleave="App.wfDragLeave(event)" ondrop="App.wfArrowDrop(event, ${pos})" data-flow-sep
-      class="flex flex-col gap-1 md:self-stretch min-h-[36px] ${pill ? `${when.length ? 'md:w-max md:min-w-[9rem]' : ''} md:max-w-[18rem] py-1` : 'md:min-w-[44px]'} items-center justify-center rounded-xl border-2 border-dashed border-transparent hover:border-blue-400 text-2xl md:text-base leading-none text-slate-400" title="拖到這裡＝新的一個階段；🔀 條件拖到這裡＝寫在這條箭頭上">${pill}<span class="md:hidden" aria-hidden="true">↓</span><span class="hidden md:inline" data-flow-arrow aria-hidden="true">→</span></div>`;
+    <div data-wf-drop data-drop-zone="task template${stage ? ' cond' : ''}" data-drop-float ondragover="App.wfDragOver(event)" ondragleave="App.wfDragLeave(event)" ondrop="App.wfArrowDrop(event, ${pos})" data-flow-sep
+      class="relative flex flex-col gap-1 md:self-stretch min-h-[36px] ${pill ? `${when.length ? 'md:w-max md:min-w-[9rem]' : ''} md:max-w-[18rem] py-1` : 'md:min-w-[44px]'} items-center justify-center rounded-xl border-2 border-dashed border-transparent hover:border-blue-400 text-2xl md:text-base leading-none text-slate-400" title="拖到這裡＝新的一個階段；🔀 條件拖到這裡＝寫在這條箭頭上">${pill}<span class="md:hidden" aria-hidden="true">↓</span><span class="hidden md:inline" data-flow-arrow aria-hidden="true">→</span></div>`;
   };
   // 一個階段（一欄）：裡面的步驟同時進行
   const stageBox = (st, si, flowNode = true) => {
@@ -2303,7 +2311,7 @@ export function workflowCanvasView({ draft, users, units = [], errors = [], arch
           <h3 class="font-extrabold text-lg">③ 誰來處理</h3>
           <span class="text-sm text-slate-600"><span class="hidden md:inline">由左到右，一排排下去；同一欄的步驟同時進行。</span><span class="md:hidden">由上到下；同一格裡的步驟同時進行。</span>方塊拖進流程（或點一下加到最後）；🔀 條件拖到箭頭上，⏰ 逾時、📎 附件拖到步驟上</span>
         </div>
-        <div class="flex flex-wrap items-center gap-2 mb-2">
+        <div data-palette data-wheel-x class="palette-sticky -mx-2 px-2 py-2 mb-2 flex flex-nowrap md:flex-wrap overflow-x-auto md:overflow-visible items-center gap-2" aria-label="方塊：拖進流程或點一下加到最後">
           ${PALETTE_TASKS.map((type) => `<button type="button" draggable="true" data-drag-kind="task" ondragstart="App.wfPaletteDragStart(event, 'task', '${type}')" ondragend="App.wfDragEnd()"
             onclick="App.wfPaletteAdd('task', '${type}')" class="min-h-[44px] px-3 rounded-xl border-2 border-dashed font-bold cursor-grab ${STEP_TYPES[type].chip}">${STEP_TYPES[type].icon} ${esc(STEP_TYPES[type].name)}</button>`).join('')}
           <span class="hidden md:block w-px self-stretch bg-slate-300 mx-1" aria-hidden="true"></span>

@@ -9,6 +9,19 @@ body {
   background-repeat: no-repeat;
 }
 html.dark body { background-image: radial-gradient(1100px 420px at 50% -160px, rgb(59 130 246 / .13), transparent 70%); }
+/* 🧩 流程編輯器的方塊列：捲到流程圖裡面時黏在頂端選單下面（--hdr-h 由 app.js 量），捲出流程圖就跟著走
+   手機排成一列、左右滑，不佔太多高度 */
+.palette-sticky {
+  position: sticky; top: var(--hdr-h, 0px); z-index: 20;
+  background-color: rgb(var(--page) / .96);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.palette-sticky.is-stuck { box-shadow: 0 6px 12px -8px rgb(15 23 42 / .35); border-bottom: 1px solid rgb(148 163 184 / .5); }
+@media (max-width: 767px) {
+  .palette-sticky { scrollbar-width: none; } /* 手機左右滑；最右邊切一半的方塊就看得出還有 */
+  .palette-sticky::-webkit-scrollbar { display: none; }
+  .palette-sticky > * { flex-shrink: 0; }
+}
 ::selection { background: rgb(147 197 253 / .55); }
 html.dark ::selection { background: rgb(59 130 246 / .45); }
 
@@ -136,6 +149,10 @@ summary::-webkit-details-marker { display: none; }
 .drag-preview {                                               /* 放開後會在這裡 */
   opacity: .45; pointer-events: none;
   outline: 2px dashed rgb(var(--l-blue-600)); outline-offset: 2px; border-radius: 12px;
+}
+.drag-preview-float {                                         /* 浮在區域上面、不佔位置（不會把後面擠到下一排） */
+  position: absolute !important; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 30; margin: 0 !important; max-width: none;
+  opacity: .92; box-shadow: 0 10px 24px rgba(15, 23, 42, .28);     /* 蓋在別的方塊上：不要跟底下的字疊在一起看不清楚 */
 }
 
 /* 🗄️ 歸檔設定：把紙本的歸檔目標拖到別的存放地點時，那一格分成兩半「搬過來／複製一份」（看得到才會用） */
